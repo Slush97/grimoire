@@ -105,7 +105,7 @@ mac:
   category: public.app-category.games
   icon: resources/icon.png
   identity: null
-afterPack: scripts/adhoc-sign-mac.mjs
+afterPack: scripts/after-pack.mjs
 nsis:
   oneClick: false
   perMachine: false
