@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readdirSync, copyFileSync, unlinkSync, writeFileSync, readFileSync, rmdirSync } from 'fs';
+import { accessSync, chmodSync, constants, existsSync, mkdirSync, readdirSync, copyFileSync, unlinkSync, writeFileSync, readFileSync, rmdirSync } from 'fs';
 import { join, extname, basename, dirname } from 'path';
 import { randomBytes } from 'crypto';
 import { isUtf8 } from 'buffer';
@@ -17,6 +17,25 @@ function resolveUnpackedPath(p: string): string {
 }
 
 /**
+ * Give a bundled binary its executable bit if it lost it. Packaged builds set
+ * the bit at build time (scripts/after-pack.mjs); this covers installs made
+ * before that fix and dev checkouts, where the 7zip-bin tarball's 0644 mode
+ * survives. Best effort: a root-owned install cannot be changed from here.
+ */
+export function ensureExecutable(filePath: string): void {
+    if (process.platform === 'win32') return;
+    try {
+        accessSync(filePath, constants.X_OK);
+    } catch {
+        try {
+            chmodSync(filePath, 0o755);
+        } catch {
+            // Not ours to change; the PATH fallback still applies.
+        }
+    }
+}
+
+/**
  * Find 7z executable paths, preferring the bundled binary over system installs.
  */
 export function find7zPath(): string[] {
@@ -25,6 +44,7 @@ export function find7zPath(): string[] {
     // 1. Bundled 7za (ships with the app, no user install required)
     const bundled = resolveUnpackedPath(bundled7zaPath);
     if (existsSync(bundled)) {
+        ensureExecutable(bundled);
         candidates.push(bundled);
     }
 

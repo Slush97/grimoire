@@ -1,4 +1,5 @@
-// electron-builder afterPack hook: ad-hoc sign the macOS app bundle.
+// Ad-hoc sign the macOS app bundle. Called from the electron-builder afterPack
+// hook in scripts/after-pack.mjs.
 //
 // Why this exists: we have no Developer ID certificate, so electron-builder is
 // configured with `identity: null` and skips signing. That is NOT the same as

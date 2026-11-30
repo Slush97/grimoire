@@ -11,13 +11,13 @@
  * extractArchive with no mocking.
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
-import { mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'fs';
+import { chmodSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'fs';
 import { spawnSync } from 'child_process';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { crc32, deflateRawSync } from 'zlib';
 import AdmZip from 'adm-zip';
-import { checkOneClickOptOut, extractArchive, listArchiveContents, scanSuspiciousFiles } from './extract';
+import { checkOneClickOptOut, ensureExecutable, extractArchive, listArchiveContents, scanSuspiciousFiles } from './extract';
 
 describe('extractArchive (multi-variant VPK folders)', () => {
   let extracted: Awaited<ReturnType<typeof extractArchive>>;
@@ -257,5 +257,28 @@ describe('archives with duplicate entry names', () => {
     await expect(listArchiveContents(zipPath)).resolves.toEqual(['pak01_dir.vpk', 'pak01_dir.vpk', 'setup.exe']);
     await expect(scanSuspiciousFiles(zipPath)).resolves.toEqual(['setup.exe']);
     await expect(checkOneClickOptOut(zipPath)).resolves.toEqual({ disabled: false });
+  });
+});
+
+// The 7zip-bin tarball ships 7za as 0644 (issue #606), so the bundled binary
+// has to get its executable bit back before it can be spawned.
+describe.skipIf(process.platform === 'win32')('ensureExecutable', () => {
+  it('adds the executable bit to a 0644 binary', () => {
+    const root = mkdtempSync(join(tmpdir(), 'extract-exec-'));
+    try {
+      const binary = join(root, '7za');
+      writeFileSync(binary, '');
+      chmodSync(binary, 0o644);
+
+      ensureExecutable(binary);
+
+      expect(statSync(binary).mode & 0o777).toBe(0o755);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('does not throw when the file is missing', () => {
+    expect(() => ensureExecutable(join(tmpdir(), 'no-such-7za'))).not.toThrow();
   });
 });
