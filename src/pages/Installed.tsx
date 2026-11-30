@@ -838,18 +838,24 @@ function InstalledPage({ viewportRef, toolbarRef }: {
   // category keys) so the two AND together: "in my Ivy list AND tagged Skins"
   // is the useful reading, where folding lists into tagFilter would OR them.
   const [listFilter, setListFilter] = useState<string[]>([]);
+  // Every reset path goes through here, so a new filter added above can't be left behind
+  // and keep hiding the mod a reset was meant to reveal.
+  const clearFilters = useCallback(() => {
+    setSourceSel(['gamebanana', 'local']);
+    setStatusSel(['enabled', 'disabled']);
+    setRemovedOnly(false);
+    setHeroFilter([]);
+    setTagFilter([]); setExcludedTagFilter([]);
+    setListFilter([]);
+  }, []);
   useEffect(() => {
     const id = (location.state as { crashSuspectId?: string } | null)?.crashSuspectId;
     const suspect = id && mods.find(mod => mod.id === id);
     if (!suspect) return;
     setSearch(suspect.name);
-    setSourceSel(['gamebanana', 'local']);
-    setStatusSel(['enabled', 'disabled']);
-    setHeroFilter([]);
-    setTagFilter([]); setExcludedTagFilter([]);
-    setListFilter([]);
+    clearFilters();
     navigate(location.pathname, { replace: true, state: null });
-  }, [location, mods, navigate]);
+  }, [location, mods, navigate, clearFilters]);
   const installedHideNsfwPreviews = shouldBlurNsfw(settings);
   const groupClickOpensDetails = settings?.installedGroupClickOpensDetails ?? false;
   // Disabled-section sort, deliberately separate from the top-bar sort above.
@@ -1174,15 +1180,11 @@ function InstalledPage({ viewportRef, toolbarRef }: {
   useEffect(() => {
     if (!requirementRevealId) return;
     setSearch('');
-    setSourceSel(['gamebanana', 'local']);
-    setStatusSel(['enabled', 'disabled']);
-    setHeroFilter([]);
-    setTagFilter([]); setExcludedTagFilter([]);
-    setListFilter([]);
+    clearFilters();
     setSortMode('priority');
     setEnabledCollapsed(false);
     setDisabledCollapsed(false);
-  }, [requirementRevealId]);
+  }, [requirementRevealId, clearFilters]);
   const startUpdates = useModUpdatesStore((state) => state.start);
   const installedScrollRef = useRef<HTMLDivElement | null>(null);
   const attachViewport = useCallback((element: HTMLDivElement | null) => {
@@ -3005,11 +3007,7 @@ function InstalledPage({ viewportRef, toolbarRef }: {
     if (!entry) return;
     if (![...visibleEnabled, ...visibleDisabled].some(candidate => candidate.key === entry.key)) {
       setSearch('');
-      setSourceSel(['gamebanana', 'local']);
-      setStatusSel(['enabled', 'disabled']);
-      setHeroFilter([]);
-      setTagFilter([]); setExcludedTagFilter([]);
-      setListFilter([]);
+      clearFilters();
     }
     if (isEntryEnabled(entry)) setEnabledCollapsed(false);
     else setDisabledCollapsed(false);
@@ -3416,8 +3414,7 @@ function InstalledPage({ viewportRef, toolbarRef }: {
               onManageLists={() => setManagingLists(true)} active={filtersActive || listsView}
               onReset={() => {
                 setListView('all');
-                setSourceSel(['gamebanana', 'local']); setStatusSel(['enabled', 'disabled']); setRemovedOnly(false);
-                setHeroFilter([]); setTagFilter([]); setExcludedTagFilter([]); setListFilter([]);
+                clearFilters();
               }} />
             <InstalledOptionsMenu
               cardSizeMultiplier={cardSizeMultiplier} onCardSizeChange={setCardSizeMultiplier}
@@ -3477,11 +3474,7 @@ function InstalledPage({ viewportRef, toolbarRef }: {
             className="mt-1"
             onClick={() => {
               setSearch('');
-              setSourceSel(['gamebanana', 'local']);
-              setStatusSel(['enabled', 'disabled']);
-              setHeroFilter([]);
-              setTagFilter([]); setExcludedTagFilter([]);
-              setListFilter([]);
+              clearFilters();
             }}
           >
             {searchNeedle ? t('installed.filters.clearSearch') : t('installed.filters.clearFilters')}
