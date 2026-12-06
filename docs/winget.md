@@ -30,3 +30,11 @@ winget install Slush97.Grimoire
 
 Nightly builds are never submitted: the job only runs for `v*` tags, and
 nightlies use a different workflow.
+
+## Keeping the manifest accurate
+
+Each release manifest should keep `ProductCode` and `AppsAndFeaturesEntries`
+(display name `Grimoire Mod Manager`, publisher `esoc`) so winget can match
+installed copies. Check the first automated PR for them, and update them if
+`appId`, `nsis.guid`, the `package.json` author or the installed display name
+changes.
