@@ -452,3 +452,25 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.SITE_DEPLOY_TOKEN }}
         run: gh workflow run deploy.yml --repo Slush97/grimoire-site --ref main -f tag="$GITHUB_REF_NAME"
+
+  # Opens a PR against microsoft/winget-pkgs for each stable release so
+  # `winget install Slush97.Grimoire` tracks the latest version. Needs the
+  # package to already exist in winget-pkgs (one manual first submission) and
+  # a WINGET_TOKEN secret. Off until the repo variable WINGET_PUBLISH_ENABLED
+  # is "true". See docs/winget.md.
+  winget-publish:
+    needs: release
+    runs-on: ubuntu-latest
+    if: startsWith(github.ref, 'refs/tags/') && inputs.draft != true && vars.WINGET_PUBLISH_ENABLED == 'true'
+
+    permissions: {}
+
+    steps:
+      # Only the NSIS installer is submitted; the Portable .exe and the
+      # blockmap are excluded by the regex.
+      - name: Submit to winget-pkgs
+        uses: vedantmgoyal9/winget-releaser@v2
+        with:
+          identifier: Slush97.Grimoire
+          installers-regex: '^Grimoire-Setup-.*\.exe$'
+          token: ${{ secrets.WINGET_TOKEN }}
