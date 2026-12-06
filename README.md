@@ -18,7 +18,7 @@
 
 [Latest release →](../../releases/latest)
 
-- Windows: `Grimoire-Setup-x.y.z.exe`
+- Windows: `winget install Slush97.Grimoire`, or download `Grimoire-Setup-x.y.z.exe`
 - Linux: `.AppImage`, `.deb` or `.rpm`
 - Arch Linux: `yay -S grimoire-bin` ([AUR](https://aur.archlinux.org/packages/grimoire-bin))
 
