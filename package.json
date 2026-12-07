@@ -90,7 +90,7 @@
     "@electron-toolkit/utils": "^4.0.0",
     "@electron/rebuild": "^4.2.1",
     "@eslint/js": "^10.0.1",
-    "@grimoire/social-types": "https://github.com/Slush97/grimoire-social/releases/download/types-v0.1.0/grimoire-social-types-0.1.0.tgz",
+    "@grimoire/social-types": "https://github.com/oldreceipt/grimoire-social/releases/download/preview-grimoire-pr614-75e7261/grimoire-social-types-0.2.0.tgz",
     "@react-three/test-renderer": "^9.1.1",
     "@tailwindcss/vite": "^4.3.3",
     "@types/better-sqlite3": "^7.6.13",
