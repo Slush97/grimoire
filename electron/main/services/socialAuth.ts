@@ -14,12 +14,15 @@ import { randomBytes } from 'crypto';
 import { EventEmitter } from 'events';
 import { promises as fs } from 'fs';
 import { join } from 'path';
+import type { AuthProvider } from '@grimoire/social-types';
 import type { SocialPersistenceMode, SocialSessionStatus } from '../../../src/types/social';
 import {
+    beginLinkProvider,
     getAuthBeginUrl,
     getMe,
     setSessionToken,
     logout as logoutOnServer,
+    unlinkProvider as unlinkProviderOnServer,
     SocialApiError,
 } from './social';
 
@@ -34,6 +37,7 @@ export type PersistenceMode = SocialPersistenceMode;
 export type SessionStatus = SocialSessionStatus;
 
 let cachedUser: SessionStatus['user'] = null;
+let cachedLinkedProviders: AuthProvider[] = [];
 let sessionExpiresAt: number | null = null;
 let cachedAvailability: boolean | null = null;
 
@@ -83,6 +87,7 @@ export function getSessionStatus(): SessionStatus {
     return {
         signedIn: cachedUser !== null,
         user: cachedUser,
+        linkedProviders: cachedLinkedProviders,
         persistenceMode: getPersistenceMode(),
         expiresAt: sessionExpiresAt,
     };
@@ -135,6 +140,7 @@ export async function hydrateOnBoot(): Promise<void> {
     try {
         const me = await getMe();
         cachedUser = me.user;
+        cachedLinkedProviders = me.linked_providers ?? [];
         emitChange();
     } catch (err) {
         if (err instanceof SocialApiError && err.status === 401) {
@@ -150,11 +156,21 @@ export async function hydrateOnBoot(): Promise<void> {
     }
 }
 
-interface AuthCallbackParts {
+interface AuthLoginCallbackParts {
+    kind: 'login';
     token: string;
     expiresAt: number;
     state: string | null;
 }
+
+interface AuthLinkCallbackParts {
+    kind: 'link';
+    status: string;
+    provider: AuthProvider | null;
+    state: string | null;
+}
+
+type AuthCallbackParts = AuthLoginCallbackParts | AuthLinkCallbackParts;
 
 function parseGrimoireAuthUrl(url: string): AuthCallbackParts | null {
     if (!url.toLowerCase().startsWith('grimoire://')) return null;
@@ -164,20 +180,36 @@ function parseGrimoireAuthUrl(url: string): AuthCallbackParts | null {
     } catch {
         return null;
     }
-    // grimoire://auth/done?token=...&expires_at=...&state=... is the canonical
-    // shape. Be lenient on which segment the OS gives us — host vs first path
-    // part can vary slightly across platforms when an app handles the protocol.
     const segments = [parsed.host, ...parsed.pathname.split('/')].filter(Boolean);
-    if (segments[0] !== 'auth' || segments[1] !== 'done') return null;
-    const token = parsed.searchParams.get('token');
-    if (!token) return null;
-    const expRaw = parsed.searchParams.get('expires_at');
-    const expiresAt = expRaw ? Number(expRaw) : NaN;
-    return {
-        token,
-        expiresAt: Number.isFinite(expiresAt) ? expiresAt : defaultExpiry(),
-        state: parsed.searchParams.get('state'),
-    };
+    if (segments[0] !== 'auth') return null;
+
+    if (segments[1] === 'done') {
+        const token = parsed.searchParams.get('token');
+        if (!token) return null;
+        const expRaw = parsed.searchParams.get('expires_at');
+        const expiresAt = expRaw ? Number(expRaw) : NaN;
+        return {
+            kind: 'login',
+            token,
+            expiresAt: Number.isFinite(expiresAt) ? expiresAt : defaultExpiry(),
+            state: parsed.searchParams.get('state'),
+        };
+    }
+
+    if (segments[1] === 'link-done') {
+        const status = parsed.searchParams.get('status') ?? 'error';
+        const providerRaw = parsed.searchParams.get('provider');
+        const provider: AuthProvider | null =
+            providerRaw === 'steam' || providerRaw === 'discord' ? providerRaw : null;
+        return {
+            kind: 'link',
+            status,
+            provider,
+            state: parsed.searchParams.get('state'),
+        };
+    }
+
+    return null;
 }
 
 /** Constant-time compare for the OAuth-style state nonce. Same shape as the
@@ -205,19 +237,18 @@ export function isGrimoireAuthUrl(url: string): boolean {
 const LOGIN_TIMEOUT_MS = 10 * 60 * 1000;
 
 interface ActiveLogin {
+    kind: 'login' | 'link';
     resolve: (parts: AuthCallbackParts) => void;
     reject: (err: Error) => void;
     timer: NodeJS.Timeout;
-    // 32-byte hex nonce minted at login() time and round-tripped through Steam
-    // + the Worker. We refuse any grimoire://auth/done URL whose state doesn't
-    // match this — defends against an attacker handing the OS a crafted
-    // callback URL while no real login is in flight (or while one is).
+    // 32-byte hex nonce minted at login/link time and round-tripped through
+    // the provider + Worker. Refuses any callback whose state does not match.
     state: string;
 }
 
 let activeLoginResolver: ActiveLogin | null = null;
 
-/** Reject and clear the active login (if any) with the given error.
+/** Reject and clear the active login or link (if any) with the given error.
  *  Idempotent: a no-op when nothing is in flight. */
 function rejectActiveLogin(err: Error): void {
     const current = activeLoginResolver;
@@ -227,25 +258,19 @@ function rejectActiveLogin(err: Error): void {
     current.reject(err);
 }
 
-/** Cancel an in-flight external-browser sign-in. Called from the renderer via
- *  IPC when the user clicks "Cancel" on the spinner. Safe to call when no
- *  login is in progress. */
+/** Cancel an in-flight external-browser sign-in or account link. */
 export function cancelLogin(): void {
     rejectActiveLogin(new Error('Sign-in cancelled'));
 }
 
-/** Open the Steam OpenID begin URL in the user's default browser. Resolves
- *  when grimoire://auth/done?token=... comes back through the OS protocol
- *  handler (cold-launch argv or second-instance event), or rejects on
- *  timeout / cancel. */
-export async function login(): Promise<SessionStatus> {
+/** Open the provider sign-in URL (Steam or Discord) in the user's default
+ *  browser. Resolves when grimoire://auth/done?token=... comes back through
+ *  the OS protocol handler, or rejects on timeout / cancel. */
+export async function login(provider: AuthProvider = 'steam'): Promise<SessionStatus> {
     if (activeLoginResolver) {
-        throw new Error('A Grimoire Social login is already in progress');
+        throw new Error('A Grimoire Social sign-in or link is already in progress');
     }
 
-    // 32 bytes of entropy hex-encoded (64 chars). The Worker validates the
-    // shape and round-trips it through Steam's openid.return_to; we verify the
-    // returned URL carries this exact value before accepting any token.
     const state = randomBytes(32).toString('hex');
 
     const result = await new Promise<AuthCallbackParts>((resolve, reject) => {
@@ -256,13 +281,17 @@ export async function login(): Promise<SessionStatus> {
                 )
             );
         }, LOGIN_TIMEOUT_MS);
-        activeLoginResolver = { resolve, reject, timer, state };
+        activeLoginResolver = { kind: 'login', resolve, reject, timer, state };
 
-        const beginUrl = `${getAuthBeginUrl()}?state=${encodeURIComponent(state)}`;
+        const beginUrl = `${getAuthBeginUrl(provider)}?state=${encodeURIComponent(state)}`;
         shell.openExternal(beginUrl).catch((err) => {
             rejectActiveLogin(err instanceof Error ? err : new Error(String(err)));
         });
     });
+
+    if (result.kind !== 'login') {
+        throw new Error('Unexpected callback during sign-in');
+    }
 
     setSessionToken(result.token);
     sessionExpiresAt = result.expiresAt;
@@ -277,16 +306,76 @@ export async function login(): Promise<SessionStatus> {
     try {
         const me = await getMe();
         cachedUser = me.user;
+        cachedLinkedProviders = me.linked_providers ?? [];
     } catch (err) {
-        // /me failed right after a successful auth — drop the token so the UI
-        // doesn't pretend we're signed in.
         setSessionToken(null);
         sessionExpiresAt = null;
+        cachedLinkedProviders = [];
         await clearPersistedSession();
         emitChange();
         throw err;
     }
 
+    emitChange();
+    return getSessionStatus();
+}
+
+/** Link an additional identity provider (Steam or Discord) to the currently
+ *  signed-in account. The session bearer stays in main; the Worker returns a
+ *  short-lived, one-time redirect URL to open in the user's browser. */
+export async function linkProvider(provider: AuthProvider): Promise<SessionStatus> {
+    if (!cachedUser) {
+        throw new Error('Sign in before linking another account');
+    }
+    if (activeLoginResolver) {
+        throw new Error('A Grimoire Social sign-in or link is already in progress');
+    }
+
+    const state = randomBytes(32).toString('hex');
+    const { redirect_url } = await beginLinkProvider(provider, state);
+
+    const result = await new Promise<AuthCallbackParts>((resolve, reject) => {
+        const timer = setTimeout(() => {
+            rejectActiveLogin(
+                new Error(
+                    'Account linking timed out. Finish in your browser and try again.'
+                )
+            );
+        }, LOGIN_TIMEOUT_MS);
+        activeLoginResolver = { kind: 'link', resolve, reject, timer, state };
+
+        shell.openExternal(redirect_url).catch((err) => {
+            rejectActiveLogin(err instanceof Error ? err : new Error(String(err)));
+        });
+    });
+
+    if (result.kind !== 'link') {
+        throw new Error('Unexpected callback during account linking');
+    }
+    if (result.status === 'conflict') {
+        throw new Error(
+            'That account is already linked to another Grimoire profile.'
+        );
+    }
+    if (result.status === 'cancelled') {
+        throw new Error('Account linking cancelled');
+    }
+    if (result.status !== 'ok' && result.status !== 'already_linked') {
+        throw new Error('Could not link account. Try again.');
+    }
+
+    const me = await getMe();
+    cachedUser = me.user;
+    cachedLinkedProviders = me.linked_providers ?? [];
+    emitChange();
+    return getSessionStatus();
+}
+
+/** Remove a linked provider from the signed-in account. The Worker refuses
+ *  to unlink the user's last remaining sign-in method. */
+export async function unlinkProvider(provider: AuthProvider): Promise<SessionStatus> {
+    const res = await unlinkProviderOnServer(provider);
+    cachedLinkedProviders = res.linked_providers;
     emitChange();
     return getSessionStatus();
 }
@@ -300,6 +389,7 @@ export async function logout(): Promise<SessionStatus> {
         // logoutOnServer already swallows expected errors; this is a safety net.
     }
     cachedUser = null;
+    cachedLinkedProviders = [];
     sessionExpiresAt = null;
     setSessionToken(null);
     await clearPersistedSession();
@@ -311,36 +401,26 @@ export async function logout(): Promise<SessionStatus> {
  *  Distinct from logout() because the server has already invalidated. */
 export async function clearLocalAfterAccountDeletion(): Promise<void> {
     cachedUser = null;
+    cachedLinkedProviders = [];
     sessionExpiresAt = null;
     setSessionToken(null);
     await clearPersistedSession();
     emitChange();
 }
 
-/** Handle a grimoire://auth/done URL that arrived via the OS protocol
- *  handler (cold-launch argv or second-instance event). This is the return
- *  path for the external-browser sign-in flow.
- *
- *  CSRF defense: we ONLY accept the callback when (a) a login() is in flight
- *  AND (b) the URL's state matches the nonce we minted for that login. Any
- *  other shape — including a callback that arrives when nothing is in flight,
- *  which used to be silently accepted — is dropped. Without this, a victim
- *  who clicks an attacker-crafted grimoire://auth/done?token=... URL would
- *  unknowingly adopt the attacker's session. */
+/** Handle a grimoire://auth/done or grimoire://auth/link-done URL that arrived
+ *  via the OS protocol handler. */
 export async function handleProtocolAuthCallback(url: string): Promise<void> {
     const parts = parseGrimoireAuthUrl(url);
     if (!parts) return;
     const current = activeLoginResolver;
     if (!current) {
-        console.warn('[socialAuth] dropping auth callback with no active login');
+        console.warn('[socialAuth] dropping auth callback with no active flow');
         return;
     }
-    if (!parts.state || !timingSafeEqualStr(parts.state, current.state)) {
-        // Mismatch could be a race (stale callback from a previous abandoned
-        // login) or a CSRF attempt. Either way: reject loudly enough to log
-        // but don't reveal which case it was.
+    if (parts.kind !== current.kind || !parts.state || !timingSafeEqualStr(parts.state, current.state)) {
         rejectActiveLogin(
-            new Error('Sign-in callback did not match this login. Try again.')
+            new Error('Auth callback did not match this request. Try again.')
         );
         return;
     }

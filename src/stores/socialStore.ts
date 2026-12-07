@@ -1,22 +1,30 @@
 import { create } from 'zustand';
 import {
+  getSocialAuthProviders,
   getSocialSessionStatus,
   socialCancelLogin,
   socialDeleteAccount,
+  socialLinkProvider,
   socialLogin,
   socialLogout,
   socialOnSessionChanged,
+  socialUnlinkProvider,
+  type SocialAuthProvider,
   type SocialSessionStatus,
 } from '../lib/api';
 
 interface SocialStore {
   status: SocialSessionStatus;
+  availableProviders: SocialAuthProvider[];
+  activeProvider: SocialAuthProvider | null;
   loading: boolean;
   error: string | null;
   hydrated: boolean;
 
   hydrate: () => Promise<void>;
-  login: () => Promise<void>;
+  login: (provider?: SocialAuthProvider) => Promise<void>;
+  linkProvider: (provider: SocialAuthProvider) => Promise<void>;
+  unlinkProvider: (provider: SocialAuthProvider) => Promise<void>;
   cancelLogin: () => Promise<void>;
   logout: () => Promise<void>;
   deleteAccount: () => Promise<void>;
@@ -26,12 +34,15 @@ interface SocialStore {
 const INITIAL_STATUS: SocialSessionStatus = {
   signedIn: false,
   user: null,
+  linkedProviders: [],
   persistenceMode: 'session-only',
   expiresAt: null,
 };
 
 export const useSocialStore = create<SocialStore>((set, get) => ({
   status: INITIAL_STATUS,
+  availableProviders: ['steam'],
+  activeProvider: null,
   loading: false,
   error: null,
   hydrated: false,
@@ -39,8 +50,15 @@ export const useSocialStore = create<SocialStore>((set, get) => ({
   hydrate: async () => {
     if (get().hydrated) return;
     try {
-      const status = await getSocialSessionStatus();
-      set({ status, hydrated: true });
+      const [status, providers] = await Promise.all([
+        getSocialSessionStatus(),
+        getSocialAuthProviders().catch((): SocialAuthProvider[] => ['steam']),
+      ]);
+      set({
+        status,
+        availableProviders: providers.length > 0 ? providers : ['steam'],
+        hydrated: true,
+      });
     } catch (err) {
       set({
         error: err instanceof Error ? err.message : String(err),
@@ -49,24 +67,52 @@ export const useSocialStore = create<SocialStore>((set, get) => ({
     }
   },
 
-  login: async () => {
-    set({ loading: true, error: null });
+  login: async (provider: SocialAuthProvider = 'steam') => {
+    set({ loading: true, activeProvider: provider, error: null });
     try {
-      const status = await socialLogin();
-      set({ status, loading: false });
+      const status = await socialLogin(provider);
+      set({ status, loading: false, activeProvider: null });
     } catch (err) {
       set({
         error: err instanceof Error ? err.message : String(err),
         loading: false,
+        activeProvider: null,
+      });
+      throw err;
+    }
+  },
+
+  linkProvider: async (provider: SocialAuthProvider) => {
+    set({ loading: true, activeProvider: provider, error: null });
+    try {
+      const status = await socialLinkProvider(provider);
+      set({ status, loading: false, activeProvider: null });
+    } catch (err) {
+      set({
+        error: err instanceof Error ? err.message : String(err),
+        loading: false,
+        activeProvider: null,
+      });
+      throw err;
+    }
+  },
+
+  unlinkProvider: async (provider: SocialAuthProvider) => {
+    set({ loading: true, activeProvider: provider, error: null });
+    try {
+      const status = await socialUnlinkProvider(provider);
+      set({ status, loading: false, activeProvider: null });
+    } catch (err) {
+      set({
+        error: err instanceof Error ? err.message : String(err),
+        loading: false,
+        activeProvider: null,
       });
       throw err;
     }
   },
 
   cancelLogin: async () => {
-    // Main resolves the in-flight login promise with a rejection, which lands
-    // in the login() catch above and clears `loading` for us. Errors from the
-    // IPC call itself are harmless (no login in flight) — swallow.
     try {
       await socialCancelLogin();
     } catch {
@@ -75,7 +121,7 @@ export const useSocialStore = create<SocialStore>((set, get) => ({
   },
 
   logout: async () => {
-    set({ loading: true, error: null });
+    set({ loading: true, activeProvider: null, error: null });
     try {
       const status = await socialLogout();
       set({ status, loading: false });
@@ -88,7 +134,7 @@ export const useSocialStore = create<SocialStore>((set, get) => ({
   },
 
   deleteAccount: async () => {
-    set({ loading: true, error: null });
+    set({ loading: true, activeProvider: null, error: null });
     try {
       const status = await socialDeleteAccount();
       set({ status, loading: false });
@@ -106,8 +152,7 @@ export const useSocialStore = create<SocialStore>((set, get) => ({
 
 // Subscribe once at module load to keep the store in sync when the main
 // process broadcasts session changes (server-side invalidation, OS-protocol
-// callbacks, account deletion). Idempotent: the preload bridge returns an
-// unsubscribe but we deliberately never call it.
+// callbacks, account deletion).
 socialOnSessionChanged((status) => {
   useSocialStore.setState({ status });
 });
