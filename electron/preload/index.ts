@@ -89,7 +89,9 @@ import type {
     InterchangeSourceRequest,
 } from '../../src/lib/modInterchange';
 import type {
+    AuthProvider,
     ProfileSort,
+    ProfileTag,
     PublishRequest,
     ReportRequest,
     UpdateProfileRequest,
@@ -798,13 +800,18 @@ contextBridge.exposeInMainWorld('electronAPI', {
     // Grimoire Social
     social: {
         getSessionStatus: () => ipcRenderer.invoke('social:getSessionStatus'),
-        login: () => ipcRenderer.invoke('social:login'),
+        getAuthProviders: () => ipcRenderer.invoke('social:getAuthProviders'),
+        login: (provider?: AuthProvider) => ipcRenderer.invoke('social:login', provider),
+        linkProvider: (provider: AuthProvider) => ipcRenderer.invoke('social:linkProvider', provider),
+        unlinkProvider: (provider: AuthProvider) => ipcRenderer.invoke('social:unlinkProvider', provider),
         cancelLogin: () => ipcRenderer.invoke('social:cancelLogin'),
         logout: () => ipcRenderer.invoke('social:logout'),
         me: () => ipcRenderer.invoke('social:me'),
         listProfiles: (args?: {
             sort?: ProfileSort;
             hero?: string;
+            tags?: ProfileTag[];
+            q?: string;
             hideNsfw?: boolean;
             page?: number;
         }) => ipcRenderer.invoke('social:listProfiles', args ?? {}),

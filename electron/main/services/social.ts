@@ -13,21 +13,28 @@
 import { z } from 'zod';
 import {
     AuthCallbackResponse,
+    AuthLinkBeginResponse,
+    AuthProvidersResponse,
     ErrorResponse,
     LikeResponse,
     ListProfilesResponse,
     MeResponse,
     ProfileDetail,
     PublishResponse,
+    UnlinkProviderResponse,
     UpdateProfileResponse,
+    type AuthLinkBeginResponse as AuthLinkBeginResponseT,
+    type AuthProvider,
     type LikeResponse as LikeResponseT,
     type ListProfilesResponse as ListProfilesResponseT,
     type MeResponse as MeResponseT,
     type ProfileDetail as ProfileDetailT,
     type ProfileSort,
+    type ProfileTag,
     type PublishRequest,
     type PublishResponse as PublishResponseT,
     type ReportRequest,
+    type UnlinkProviderResponse as UnlinkProviderResponseT,
     type UpdateProfileRequest,
     type UpdateProfileContentsRequest,
     type UpdateProfileResponse as UpdateProfileResponseT,
@@ -61,10 +68,43 @@ export function getBaseUrl(): string {
     return SOCIAL_BASE_URL;
 }
 
-/** Public auth-begin URL for the BrowserWindow to navigate to. The Worker
- *  responds with a 302 to Steam's OpenID endpoint. */
-export function getAuthBeginUrl(): string {
-    return `${SOCIAL_BASE_URL}/v1/auth/steam/begin`;
+/** Public auth-begin URL for the user's browser to navigate to. The Worker
+ *  responds with a 302 to the provider's login endpoint (Steam OpenID or
+ *  Discord OAuth 2.0). */
+export function getAuthBeginUrl(provider: AuthProvider = 'steam'): string {
+    return `${SOCIAL_BASE_URL}/v1/auth/${encodeURIComponent(provider)}/begin`;
+}
+
+/** Query which auth providers are enabled on the Worker. Older Workers that
+ *  pre-date /v1/auth/providers return 404; fall back to Steam-only. */
+export async function getAuthProviders(): Promise<AuthProvider[]> {
+    try {
+        const res = await request('/v1/auth/providers', AuthProvidersResponse, {
+            auth: 'none',
+            timeoutMs: 8000,
+        });
+        return res.providers.length > 0 ? res.providers : ['steam'];
+    } catch {
+        return ['steam'];
+    }
+}
+
+export async function beginLinkProvider(
+    provider: AuthProvider,
+    state: string
+): Promise<AuthLinkBeginResponseT> {
+    return request(`/v1/auth/${encodeURIComponent(provider)}/link/begin`, AuthLinkBeginResponse, {
+        method: 'POST',
+        body: { state },
+        auth: 'required',
+    });
+}
+
+export async function unlinkProvider(provider: AuthProvider): Promise<UnlinkProviderResponseT> {
+    return request(`/v1/me/providers/${encodeURIComponent(provider)}`, UnlinkProviderResponse, {
+        method: 'DELETE',
+        auth: 'required',
+    });
 }
 
 export class SocialApiError extends Error {
@@ -239,6 +279,8 @@ export async function logout(): Promise<void> {
 export interface ListProfilesArgs {
     sort?: ProfileSort;
     hero?: string;
+    tags?: ProfileTag[];
+    q?: string;
     hideNsfw?: boolean;
     page?: number;
 }
@@ -248,6 +290,8 @@ export async function listProfiles(args: ListProfilesArgs = {}): Promise<ListPro
         query: {
             sort: args.sort,
             hero: args.hero,
+            tags: args.tags && args.tags.length > 0 ? args.tags.join(',') : undefined,
+            q: args.q,
             hideNsfw: args.hideNsfw === undefined ? undefined : args.hideNsfw ? 'true' : 'false',
             page: args.page,
         },

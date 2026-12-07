@@ -4,12 +4,14 @@ import { AlertTriangle, CheckCircle2, Loader2, Pencil } from 'lucide-react';
 import { Button, ModalHeader } from '../common/ui';
 import { Input, Textarea, FormField, Select } from '../common/forms';
 import { Modal, ModalBody, ModalFooter } from '../common/Modal';
+import ProfileTagPicker from './ProfileTagPicker';
 import {
   exportPortableProfile,
   getProfiles,
   socialUpdateProfile,
   socialUpdateProfileContents,
   type Profile,
+  type SocialProfileTag,
   type SocialUpdateProfileRequest,
   type SocialUpdateProfileResponse,
 } from '../../lib/api';
@@ -19,21 +21,31 @@ interface EditProfileDialogProps {
   profileId: string;
   initialTitle: string;
   initialDescription: string | null;
+  initialTags?: SocialProfileTag[] | null;
   onClose: () => void;
   onSaved?: (updated: SocialUpdateProfileResponse) => void;
+}
+
+function sameTagSet(a: readonly SocialProfileTag[], b: readonly SocialProfileTag[]): boolean {
+  if (a.length !== b.length) return false;
+  const setA = new Set(a);
+  return b.every((tag) => setA.has(tag));
 }
 
 export default function EditProfileDialog({
   profileId,
   initialTitle,
   initialDescription,
+  initialTags,
   onClose,
   onSaved,
 }: EditProfileDialogProps) {
   const { t } = useTranslation();
   const titleId = useId();
+  const normalizedInitialTags = initialTags ?? [];
   const [title, setTitle] = useState(initialTitle);
   const [description, setDescription] = useState(initialDescription ?? '');
+  const [tags, setTags] = useState<SocialProfileTag[]>(normalizedInitialTags);
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
@@ -66,10 +78,12 @@ export default function EditProfileDialog({
   const trimmedDescription = description.trim();
   const titleTooLong = trimmedTitle.length > 80;
   const descriptionTooLong = trimmedDescription.length > 1000;
+  const tagsChanged = !sameTagSet(tags, normalizedInitialTags);
   const dirty =
     localProfileId !== '' ||
     trimmedTitle !== initialTitle.trim() ||
-    trimmedDescription !== (initialDescription ?? '').trim();
+    trimmedDescription !== (initialDescription ?? '').trim() ||
+    tagsChanged;
   const canSubmit =
     !submitting &&
     trimmedTitle.length > 0 &&
@@ -87,6 +101,9 @@ export default function EditProfileDialog({
       if (trimmedTitle !== initialTitle.trim()) body.title = trimmedTitle;
       if (trimmedDescription !== (initialDescription ?? '').trim()) {
         body.description = trimmedDescription.length > 0 ? trimmedDescription : null;
+      }
+      if (tagsChanged) {
+        body.tags = tags;
       }
       const updated = localProfileId && exportResult
         ? await socialUpdateProfileContents(profileId, { ...body, share_code: exportResult.shareCode })
@@ -231,6 +248,12 @@ export default function EditProfileDialog({
                   </span>
                 </div>
               </div>
+
+              <ProfileTagPicker
+                selected={tags}
+                disabled={submitting}
+                onChange={setTags}
+              />
 
               {submitError && (
                 <div role="alert" className="bg-state-danger/10 border border-state-danger/30 rounded-sm p-3 text-sm text-state-danger flex items-start gap-2">

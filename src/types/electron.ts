@@ -1507,13 +1507,18 @@ export interface ElectronAPI {
     // Grimoire Social
     social: {
         getSessionStatus: () => Promise<import('./social').SocialSessionStatus>;
-        login: () => Promise<import('./social').SocialSessionStatus>;
+        getAuthProviders: () => Promise<import('@grimoire/social-types').AuthProvider[]>;
+        login: (provider?: import('@grimoire/social-types').AuthProvider) => Promise<import('./social').SocialSessionStatus>;
+        linkProvider: (provider: import('@grimoire/social-types').AuthProvider) => Promise<import('./social').SocialSessionStatus>;
+        unlinkProvider: (provider: import('@grimoire/social-types').AuthProvider) => Promise<import('./social').SocialSessionStatus>;
         cancelLogin: () => Promise<void>;
         logout: () => Promise<import('./social').SocialSessionStatus>;
         me: () => Promise<import('@grimoire/social-types').MeResponse>;
         listProfiles: (args?: {
             sort?: import('@grimoire/social-types').ProfileSort;
             hero?: string;
+            tags?: import('@grimoire/social-types').ProfileTag[];
+            q?: string;
             hideNsfw?: boolean;
             page?: number;
         }) => Promise<import('@grimoire/social-types').ListProfilesResponse>;
