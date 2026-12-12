@@ -28,7 +28,7 @@ import {
     setPerformanceConvarOverrideEnabled,
 } from './performanceConfig';
 import { CLASSIFICATION, getFamily, getPreset } from './performanceConfigData';
-import { pathExcluded } from './performancePresetGen';
+import { parseConfig, pathExcluded } from './performancePresetGen';
 
 const STOCK = readFileSync(join(__dirname, '__fixtures__/stock-gameinfo.gi'), 'utf-8').replace(/\r\n/g, '\n');
 const STOCK_CRLF = STOCK.split('\n').join('\r\n');
@@ -60,7 +60,14 @@ const sidecar = () => (existsSync(sidecarPath) ? JSON.parse(readFileSync(sidecar
 function activeHas(text: string, key: string): boolean {
     return text
         .split('\n')
-        .some((line) => !line.trim().startsWith('//') && new RegExp(`(^|\\s)"?${key}"?\\s`).test(line));
+        .some((line) => new RegExp(`(^|\\s)"?${key}"?\\s`).test(line.split('//', 1)[0]));
+}
+
+/** Change only the value, retaining both the author's note and the undo marker. */
+function editInjectedValue(text: string, key: string, value: string): string {
+    const entry = new RegExp(`^([ \\t]*"?${key}"?[ \\t]+)("[^"]*"|\\S+)(?=.*// grimoire-perf added)`, 'm');
+    expect(text).toMatch(entry);
+    return text.replace(entry, `$1"${value}"`);
 }
 
 /** Convar keys at the top level of the ConVars block. Nested constraint blocks
@@ -144,6 +151,33 @@ describe('performance presets', () => {
         expect(read()).toBe(once);
     });
 
+    it('keeps Sqooky explanations through a pin, reapply and removal', () => {
+        const opts = { presetId: 'sqooky-default' };
+        const layout = getPreset(opts.presetId).convarLayout!;
+        const note = layout.find((row) => row.key === 'r_ssao')?.inline;
+        expect(note).toBeTruthy();
+        applyPerformanceConfig(gameRoot, opts);
+        expect(read().split('\n').find((l) => /^\s*r_ssao\s/.test(l))).toContain(note);
+        expect(setPerformanceConvarOverride(gameRoot, 'r_ssao', '1').state).toBe('applied');
+        const pinned = read();
+        expect(pinned.split('\n').find((l) => /^\s*r_ssao\s+"1"/.test(l))).toContain(note);
+        applyPerformanceConfig(gameRoot, opts);
+        expect(read()).toBe(pinned);
+        removePerformanceConfig(gameRoot);
+        expect(read()).toBe(STOCK);
+    });
+
+    it('does not duplicate comments from a manually installed config', () => {
+        const opts = { presetId: 'sqooky-default' };
+        const note = getPreset(opts.presetId).convarLayout!.find((row) => row.key === 'r_ssao')!.inline!;
+        const manual = STOCK.replace(/ConVars(\s*)\{/, (open) => open + '\n        r_ssao "1" // ' + note);
+        write(manual);
+        expect(applyPerformanceConfig(gameRoot, opts).state).toBe('applied');
+        expect(read().split(note)).toHaveLength(2);
+        removePerformanceConfig(gameRoot);
+        expect(read()).toBe(manual);
+    });
+
     // Regression: the block used to splice in immediately after the `{` of
     // `ConVars {`, so trailing whitespace on that line rode along on the END
     // marker and vanished when Remove deleted it.
@@ -220,6 +254,26 @@ describe('preset version history', () => {
     });
 
     const rollbackable = PRESETS.filter((p) => p.versions.length > 1);
+
+    it.each(ALL)('%s v%s: layout never changes the active settings', (id, version) => {
+        const preset = getPreset(id, version);
+        const optIns = preset.optIn.map((c) => c.key);
+        const activeValues = () => new Map(
+            [...parseConfig(read()).entries].map(([path, entry]) => [path, entry.value])
+        );
+        expect(applyPerformanceConfig(gameRoot, { presetId: id, version, optIns }).state).toBe('applied');
+        const withNotes = activeValues();
+        expect(withNotes.size).toBeGreaterThan(100);
+        removePerformanceConfig(gameRoot);
+        try {
+            setExtraPresetResolver(() => ({ ...preset, convarLayout: undefined }));
+            const plain = applyPerformanceConfig(gameRoot, { presetId: id, version: 'legacy', optIns });
+            expect(plain.state).toBe('applied');
+            expect(activeValues()).toEqual(withNotes);
+        } finally {
+            setExtraPresetResolver(null);
+        }
+    });
 
     it('at least one preset has something to roll back to', () => {
         expect(rollbackable.length).toBeGreaterThan(0);
@@ -387,12 +441,7 @@ describe('overrides', () => {
             .split('\n')
             .find((l) => l.includes('// grimoire-perf added') && /^\s*[A-Za-z_]/.test(l))!;
         const key = /^\s*"?([A-Za-z_][\w.]*)"?\s/.exec(line)![1];
-        write(
-            read().replace(
-                new RegExp(`^(\\s*"?${key}"?\\s+)("[^"]*"|\\S+)(\\s*// grimoire-perf added)$`, 'm'),
-                `$1"${value}"$3`
-            )
-        );
+        write(editInjectedValue(read(), key, value));
         return key;
     }
 
@@ -483,12 +532,7 @@ describe('game-update wipe recovery', () => {
             .split('\n')
             .find((l) => l.includes('// grimoire-perf added') && /^\s*[A-Za-z_]/.test(l))!;
         const key = /^\s*"?([A-Za-z_][\w.]*)"?\s/.exec(line)![1];
-        write(
-            read().replace(
-                new RegExp(`^(\\s*"?${key}"?\\s+)("[^"]*"|\\S+)(\\s*// grimoire-perf added)$`, 'm'),
-                '$1"144"$3'
-            )
-        );
+        write(editInjectedValue(read(), key, '144'));
         applyPerformanceConfig(gameRoot, { presetId: 'sqooky-default' });
 
         // A game update replaces gameinfo.gi but leaves the sidecar alone.
@@ -735,12 +779,7 @@ describe('toggled-off opt-ins with a banked override', () => {
 
     it('does not write a hand-edited opt-in once it is toggled off (sidecar predates optIns)', () => {
         applyPerformanceConfig(gameRoot, { presetId: preset.id, optIns: [control.key] });
-        write(
-            read().replace(
-                new RegExp(`^(\\s*"?${control.key}"?\\s+)("[^"]*"|\\S+)(\\s*// grimoire-perf added)$`, 'm'),
-                `$1"${edited}"$3`
-            )
-        );
+        write(editInjectedValue(read(), control.key, edited));
         const older = sidecar();
         delete older.optIns;
         writeFileSync(sidecarPath, JSON.stringify(older), 'utf-8');
@@ -778,11 +817,7 @@ describe('managed convar values reported from the file', () => {
     const preset = PRESETS.find((p) => p.optIn.length)!;
     const control = preset.optIn[0];
     const edited = control.value === '3.3' ? '4.4' : '3.3';
-    const editValue = (content: string) =>
-        content.replace(
-            new RegExp(`^(\\s*"?${control.key}"?\\s+)("[^"]*"|\\S+)(\\s*// grimoire-perf added)`, 'm'),
-            `$1"${edited}"$3`
-        );
+    const editValue = (content: string) => editInjectedValue(content, control.key, edited);
 
     it('reports what gameinfo.gi actually holds, including hand edits', () => {
         applyPerformanceConfig(gameRoot, { presetId: preset.id, optIns: [control.key] });
@@ -811,12 +846,7 @@ describe('hand-edited opt-ins survive the toggle', () => {
     const control = preset.optIn[0];
     const edited = control.value === '3.3' ? '4.4' : '3.3';
     const editValue = () =>
-        write(
-            read().replace(
-                new RegExp(`^(\\s*"?${control.key}"?\\s+)("[^"]*"|\\S+)(\\s*// grimoire-perf added)`, 'm'),
-                `$1"${edited}"$3`
-            )
-        );
+        write(editInjectedValue(read(), control.key, edited));
     const valueOf = () => getPerformanceConfigStatus(gameRoot).managedConvarValues?.[control.key];
     const on = { presetId: preset.id, optIns: [control.key] };
     const off = { presetId: preset.id, optIns: [] };
@@ -854,7 +884,7 @@ describe('hand-edited opt-ins survive the toggle', () => {
         applyPerformanceConfig(gameRoot, on);
         write(
             read().replace(
-                new RegExp(`^(\\s*)("?${control.key}"?\\s+("[^"]*"|\\S+)\\s*// grimoire-perf added)`, 'm'),
+                new RegExp(`^(\\s*)("?${control.key}"?\\s+("[^"]*"|\\S+).*// grimoire-perf added)`, 'm'),
                 '$1// $2'
             )
         );

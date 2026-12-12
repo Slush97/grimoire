@@ -67,9 +67,17 @@ export interface GenProblem {
     where: string;
 }
 
+/** Source order and comments only. Values always come from the classified preset. */
+export interface ConvarLayout {
+    key: string;
+    before?: string[];
+    inline?: string;
+}
+
 export interface GeneratedBody {
     sectionOps: GenSectionOp[];
     convars: Array<[string, string]>;
+    convarLayout: ConvarLayout[];
     optIn: GenOptIn[];
     /** Keys withheld from the outputs above; see GenProblem. */
     problems: GenProblem[];
@@ -80,6 +88,7 @@ interface ParsedEntry {
     key: string;
     value: string;
     order: number;
+    layout?: ConvarLayout;
 }
 
 export interface ParsedConfig {
@@ -113,16 +122,19 @@ export function parseConfig(text: string): ParsedConfig {
     const stack: string[] = [];
     let pending: string | null = null;
     let order = 0;
+    let notes: string[] = [];
 
     const lines = text.split(/\r?\n/);
     for (const raw of lines) {
         const commentAt = raw.indexOf('//');
         const line = (commentAt >= 0 ? raw.slice(0, commentAt) : raw).trim();
+        const note = commentAt < 0 ? '' : raw.slice(commentAt + 2).trim().replace(/\u2014/g, '-');
 
         // Commented-out entries are how these configs express "delete this
         // stock key"; record them against the section we are currently in.
         if (commentAt >= 0 && !line) {
-            const m = COMMENTED_ENTRY_RE.exec(raw.slice(commentAt + 2).trim());
+            if (note && stack.length === 2 && stack[1] === 'ConVars') notes.push(note);
+            const m = COMMENTED_ENTRY_RE.exec(note);
             if (m) commented.add([...stack.slice(1), m[1]].join('/'));
         }
         if (!line) continue;
@@ -131,12 +143,14 @@ export function parseConfig(text: string): ParsedConfig {
         let rest = line;
         while (rest.length) {
             if (rest.startsWith('{')) {
+                notes = [];
                 stack.push(pending ?? '');
                 pending = null;
                 rest = rest.slice(1).trim();
                 continue;
             }
             if (rest.startsWith('}')) {
+                notes = [];
                 stack.pop();
                 rest = rest.slice(1).trim();
                 continue;
@@ -156,7 +170,14 @@ export function parseConfig(text: string): ParsedConfig {
                 const value = m[2].replace(/^"|"$/g, '');
                 const id = [...path, key].join('/');
                 // Later duplicates win: that is the last value the engine parses.
-                entries.set(id, { path, key, value, order: entries.get(id)?.order ?? order++ });
+                const entry: ParsedEntry = { path, key, value, order: entries.get(id)?.order ?? order++ };
+                if (path.length === 1 && path[0] === 'ConVars') {
+                    entry.layout = { key };
+                    if (notes.length) entry.layout.before = notes;
+                    if (note) entry.layout.inline = note;
+                    notes = [];
+                }
+                entries.set(id, entry);
             } else {
                 pending = chunk.replace(/^"|"$/g, '');
             }
@@ -279,7 +300,17 @@ export function generatePresetBody(
         return a.key < b.key ? -1 : 1;
     });
 
-    return { sectionOps, convars, optIn, problems };
+    const managed = new Set([...convars.map(([key]) => key), ...optIn.map(({ key }) => key)]);
+    const convarLayout: ConvarLayout[] = [];
+    let before: string[] = [];
+    for (const { layout } of config.values()) {
+        if (!layout) continue;
+        if (layout.before) before.push(...layout.before);
+        if (!managed.has(layout.key)) continue;
+        convarLayout.push({ ...layout, ...(before.length ? { before } : {}) });
+        before = [];
+    }
+    return { sectionOps, convars, convarLayout, optIn, problems };
 }
 
 // ---------------------------------------------------------------------------
