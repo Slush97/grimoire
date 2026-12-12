@@ -386,6 +386,11 @@ export default function PerformanceConfigCard() {
 
   const notice: Notice | null = !status
     ? null
+    : status.state === 'unmanaged'
+      ? {
+          tone: 'neutral',
+          text: status.unmanagedConvarsMatch ? t('performance.notice.unmanaged') : t('performance.notice.unverified'),
+        }
     : status.state === 'error'
       ? { tone: 'danger', text: status.message }
       : wiped && status.canRestoreBackup

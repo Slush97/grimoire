@@ -1,6 +1,6 @@
 import { readFileSync, writeFileSync, existsSync, readdirSync, unlinkSync } from 'fs';
 import { join, extname } from 'path';
-import { getGameinfoPath, getDisabledPath, getCitadelPath, getGrimoirePath, getOverflowFolderNames, getModScanRootPaths, hasDeadworksContentRoot, DEADWORKS_SEARCH_PATH } from './deadlock';
+import { getGameinfoPath, getDisabledPath, getCitadelPath, getGrimoirePath, getOverflowFolderNames, getModScanRootPaths, hasDeadworksContentRoot, DEADWORKS_SEARCH_PATH, PRIORITY_FOLDER_NAME } from './deadlock';
 import { ensureReplayFolderLink } from './replayFolder';
 import {
     buildSearchPathsBlock,
@@ -61,10 +61,26 @@ function backupGameinfoOnce(gameinfoPath: string, original: string): void {
 import type { CleanupResult } from '../../../src/types/electron';
 export type { CleanupResult };
 
+function hasPriorityVpk(deadlockPath: string): boolean {
+    try {
+        // Chunk siblings, subdirectories and archived downloads don't mount by
+        // themselves. Include symlinks, as a live VPK may be symlinked.
+        return readdirSync(join(getCitadelPath(deadlockPath), PRIORITY_FOLDER_NAME), { withFileTypes: true }).some(
+            (entry) => (entry.isFile() || entry.isSymbolicLink()) && /_dir\.vpk$/i.test(entry.name),
+        );
+    } catch (err) {
+        if ((err as NodeJS.ErrnoException).code === 'ENOENT') return false;
+        throw err;
+    }
+}
+
 /**
- * Check if gameinfo.gi has the required SearchPaths entry
+ * Check the roots needed by the current install. Locker requests the priority
+ * root explicitly before it writes or migrates its first override VPK.
  */
-export function getGameinfoStatus(deadlockPath: string): GameinfoStatus {
+export function getGameinfoStatus(
+    deadlockPath: string, { requireGrimoireMount = false } = {},
+): GameinfoStatus {
     const gameinfoPath = getGameinfoPath(deadlockPath);
 
     if (!existsSync(gameinfoPath)) {
@@ -81,8 +97,10 @@ export function getGameinfoStatus(deadlockPath: string): GameinfoStatus {
         const content = readFileSync(gameinfoPath, 'utf-8');
         const block = findSearchPathsBlock(content);
 
-        if (block && hasRequiredSearchPaths(block.body)) {
-            // Required base paths are present. Also require a Game line for every
+        if (block && hasActivePath(block.body, 'citadel/addons')) {
+            const missingPriority = !hasActivePath(block.body, 'citadel/grimoire') &&
+                (requireGrimoireMount || hasPriorityVpk(deadlockPath));
+            // Also require a Game line for every
             // overflow folder that exists on disk: a >99 user whose gameinfo.gi
             // lost its overflow paths (a game update reset the file, or an old
             // build's fixGameinfo dropped them) would otherwise read as configured
@@ -98,6 +116,7 @@ export function getGameinfoStatus(deadlockPath: string): GameinfoStatus {
             const missingDeadworks =
                 hasDeadworksContentRoot(deadlockPath) && !hasActivePath(block.body, DEADWORKS_SEARCH_PATH);
             const missing = [
+                ...(missingPriority ? ['grimoire'] : []),
                 ...missingOverflow,
                 ...(missingDeadworks ? ['deadworks_addons'] : []),
             ];

@@ -477,6 +477,42 @@ describe('overrides', () => {
 });
 
 describe('game-update wipe recovery', () => {
+    const withoutMarkers = (input: string) => input
+        .split('\n')
+        .filter(line => !line.includes('Grimoire Performance Config') && !line.includes('[grimoire-perf]'))
+        .map(line => line.replace(/\s*\/\/ grimoire-perf (?:added|was .*?)\s*$/, ''))
+        .join('\n');
+
+    it('keeps manual ConVars unmanaged after Grimoire comments are stripped', () => {
+        applyPerformanceConfig(gameRoot, { presetId: 'sqooky-default' });
+        const unmarked = withoutMarkers(read())
+            .replace(/\bConVars\b/, '"ConVars"')
+            .replace('r_ssao', '/* a brace } in a comment */ "r_ssao"');
+        write(unmarked);
+        expect(getPerformanceConfigStatus(gameRoot)).toMatchObject({
+            state: 'unmanaged', unmanagedConvarsMatch: true,
+        });
+        expect(reapplyWipedPerformanceConfig(gameRoot).state).toBe('unmanaged');
+        expect(read()).toBe(unmarked);
+    });
+
+    it('does not offer destructive recovery for a different hand-edited file', () => {
+        applyPerformanceConfig(gameRoot, { presetId: 'sqooky-default' });
+        const custom = STOCK.replace(/ConVars(\s*)\{/, 'ConVars$1{\n custom_fps_var "75"');
+        write(custom);
+        expect(getPerformanceConfigStatus(gameRoot)).toMatchObject({
+            state: 'unmanaged', unmanagedConvarsMatch: false,
+        });
+        expect(reapplyWipedPerformanceConfig(gameRoot).state).toBe('unmanaged');
+        expect(read()).toBe(custom);
+    });
+
+    it('ignores commented-out setting examples when the live values reverted', () => {
+        applyPerformanceConfig(gameRoot, { presetId: 'sqooky-default' });
+        write(STOCK.replace(/ConVars(\s*)\{/, 'ConVars$1{\n // r_ssao "0"'));
+        expect(getPerformanceConfigStatus(gameRoot).state).toBe('wiped');
+    });
+
     it('detects a wipe and re-layers saved overrides on reapply', () => {
         applyPerformanceConfig(gameRoot, { presetId: 'sqooky-default' });
         const line = read()

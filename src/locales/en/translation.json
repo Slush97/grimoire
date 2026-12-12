@@ -3829,6 +3829,8 @@
     "notice": {
       "wiped": "A game update removed your performance config.",
       "removed": "Your performance config is no longer in gameinfo.gi. Restore it, or dismiss this if you took it out on purpose.",
+      "unmanaged": "The saved performance settings are still in gameinfo.gi, but Grimoire no longer manages them.",
+      "unverified": "Grimoire could not verify the saved performance config in gameinfo.gi. No changes were made.",
       "damaged": "Your game's config file is empty or damaged. Restore the backup Grimoire made, or verify game files in Steam.",
       "update": "A newer version of this config is available.",
       "outdated": "An older version of Grimoire applied this config. Update it to get the fixes since.",

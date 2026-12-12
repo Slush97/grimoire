@@ -87,7 +87,7 @@ export function lockerTrippySkinsVpkPath(deadlockPath: string): string {
 /** Whether the grimoire search path (and addons) is active in gameinfo.gi. The
  *  managed VPKs only load once it is, so apply gates on this. */
 export function isGrimoireConfigured(deadlockPath: string): boolean {
-    return getGameinfoStatus(deadlockPath).configured;
+    return getGameinfoStatus(deadlockPath, { requireGrimoireMount: true }).configured;
 }
 
 /**
