@@ -33,7 +33,7 @@ import type {
     PerformanceConvarPins,
     PerformancePresetSummary,
 } from '../../../src/types/electron';
-import { keyExcluded } from './performancePresetGen';
+import { keyExcluded, type ConvarLayout } from './performancePresetGen';
 import {
     CLASSIFICATION,
     DEFAULT_PRESET_ID,
@@ -531,6 +531,16 @@ function videoStatus(
 // Apply
 // ---------------------------------------------------------------------------
 
+// A tracked release can contain arbitrary prose. Keep it on one comment
+// line and out of the marker and brace grammars used to undo the patch.
+function safeNote(note: string): boolean {
+    return !!note && !note.includes('\0') && !/[\r\n\u2028\u2029{}]|grimoire-perf|Grimoire Performance Config/i.test(note);
+}
+
+function authorNotes(indent: string, notes: string[]): string[] {
+    return notes.filter(safeNote).map((note) => `${indent}// ${note} [${MARKER}]`);
+}
+
 // Apply one op inside its section: edit existing entries in place (tagging
 // the original value), or insert a new tagged line after the opening brace.
 // Every active occurrence is edited, not just the first: some files (e.g. a
@@ -539,7 +549,7 @@ function videoStatus(
 // ambiguity the edit-in-place strategy exists to avoid. Returns the updated
 // content, or null when the section doesn't exist (a game update may
 // restructure the file; we skip rather than guess).
-function applyOp(content: string, op: SectionOp): string | null {
+function applyOp(content: string, op: SectionOp, notes: string[] = []): string | null {
     const range = findSectionByPath(content, op.path);
     if (!range) return null;
 
@@ -555,6 +565,11 @@ function applyOp(content: string, op: SectionOp): string | null {
             lines[i] = `${indent}// ${MARKER} removed: ${lines[i].trim()}`;
         } else {
             lines[i] = `${entry.prefix}${quote(op.value!)}${entry.suffix} // ${MARKER} was ${entry.value}`;
+            // Leave the user's own inline comment and spacing in the undo record.
+            if (!edited && notes.length) {
+                const indent = /^[ \t]*/.exec(entry.prefix)![0];
+                lines[i] = [...authorNotes(indent, notes), lines[i]].join('\n');
+            }
         }
         edited = true;
     }
@@ -729,20 +744,32 @@ export function applyPerformanceConfig(
                 : 'Verify game files in Steam and try again.';
             return status('error', `gameinfo.gi has no ConVars section. ${how}`, 0, restorable);
         }
-        const existingKeys = new Set(
-            content
-                .slice(convarRange.bodyStart, convarRange.bodyEnd)
-                .split('\n')
-                .map(entryKey)
-                .filter(Boolean)
-        );
+        const existing = content.slice(convarRange.bodyStart, convarRange.bodyEnd).split('\n');
+        const existingKeys = new Set(existing.map(entryKey).filter(Boolean));
+        // Hand-installed presets may already have the author's comments.
+        const localNotes = new Set(existing.filter((line) => line.includes('//'))
+            .map((line) => line.slice(line.indexOf('//') + 2).trim()));
+        // Reunite enabled opt-ins with their original sections. Layout may
+        // order and annotate a setting, never introduce a key or a value.
+        const values = new Map(convars);
+        const layout = new Map<string, ConvarLayout>();
+        let pending: string[] = [];
+        for (const row of preset.convarLayout ?? []) {
+            if (row.before) pending.push(...row.before.filter((note) => !localNotes.has(note)));
+            if (!values.has(row.key) || overrides[`ConVars/${row.key}`]?.omit) continue;
+            layout.set(row.key, { ...row, before: pending });
+            pending = [];
+        }
         const toInject: Array<readonly [string, string]> = [];
-        for (const [key, value] of convars) {
+        for (const key of new Set([...layout.keys(), ...values.keys()])) {
             const override = overrides[`ConVars/${key}`];
             if (override?.omit) continue;
-            const effective = override?.value ?? value;
+            const effective = override?.value ?? values.get(key)!;
             if (existingKeys.has(key)) {
-                content = applyOp(content, { path: ['ConVars'], key, value: effective })!;
+                const row = layout.get(key);
+                const notes = [...(row?.before ?? [])];
+                if (row?.inline && !localNotes.has(row.inline)) notes.push(row.inline);
+                content = applyOp(content, { path: ['ConVars'], key, value: effective }, notes)!;
             } else {
                 toInject.push([key, effective]);
             }
@@ -775,7 +802,14 @@ export function applyPerformanceConfig(
             `${indent}// ${preset.upstream.url} @ ${preset.upstream.commit.slice(0, 12)} [${MARKER}]`,
             ...(optInNote ? [optInNote] : []),
             `${indent}// remove or change preset via Grimoire Settings [${MARKER}]`,
-            ...toInject.map(([k, v]) => `${indent}${k.padEnd(width)}${quote(v)} // ${MARKER} added`),
+            ...toInject.flatMap(([k, v]) => {
+                const row = layout.get(k);
+                const note = row?.inline && safeNote(row.inline) ? ` // ${row.inline}` : '';
+                return [
+                    ...authorNotes(indent, row?.before ?? []),
+                    `${indent}${k.padEnd(width)}${quote(v)}${note} // ${MARKER} added`,
+                ];
+            }),
             `${indent}// ==== Grimoire Performance Config END ====`,
         ].join('\n');
         // Insert after the rest of the `ConVars {` line, not immediately after

@@ -310,6 +310,9 @@ describe('buildLatestRelease gates', () => {
             const family = getFamily(ULTRA);
             expect(cachedLatestIsCurrent(family, built.release, commit, baselineCommit)).toBe(true);
             expect(
+                cachedLatestIsCurrent(family, { ...built.release, convarLayout: undefined }, commit, baselineCommit)
+            ).toBe(false);
+            expect(
                 cachedLatestIsCurrent(family, { ...built.release, videoVariants: undefined }, commit, baselineCommit)
             ).toBe(false);
             expect(cachedLatestIsCurrent(family, built.release, 'other', baselineCommit)).toBe(false);
@@ -483,6 +486,39 @@ describe('applying a tracked latest release', () => {
     });
 
     const read = () => readFileSync(gameinfo, 'utf-8');
+
+    it('keeps author notes beside the right settings without replacing local comments', () => {
+        const original = baselineText().replace('stock_cv_150 "0"', 'stock_cv_150 "0" // my note');
+        writeFileSync(gameinfo, original);
+        const source = configText()
+            .replace('stock_cv_150 "9"', 'stock_cv_150 "9" // original default: 0')
+            .replace('new_perf_toggle "1"', [
+                '// === Lighting ===',
+                '// }',
+                '// injected\rmalicious_key "1"',
+                '// Keep this off on older cards',
+                'new_perf_toggle "1" // explanation [def: "0"]',
+                '// grimoire-perf added',
+                '// Grimoire Performance Config END',
+            ].join('\n'))
+            .replace('timescale "0.5"', 'timescale "0.5" // excluded note');
+        const result = buildLatestRelease(input({ configText: source }));
+        if (!result.ok) throw new Error(result.error);
+        writeLatestCache(cacheDir, { byPreset: { 'sqooky-default': result.release }, checkedAt: {} });
+        const options = { presetId: 'sqooky-default', version: 'latest' };
+        expect(applyPerformanceConfig(gameRoot, options).state).toBe('applied');
+        const text = read();
+        expect(text).toMatch(/\/\/ === Lighting ===.*\n\s*\/\/ Keep this off on older cards.*\n\s*new_perf_toggle\s+"1"\s+\/\/ explanation \[def: "0"\]/);
+        expect(text).toMatch(/\/\/ original default: 0.*\n\s*stock_cv_150 "9" \/\/ my note/);
+        expect(text).not.toContain('excluded note');
+        expect(text).not.toContain('malicious_key');
+        expect(text.match(/Grimoire Performance Config END/g)).toHaveLength(1);
+        writeFileSync(gameinfo, text.replace(/new_perf_toggle\s+"1"/, 'new_perf_toggle "7"'));
+        expect(applyPerformanceConfig(gameRoot, options).overrideCount).toBe(1);
+        expect(read()).toMatch(/new_perf_toggle\s+"7"\s+\/\/ explanation/);
+        expect(removePerformanceConfig(gameRoot).state).toBe('not-applied');
+        expect(read()).toBe(original);
+    });
 
     it('applies, reports, harvests overrides without drift, and removes byte-for-byte', () => {
         const original = read();
