@@ -305,6 +305,103 @@ function managedConvarValues(content: string): Record<string, string> {
     return values;
 }
 
+/** Read the active top-level ConVars map without treating comments as settings.
+ * Unknown grammar/duplicate keys return null rather than guessing precedence. */
+function activeConvars(content: string): Map<string, string> | null {
+    const tokens = /\/\/[^\r\n]*|\/\*[\s\S]*?\*\/|"(?:\\.|[^"\\])*"|[{}]|[^\s{}"/]+(?:\/(?![/*])[^\s{}"/]*)*/g;
+    let depth = 0;
+    let sectionDepth = -1;
+    let end = 0;
+    let previous: string | null = null;
+    let key: string | null = null;
+    const parents: string[] = [];
+    let result: Map<string, string> | null = null;
+    for (const token of content.matchAll(tokens)) {
+        if (content.slice(end, token.index).trim()) return null;
+        const raw = token[0];
+        end = token.index + raw.length;
+        if (raw.startsWith('//') || raw.startsWith('/*')) continue;
+        if (raw === '#base' || raw === '#include') return null;
+        if (raw === '{') {
+            if (sectionDepth >= 0) {
+                if (key === null) return null;
+                parents.push(key);
+                key = null;
+            }
+            if (depth === 1 && previous?.toLowerCase() === 'convars') {
+                if (result) return null;
+                result = new Map();
+                sectionDepth = depth + 1;
+            }
+            depth++;
+            previous = null;
+        } else if (raw === '}') {
+            if (sectionDepth >= 0) {
+                if (key !== null) return null;
+                if (sectionDepth === depth) sectionDepth = -1;
+                else parents.pop();
+            }
+            if (--depth < 0) return null;
+            previous = null;
+        } else {
+            const value = unquote(raw);
+            if (sectionDepth >= 0 && result) {
+                if (raw.startsWith('[')) return null;
+                if (key === null) {
+                    key = value.toLowerCase();
+                } else {
+                    const path = [...parents, key].join('/');
+                    if (result.has(path)) return null;
+                    result.set(path, value);
+                    key = null;
+                }
+            }
+            previous = value;
+        }
+    }
+    return depth === 0 && !content.slice(end).trim() ? result : null;
+}
+
+function sameConvars(a: Map<string, string>, b: Map<string, string>): boolean {
+    return a.size === b.size && [...a].every(([key, value]) => b.get(key) === value);
+}
+
+function unmarkedPerformanceStatus(
+    gameinfoPath: string,
+    live: Map<string, string> | null,
+    sidecar: AppliedState
+): PerformanceConfigStatus | null {
+    let baseline: Map<string, string> | null = null;
+    try {
+        baseline = activeConvars(readFileSync(backupPathFor(gameinfoPath), 'utf-8'));
+    } catch {
+        // The recovery snapshot is best-effort, even on normal installations.
+    }
+    // Missing metadata does not say what happened. Only offer recovery when
+    // the active settings match the known pre-apply snapshot.
+    if (live && baseline && sameConvars(live, baseline)) return null;
+
+    const preset = resolvePreset(sidecar.presetId, sidecar.version);
+    const overrides = allOverrides(sidecar)[sidecar.presetId] ?? {};
+    const expected = effectiveConvars(preset, sidecar.optIns).flatMap(([key, value]) => {
+        const override = overrides[`ConVars/${key}`];
+        const pin = sidecar.pinnedConvars?.[key];
+        return pin?.enabled ? [[key, pin.value] as const]
+            : override?.omit ? [] : [[key, override?.value ?? value] as const];
+    }).filter(([key, value]) => baseline?.get(key.toLowerCase()) !== value);
+    const matches = !!live && !!baseline && preset.id === sidecar.presetId &&
+        preset.version === sidecar.version && expected.length > 0 &&
+        expected.every(([key, value]) => live.get(key.toLowerCase()) === value);
+
+    return {
+        ...status('unmanaged', matches
+            ? 'The saved preset’s ConVars are still present, but are no longer managed by Grimoire.'
+            : 'The saved preset cannot be verified from gameinfo.gi. Grimoire left the file unchanged.'),
+        unmanagedConvarsMatch: matches,
+        ...(sidecar.pinnedConvars ? { pinnedConvars: sidecar.pinnedConvars } : {}),
+    };
+}
+
 // ---------------------------------------------------------------------------
 // Overrides: harvest hand edits so they survive reapply and wipes
 // ---------------------------------------------------------------------------
@@ -1299,7 +1396,8 @@ export function getPerformanceConfigStatus(deadlockPath: string | null): Perform
         if (wipedSidecar) {
             const wipedId = wipedSidecar.presetId ?? DEFAULT_PRESET_ID;
             const savedOverrides = Object.keys(allOverrides(wipedSidecar)[wipedId] ?? {}).length;
-            const restorable = canRestoreBackup(gameinfoPath, content);
+            const liveConvars = activeConvars(content);
+            const restorable = !liveConvars && canRestoreBackup(gameinfoPath, content);
             // Resolve at the version the sidecar recorded: a user who rolled
             // back to an older release and then got wiped by a game update
             // should be offered their release back, not quietly moved to the
@@ -1314,6 +1412,8 @@ export function getPerformanceConfigStatus(deadlockPath: string | null): Perform
                     wipedPreset
                 );
             }
+            const unmarked = unmarkedPerformanceStatus(gameinfoPath, liveConvars, wipedSidecar);
+            if (unmarked) return unmarked;
             const restoreNote = savedOverrides
                 ? ` Your ${savedOverrides} saved override${savedOverrides === 1 ? '' : 's'} will be restored too.`
                 : '';

@@ -147,6 +147,45 @@ describe('gameinfo search-path repair', () => {
         expect(hasActivePath('Write citadel/addons', 'citadel/addons')).toBe(false);
     });
 
+    const addonsOnly = config(legacyBody.replace('Game citadel/grimoire', '// Game citadel/grimoire') +
+        '\n Game_UILanguage citadel_*LANGUAGE*\n Game_LowViolence citadel_lv\n');
+
+    it('accepts an addons-only config when there are no VPKs to mount from the priority root', () => {
+        const game = install(addonsOnly);
+        expect(getGameinfoStatus(game.root)).toMatchObject({ configured: true, reason: 'ok' });
+        const priority = join(game.citadel, 'grimoire');
+        expect(existsSync(priority)).toBe(false);
+        mkdirSync(priority);
+        mkdirSync(join(priority, 'fake_dir.vpk'));
+        writeFileSync(join(priority, 'pak01_000.vpk'), '');
+        writeFileSync(join(priority, 'backup.zip'), '');
+        expect(getGameinfoStatus(game.root)).toMatchObject({ configured: true, reason: 'ok' });
+        expect(game.read()).toBe(addonsOnly);
+    });
+
+    it.each(['pak01_dir.vpk', 'pak05_DIR.VPK'])('requires the priority mount when %s exists', (file) => {
+        const game = install(addonsOnly);
+        const priority = join(game.citadel, 'grimoire');
+        mkdirSync(priority);
+        writeFileSync(join(priority, file), '');
+        expect(getGameinfoStatus(game.root)).toMatchObject({
+            configured: false, reason: 'mods-not-loaded', message: expect.stringContaining('(grimoire)'),
+        });
+        expect(fixGameinfo(game.root).configured).toBe(true);
+        expect(getGameinfoStatus(game.root)).toMatchObject({ configured: true, reason: 'ok' });
+    });
+
+    it('lets Locker require the priority mount before its first override exists', () => {
+        const game = install(addonsOnly);
+        const forLocker = { requireGrimoireMount: true };
+        expect(getGameinfoStatus(game.root).configured).toBe(true);
+        expect(getGameinfoStatus(game.root, forLocker)).toMatchObject({ configured: false, reason: 'mods-not-loaded' });
+        expect(fixGameinfo(game.root).configured).toBe(true);
+        expect(getGameinfoStatus(game.root, forLocker).configured).toBe(true);
+        const body = findSearchPathsBlock(game.read())!.body;
+        expect(hasActivePath(body, 'citadel/grimoire')).toBe(true);
+    });
+
     it('rebuilds a missing SearchPaths section inside a quoted FileSystem', () => {
         const game = install('"GameInfo" { "FileSystem" { OtherSetting 1 } ConVars { fps_max 144 } }');
         expect(fixGameinfo(game.root).configured).toBe(true);
