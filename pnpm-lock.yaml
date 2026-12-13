@@ -127,8 +127,8 @@ importers:
         specifier: ^10.0.1
         version: 10.0.1(eslint@10.12.0(jiti@2.7.0)(supports-color@7.2.0))
       '@grimoire/social-types':
-        specifier: file:/home/esoc/.t3/userdata/providers/antigravity/ac0a3dfd6dddb20962cecff6ee5fe65e19d3923be20e52c5ab52ff877f7e4c32/antigravity-acp/brain/77dcc036-d1f0-4ba8-a328-c0ca35bb373e/scratch/grimoire-social-types-0.2.0.tgz
-        version: file:../grimoire-social-types-0.2.0.tgz(zod@3.25.76)
+        specifier: https://github.com/Slush97/grimoire-social/releases/download/types-v0.2.0/grimoire-social-types-0.2.0.tgz
+        version: https://github.com/Slush97/grimoire-social/releases/download/types-v0.2.0/grimoire-social-types-0.2.0.tgz(zod@3.25.76)
       '@react-three/test-renderer':
         specifier: ^9.1.1
         version: 9.1.1(@react-three/fiber@9.8.2(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(three@0.186.1))(react@19.3.1)(three@0.186.1)
@@ -653,8 +653,8 @@ packages:
   '@floating-ui/utils@0.2.12':
     resolution: {integrity: sha512-HpCo8tmWzLVad5s2d19EhAz5zqrrQ6s69qd6moPMQvkOuSwDT1YgRfWSVuc4ennqrgv3OHppiOGMQ7oC13yIww==}
 
-  '@grimoire/social-types@file:../grimoire-social-types-0.2.0.tgz':
-    resolution: {integrity: sha512-3gcFeDgb+8k4Fd4OOWe1Wq+WRFEgQdgEgQfNtwgpZKVXvlXUM0ssjP/F5wquly+vbnxV75qAtDgFSfcC8khcUw==, tarball: file:../grimoire-social-types-0.2.0.tgz}
+  '@grimoire/social-types@https://github.com/Slush97/grimoire-social/releases/download/types-v0.2.0/grimoire-social-types-0.2.0.tgz':
+    resolution: {integrity: sha512-v5gl8jJwVqebOl1+WymFqvAOYFhFWgykqCX+cPip1FsilaJEE5hda96cMPQz+1x5ChfuxIhGKsN4EmeYtL2Exg==, tarball: https://github.com/Slush97/grimoire-social/releases/download/types-v0.2.0/grimoire-social-types-0.2.0.tgz}
     version: 0.2.0
     peerDependencies:
       zod: ^3.23.0
@@ -4190,7 +4190,7 @@ snapshots:
 
   '@floating-ui/utils@0.2.12': {}
 
-  '@grimoire/social-types@file:../grimoire-social-types-0.2.0.tgz(zod@3.25.76)':
+  '@grimoire/social-types@https://github.com/Slush97/grimoire-social/releases/download/types-v0.2.0/grimoire-social-types-0.2.0.tgz(zod@3.25.76)':
     dependencies:
       zod: 3.25.76
 
