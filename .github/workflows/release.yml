@@ -452,3 +452,51 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.SITE_DEPLOY_TOKEN }}
         run: gh workflow run deploy.yml --repo Slush97/grimoire-site --ref main -f tag="$GITHUB_REF_NAME"
+
+  # Opens a PR against microsoft/winget-pkgs for each stable release so
+  # `winget install Slush97.Grimoire` tracks the latest version. Needs the
+  # package to already exist in winget-pkgs (one manual first submission) and
+  # a WINGET_TOKEN secret. Off until the repo variable WINGET_PUBLISH_ENABLED
+  # is "true". See docs/winget.md.
+  winget-publish:
+    needs: release
+    runs-on: ubuntu-latest
+    if: startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-') && inputs.draft != true && vars.WINGET_PUBLISH_ENABLED == 'true'
+
+    permissions:
+      contents: read
+
+    steps:
+      - name: Verify stable release
+        id: check
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [[ ! "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Skipping winget publish: $GITHUB_REF_NAME is not a stable vX.Y.Z tag."
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          read -r is_draft is_prerelease < <(
+            gh release view "$GITHUB_REF_NAME" \
+              --repo "$GITHUB_REPOSITORY" \
+              --json isDraft,isPrerelease \
+              --jq '"\(.isDraft) \(.isPrerelease)"'
+          )
+          if [ "$is_draft" != "false" ] || [ "$is_prerelease" != "false" ]; then
+            echo "Skipping winget publish: release $GITHUB_REF_NAME has draft=$is_draft prerelease=$is_prerelease."
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "publish=true" >> "$GITHUB_OUTPUT"
+
+      # Only the NSIS installer is submitted; the Portable .exe and the
+      # blockmap are excluded by the regex.
+      - name: Submit to winget-pkgs
+        if: steps.check.outputs.publish == 'true'
+        uses: vedantmgoyal9/winget-releaser@b7370d4d152efdce803a26cc6ca9eee58cb2ad54 # v2
+        with:
+          identifier: Slush97.Grimoire
+          installers-regex: '^Grimoire-Setup-.*\.exe$'
+          token: ${{ secrets.WINGET_TOKEN }}
