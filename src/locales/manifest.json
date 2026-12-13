@@ -15,6 +15,12 @@
       "pct": 100
     },
     {
+      "code": "es",
+      "name": "español",
+      "translatedKeys": 3454,
+      "pct": 100
+    },
+    {
       "code": "fr",
       "name": "français",
       "translatedKeys": 1941,
