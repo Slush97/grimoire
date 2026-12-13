@@ -16,12 +16,12 @@ import { fileURLToPath } from 'node:url';
 import { get as httpsGet } from 'node:https';
 import { pipeline } from 'node:stream/promises';
 
-const VPKMERGE_VERSION = 'v0.30.1';
+const VPKMERGE_VERSION = 'v0.30.2';
 
 const ASSETS = {
-    'linux-x64':  { name: 'vpkmerge-linux-x86_64',      sha256: 'f0d1c5f4de19be3e91e940b2d959cea4b0a41cf9ebff0398c1be543cc0570c96' },
-    'darwin-arm64': { name: 'vpkmerge-macos-aarch64',    sha256: '23b812f3b524d67004178c3aa914ad85149abdc44d5cac446ce0b06d7c706bfa' },
-    'win32-x64':  { name: 'vpkmerge-windows-x86_64.exe', sha256: 'c3fbc856dc7765ccf2aeb8d1bc9bf1e6c13a1bb10dfdd6d57b910e8c838d1bb1' },
+    'linux-x64':  { name: 'vpkmerge-linux-x86_64',      sha256: '3177eeff829fa3bd7b9ff553b0e220044844bc36d049ee9b66b59b6e079d4bbc' },
+    'darwin-arm64': { name: 'vpkmerge-macos-aarch64',    sha256: '476ff07b3f3fec6df6b63a732017d3e6d9997045008e049d33e62708a68defa3' },
+    'win32-x64':  { name: 'vpkmerge-windows-x86_64.exe', sha256: 'b1dd7fa33d4f55a66aa29a9db4f28cc6140c3366d1feae54443dc4f57b9e94fb' },
 };
 
 const here = dirname(fileURLToPath(import.meta.url));
