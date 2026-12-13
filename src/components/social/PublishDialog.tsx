@@ -12,6 +12,7 @@ import {
   type SocialProfileTag,
   type SocialPublishResponse,
 } from '../../lib/api';
+import { invalidateDiscoverCache } from '../../lib/discoverCache';
 import type { PortableExportResult } from '../../types/portableProfile';
 
 const TOS_STORAGE_KEY = 'grimoire-social-tos-accepted-v1';
@@ -106,6 +107,7 @@ export default function PublishDialog({
         share_code: exportResult.shareCode,
         tags: tags.length > 0 ? tags : undefined,
       });
+      invalidateDiscoverCache();
       setPublished(response);
       onPublished?.(response);
     } catch (err) {

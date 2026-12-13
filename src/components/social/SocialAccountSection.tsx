@@ -53,6 +53,7 @@ export default function SocialAccountSection() {
     error,
     hydrated,
     hydrate,
+    loadProviders,
     login,
     linkProvider,
     unlinkProvider,
@@ -67,7 +68,8 @@ export default function SocialAccountSection() {
 
   useEffect(() => {
     void hydrate();
-  }, [hydrate]);
+    void loadProviders();
+  }, [hydrate, loadProviders]);
 
   const handleLogin = async (provider: SocialAuthProvider) => {
     try {
@@ -102,11 +104,20 @@ export default function SocialAccountSection() {
     }
   };
 
-  const linkedProviders = status.linkedProviders;
-  const canUnlink = linkedProviders.length > 1;
-  const providersToManage: SocialAuthProvider[] = discordAvailable
-    ? ['steam', 'discord']
-    : ['steam'];
+  // Older Workers without linked_providers only support Steam; treat an
+  // authenticated session as Steam-linked so we don't offer "Link Steam".
+  const linkedProviders: SocialAuthProvider[] =
+    status.linkedProviders.length > 0
+      ? status.linkedProviders
+      : status.signedIn
+        ? ['steam']
+        : [];
+  const providersToManage: SocialAuthProvider[] = Array.from(
+    new Set<SocialAuthProvider>([
+      ...(discordAvailable ? (['steam', 'discord'] as const) : (['steam'] as const)),
+      ...linkedProviders,
+    ])
+  );
 
   return (
     <div className="space-y-4">
@@ -168,6 +179,10 @@ export default function SocialAccountSection() {
               {providersToManage.map((provider) => {
                 const { labelKey, icon: Icon } = PROVIDER_META[provider];
                 const isLinked = linkedProviders.includes(provider);
+                const canUnlinkThis = linkedProviders.some(
+                  (p) => p !== provider && availableProviders.includes(p)
+                );
+                const canLinkThis = availableProviders.includes(provider);
                 const isBusyHere = loading && activeProvider === provider;
                 return (
                   <div
@@ -186,7 +201,7 @@ export default function SocialAccountSection() {
 
                     <div className="flex items-center gap-1.5 flex-shrink-0">
                       {isLinked ? (
-                        canUnlink && (
+                        canUnlinkThis && (
                           <Button
                             size="sm"
                             variant="ghost"
@@ -198,7 +213,7 @@ export default function SocialAccountSection() {
                             {t('social.account.unlink')}
                           </Button>
                         )
-                      ) : (
+                      ) : canLinkThis ? (
                         <>
                           <Button
                             size="sm"
@@ -216,7 +231,7 @@ export default function SocialAccountSection() {
                             </Button>
                           )}
                         </>
-                      )}
+                      ) : null}
                     </div>
                   </div>
                 );

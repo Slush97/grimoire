@@ -12,16 +12,19 @@ import {
   type SocialAuthProvider,
   type SocialSessionStatus,
 } from '../lib/api';
+import { invalidateDiscoverCache } from '../lib/discoverCache';
 
 interface SocialStore {
   status: SocialSessionStatus;
   availableProviders: SocialAuthProvider[];
+  providersLoaded: boolean;
   activeProvider: SocialAuthProvider | null;
   loading: boolean;
   error: string | null;
   hydrated: boolean;
 
   hydrate: () => Promise<void>;
+  loadProviders: () => Promise<void>;
   login: (provider?: SocialAuthProvider) => Promise<void>;
   linkProvider: (provider: SocialAuthProvider) => Promise<void>;
   unlinkProvider: (provider: SocialAuthProvider) => Promise<void>;
@@ -39,26 +42,30 @@ const INITIAL_STATUS: SocialSessionStatus = {
   expiresAt: null,
 };
 
+// Monotonic revision guards against an earlier hydrate() resolving after a
+// fresher session-changed IPC event or login/logout mutation.
+let sessionRevision = 0;
+let providersInFlight: Promise<void> | null = null;
+
 export const useSocialStore = create<SocialStore>((set, get) => ({
   status: INITIAL_STATUS,
   availableProviders: ['steam'],
+  providersLoaded: false,
   activeProvider: null,
   loading: false,
   error: null,
   hydrated: false,
 
+  // Local IPC only (never contacts the Worker at startup).
   hydrate: async () => {
     if (get().hydrated) return;
+    const rev = sessionRevision;
     try {
-      const [status, providers] = await Promise.all([
-        getSocialSessionStatus(),
-        getSocialAuthProviders().catch((): SocialAuthProvider[] => ['steam']),
-      ]);
-      set({
-        status,
-        availableProviders: providers.length > 0 ? providers : ['steam'],
+      const status = await getSocialSessionStatus();
+      set((state) => ({
+        status: rev === sessionRevision ? status : state.status,
         hydrated: true,
-      });
+      }));
     } catch (err) {
       set({
         error: err instanceof Error ? err.message : String(err),
@@ -67,11 +74,33 @@ export const useSocialStore = create<SocialStore>((set, get) => ({
     }
   },
 
+  // Opt-in network check: called only by Social surfaces (Discover, Social Settings).
+  loadProviders: async () => {
+    if (get().providersLoaded) return;
+    if (providersInFlight) return providersInFlight;
+    providersInFlight = (async () => {
+      try {
+        const providers = await getSocialAuthProviders();
+        set({
+          availableProviders: providers.length > 0 ? providers : ['steam'],
+          providersLoaded: true,
+        });
+      } catch {
+        set({ availableProviders: ['steam'], providersLoaded: true });
+      } finally {
+        providersInFlight = null;
+      }
+    })();
+    return providersInFlight;
+  },
+
   login: async (provider: SocialAuthProvider = 'steam') => {
     set({ loading: true, activeProvider: provider, error: null });
     try {
       const status = await socialLogin(provider);
-      set({ status, loading: false, activeProvider: null });
+      sessionRevision++;
+      invalidateDiscoverCache();
+      set({ status, loading: false, activeProvider: null, hydrated: true });
     } catch (err) {
       set({
         error: err instanceof Error ? err.message : String(err),
@@ -86,6 +115,7 @@ export const useSocialStore = create<SocialStore>((set, get) => ({
     set({ loading: true, activeProvider: provider, error: null });
     try {
       const status = await socialLinkProvider(provider);
+      sessionRevision++;
       set({ status, loading: false, activeProvider: null });
     } catch (err) {
       set({
@@ -101,6 +131,7 @@ export const useSocialStore = create<SocialStore>((set, get) => ({
     set({ loading: true, activeProvider: provider, error: null });
     try {
       const status = await socialUnlinkProvider(provider);
+      sessionRevision++;
       set({ status, loading: false, activeProvider: null });
     } catch (err) {
       set({
@@ -124,6 +155,8 @@ export const useSocialStore = create<SocialStore>((set, get) => ({
     set({ loading: true, activeProvider: null, error: null });
     try {
       const status = await socialLogout();
+      sessionRevision++;
+      invalidateDiscoverCache();
       set({ status, loading: false });
     } catch (err) {
       set({
@@ -137,6 +170,8 @@ export const useSocialStore = create<SocialStore>((set, get) => ({
     set({ loading: true, activeProvider: null, error: null });
     try {
       const status = await socialDeleteAccount();
+      sessionRevision++;
+      invalidateDiscoverCache();
       set({ status, loading: false });
     } catch (err) {
       set({
@@ -154,5 +189,11 @@ export const useSocialStore = create<SocialStore>((set, get) => ({
 // process broadcasts session changes (server-side invalidation, OS-protocol
 // callbacks, account deletion).
 socialOnSessionChanged((status) => {
+  const prevUserId = useSocialStore.getState().status.user?.id ?? null;
+  const nextUserId = status.user?.id ?? null;
+  sessionRevision++;
+  if (prevUserId !== nextUserId) {
+    invalidateDiscoverCache();
+  }
   useSocialStore.setState({ status });
 });

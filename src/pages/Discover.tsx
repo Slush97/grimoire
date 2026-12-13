@@ -47,6 +47,14 @@ import DiscoverProfileCard, {
 import { getProfileTagLabelKey } from '../components/social/profileTagLabels';
 import { getActiveDeadlockPath, shouldBlurNsfw } from '../lib/appSettings';
 import { mergeProfileLikes } from '../components/social/profileLikes';
+import {
+  DISCOVER_LIST_CACHE_TTL_MS,
+  buildDiscoverListCacheKey,
+  getDiscoverCacheGeneration,
+  invalidateDiscoverCache,
+  readDiscoverListCache,
+  writeDiscoverListCache,
+} from '../lib/discoverCache';
 import { applyProfileUpdate } from '../components/social/profileUpdates';
 import { Skeleton, SkeletonCircle, SkeletonText } from '../components/common/Skeleton';
 
@@ -66,49 +74,6 @@ const BROWSE_TABS: {
 
 const SEARCH_DEBOUNCE_MS = 320;
 const LOADER_DELAY_MS = 300;
-const LIST_CACHE_TTL_MS = 45_000;
-const MAX_CACHE_ENTRIES = 24;
-
-interface CachedListEntry {
-  data: SocialListProfilesResponse;
-  fetchedAt: number;
-}
-
-// Short session-level SWR cache so switching tabs or toggling a filter back
-// renders immediately without a loading flash, then revalidates quietly.
-const discoverListCache = new Map<string, CachedListEntry>();
-
-function buildListCacheKey(params: {
-  tab: Extract<TabKey, 'top' | 'trending' | 'new'>;
-  hero: string;
-  tags: readonly SocialProfileTag[];
-  q: string;
-  hideNsfw: boolean;
-  viewerId: string;
-}): string {
-  return JSON.stringify([
-    params.tab,
-    params.hero,
-    [...params.tags].sort(),
-    params.q,
-    params.hideNsfw,
-    params.viewerId,
-  ]);
-}
-
-function writeListCache(key: string, data: SocialListProfilesResponse): void {
-  if (discoverListCache.has(key)) discoverListCache.delete(key);
-  discoverListCache.set(key, { data, fetchedAt: Date.now() });
-  while (discoverListCache.size > MAX_CACHE_ENTRIES) {
-    const oldest = discoverListCache.keys().next().value;
-    if (oldest === undefined) break;
-    discoverListCache.delete(oldest);
-  }
-}
-
-function invalidateDiscoverCache(): void {
-  discoverListCache.clear();
-}
 
 export default function Discover() {
   const { t } = useTranslation();
@@ -123,13 +88,15 @@ export default function Discover() {
   const signInBusy = useSocialStore((s) => s.loading);
   const signInError = useSocialStore((s) => s.error);
   const hydrateSocial = useSocialStore((s) => s.hydrate);
+  const loadProviders = useSocialStore((s) => s.loadProviders);
   const login = useSocialStore((s) => s.login);
   const cancelLogin = useSocialStore((s) => s.cancelLogin);
   const clearSignInError = useSocialStore((s) => s.clearError);
 
   useEffect(() => {
     void hydrateSocial();
-  }, [hydrateSocial]);
+    void loadProviders();
+  }, [hydrateSocial, loadProviders]);
 
   const handleSignIn = useCallback(
     async (provider: SocialAuthProvider = 'steam') => {
@@ -192,7 +159,7 @@ export default function Discover() {
   // Reset per-session NSFW override if the user changes the global setting.
   useEffect(() => {
     setNsfwOverride(null);
-  }, [globalHideNsfw]);
+  }, [settings?.nsfwContentMode, globalHideNsfw]);
 
   // Local GameBanana submission ID set for O(1) "X/Y installed" card badges.
   const installedSubmissionIds = useMemo(() => {
@@ -255,10 +222,22 @@ export default function Discover() {
 
   const viewerId = signedIn && user ? user.id : '';
 
+  // Clear viewer-specific like overrides whenever the signed-in account changes.
+  useEffect(() => {
+    setViewerLiked({});
+  }, [viewerId]);
+
   const loadProfiles = useCallback(async () => {
-    if (tab === 'mine') return;
     const seq = ++requestSeqRef.current;
-    const cacheKey = buildListCacheKey({
+    if (tab === 'mine') {
+      clearSlowLoaderTimer();
+      setLoading(false);
+      setShowSlowLoader(false);
+      setLoadingMore(false);
+      return;
+    }
+    const cacheGen = getDiscoverCacheGeneration();
+    const cacheKey = buildDiscoverListCacheKey({
       tab,
       hero: selectedHero,
       tags: selectedTags,
@@ -266,8 +245,8 @@ export default function Discover() {
       hideNsfw,
       viewerId,
     });
-    const cached = discoverListCache.get(cacheKey);
-    const hasFreshCache = cached !== undefined && Date.now() - cached.fetchedAt < LIST_CACHE_TTL_MS;
+    const cached = readDiscoverListCache(cacheKey);
+    const hasFreshCache = cached !== undefined && Date.now() - cached.fetchedAt < DISCOVER_LIST_CACHE_TTL_MS;
 
     clearSlowLoaderTimer();
     setLoadingMore(false);
@@ -305,7 +284,8 @@ export default function Discover() {
         page: 1,
       });
       if (seq !== requestSeqRef.current) return;
-      writeListCache(cacheKey, res);
+      writeDiscoverListCache(cacheKey, res, cacheGen);
+      if (cacheGen !== getDiscoverCacheGeneration()) return;
       setData(res);
       mergeViewerLiked(res.profiles);
     } catch (err) {

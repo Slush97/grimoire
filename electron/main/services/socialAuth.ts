@@ -18,6 +18,7 @@ import type { AuthProvider } from '@grimoire/social-types';
 import type { SocialPersistenceMode, SocialSessionStatus } from '../../../src/types/social';
 import {
     beginLinkProvider,
+    completeLinkProvider,
     getAuthBeginUrl,
     getMe,
     setSessionToken,
@@ -140,7 +141,7 @@ export async function hydrateOnBoot(): Promise<void> {
     try {
         const me = await getMe();
         cachedUser = me.user;
-        cachedLinkedProviders = me.linked_providers ?? [];
+        cachedLinkedProviders = me.linked_providers ?? ['steam'];
         emitChange();
     } catch (err) {
         if (err instanceof SocialApiError && err.status === 401) {
@@ -165,12 +166,33 @@ interface AuthLoginCallbackParts {
 
 interface AuthLinkCallbackParts {
     kind: 'link';
-    status: string;
+    status: string | null;
+    code: string | null;
     provider: AuthProvider | null;
     state: string | null;
 }
 
 type AuthCallbackParts = AuthLoginCallbackParts | AuthLinkCallbackParts;
+
+const ALLOWED_PROVIDER_HOSTS: Record<AuthProvider, ReadonlySet<string>> = {
+    steam: new Set(['steamcommunity.com']),
+    discord: new Set(['discord.com']),
+};
+
+/** Ensure the Worker-returned OAuth/OpenID URL points to the expected HTTPS
+ *  provider origin before opening it in the user's browser. */
+export function validateProviderAuthUrl(provider: AuthProvider, rawUrl: string): string {
+    let parsed: URL;
+    try {
+        parsed = new URL(rawUrl);
+    } catch {
+        throw new Error('Grimoire Social returned an invalid sign-in URL.');
+    }
+    if (parsed.protocol !== 'https:' || !ALLOWED_PROVIDER_HOSTS[provider].has(parsed.hostname.toLowerCase())) {
+        throw new Error(`Grimoire Social returned an unexpected sign-in host for ${provider}.`);
+    }
+    return parsed.toString();
+}
 
 function parseGrimoireAuthUrl(url: string): AuthCallbackParts | null {
     if (!url.toLowerCase().startsWith('grimoire://')) return null;
@@ -197,13 +219,15 @@ function parseGrimoireAuthUrl(url: string): AuthCallbackParts | null {
     }
 
     if (segments[1] === 'link-done') {
-        const status = parsed.searchParams.get('status') ?? 'error';
+        const status = parsed.searchParams.get('status');
+        const code = parsed.searchParams.get('code');
         const providerRaw = parsed.searchParams.get('provider');
         const provider: AuthProvider | null =
             providerRaw === 'steam' || providerRaw === 'discord' ? providerRaw : null;
         return {
             kind: 'link',
             status,
+            code,
             provider,
             state: parsed.searchParams.get('state'),
         };
@@ -237,6 +261,7 @@ export function isGrimoireAuthUrl(url: string): boolean {
 const LOGIN_TIMEOUT_MS = 10 * 60 * 1000;
 
 interface ActiveLogin {
+    id: number;
     kind: 'login' | 'link';
     resolve: (parts: AuthCallbackParts) => void;
     reject: (err: Error) => void;
@@ -246,13 +271,15 @@ interface ActiveLogin {
     state: string;
 }
 
+let nextFlowId = 1;
 let activeLoginResolver: ActiveLogin | null = null;
 
 /** Reject and clear the active login or link (if any) with the given error.
- *  Idempotent: a no-op when nothing is in flight. */
-function rejectActiveLogin(err: Error): void {
+ *  When expectedId is provided, only clears if that flow is still active. */
+function rejectActiveLogin(err: Error, expectedId?: number): void {
     const current = activeLoginResolver;
     if (!current) return;
+    if (expectedId !== undefined && current.id !== expectedId) return;
     activeLoginResolver = null;
     clearTimeout(current.timer);
     current.reject(err);
@@ -272,20 +299,22 @@ export async function login(provider: AuthProvider = 'steam'): Promise<SessionSt
     }
 
     const state = randomBytes(32).toString('hex');
+    const flowId = nextFlowId++;
 
     const result = await new Promise<AuthCallbackParts>((resolve, reject) => {
         const timer = setTimeout(() => {
             rejectActiveLogin(
                 new Error(
                     'Sign-in timed out. Finish in your browser and try again, or cancel and retry.'
-                )
+                ),
+                flowId
             );
         }, LOGIN_TIMEOUT_MS);
-        activeLoginResolver = { kind: 'login', resolve, reject, timer, state };
+        activeLoginResolver = { id: flowId, kind: 'login', resolve, reject, timer, state };
 
         const beginUrl = `${getAuthBeginUrl(provider)}?state=${encodeURIComponent(state)}`;
         shell.openExternal(beginUrl).catch((err) => {
-            rejectActiveLogin(err instanceof Error ? err : new Error(String(err)));
+            rejectActiveLogin(err instanceof Error ? err : new Error(String(err)), flowId);
         });
     });
 
@@ -306,7 +335,7 @@ export async function login(provider: AuthProvider = 'steam'): Promise<SessionSt
     try {
         const me = await getMe();
         cachedUser = me.user;
-        cachedLinkedProviders = me.linked_providers ?? [];
+        cachedLinkedProviders = me.linked_providers ?? ['steam'];
     } catch (err) {
         setSessionToken(null);
         sessionExpiresAt = null;
@@ -321,8 +350,8 @@ export async function login(provider: AuthProvider = 'steam'): Promise<SessionSt
 }
 
 /** Link an additional identity provider (Steam or Discord) to the currently
- *  signed-in account. The session bearer stays in main; the Worker returns a
- *  short-lived, one-time redirect URL to open in the user's browser. */
+ *  signed-in account. Reserves the active flow before contacting the Worker so
+ *  cancelLogin() works immediately and overlapping flows cannot collide. */
 export async function linkProvider(provider: AuthProvider): Promise<SessionStatus> {
     if (!cachedUser) {
         throw new Error('Sign in before linking another account');
@@ -332,41 +361,58 @@ export async function linkProvider(provider: AuthProvider): Promise<SessionStatu
     }
 
     const state = randomBytes(32).toString('hex');
-    const { redirect_url } = await beginLinkProvider(provider, state);
+    const flowId = nextFlowId++;
 
     const result = await new Promise<AuthCallbackParts>((resolve, reject) => {
         const timer = setTimeout(() => {
             rejectActiveLogin(
                 new Error(
                     'Account linking timed out. Finish in your browser and try again.'
-                )
+                ),
+                flowId
             );
         }, LOGIN_TIMEOUT_MS);
-        activeLoginResolver = { kind: 'link', resolve, reject, timer, state };
+        activeLoginResolver = { id: flowId, kind: 'link', resolve, reject, timer, state };
 
-        shell.openExternal(redirect_url).catch((err) => {
-            rejectActiveLogin(err instanceof Error ? err : new Error(String(err)));
-        });
+        void (async () => {
+            try {
+                const { redirect_url } = await beginLinkProvider(provider, state);
+                if (activeLoginResolver?.id !== flowId) return;
+                const safeUrl = validateProviderAuthUrl(provider, redirect_url);
+                await shell.openExternal(safeUrl);
+            } catch (err) {
+                rejectActiveLogin(err instanceof Error ? err : new Error(String(err)), flowId);
+            }
+        })();
     });
 
     if (result.kind !== 'link') {
         throw new Error('Unexpected callback during account linking');
     }
-    if (result.status === 'conflict') {
+    if (result.status === 'cancelled') {
+        throw new Error('Account linking cancelled');
+    }
+
+    let finalStatus = result.status;
+    let linkedProvidersFromComplete: AuthProvider[] | null = null;
+    if (result.code) {
+        const completed = await completeLinkProvider(result.code, state);
+        finalStatus = completed.status;
+        linkedProvidersFromComplete = completed.linked_providers;
+    }
+
+    if (finalStatus === 'conflict') {
         throw new Error(
             'That account is already linked to another Grimoire profile.'
         );
     }
-    if (result.status === 'cancelled') {
-        throw new Error('Account linking cancelled');
-    }
-    if (result.status !== 'ok' && result.status !== 'already_linked') {
+    if (finalStatus !== 'ok' && finalStatus !== 'already_linked') {
         throw new Error('Could not link account. Try again.');
     }
 
     const me = await getMe();
     cachedUser = me.user;
-    cachedLinkedProviders = me.linked_providers ?? [];
+    cachedLinkedProviders = me.linked_providers ?? linkedProvidersFromComplete ?? ['steam'];
     emitChange();
     return getSessionStatus();
 }

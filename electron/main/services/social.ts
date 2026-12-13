@@ -14,6 +14,7 @@ import { z } from 'zod';
 import {
     AuthCallbackResponse,
     AuthLinkBeginResponse,
+    AuthLinkCompleteResponse,
     AuthProvidersResponse,
     ErrorResponse,
     LikeResponse,
@@ -24,6 +25,7 @@ import {
     UnlinkProviderResponse,
     UpdateProfileResponse,
     type AuthLinkBeginResponse as AuthLinkBeginResponseT,
+    type AuthLinkCompleteResponse as AuthLinkCompleteResponseT,
     type AuthProvider,
     type LikeResponse as LikeResponseT,
     type ListProfilesResponse as ListProfilesResponseT,
@@ -96,6 +98,17 @@ export async function beginLinkProvider(
     return request(`/v1/auth/${encodeURIComponent(provider)}/link/begin`, AuthLinkBeginResponse, {
         method: 'POST',
         body: { state },
+        auth: 'required',
+    });
+}
+
+export async function completeLinkProvider(
+    code: string,
+    state: string
+): Promise<AuthLinkCompleteResponseT> {
+    return request('/v1/auth/link/complete', AuthLinkCompleteResponse, {
+        method: 'POST',
+        body: { code, state },
         auth: 'required',
     });
 }
