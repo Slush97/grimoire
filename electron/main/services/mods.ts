@@ -3,7 +3,7 @@ import { existsSync } from 'fs';
 import { join, dirname, basename } from 'path';
 import { createHash, randomBytes } from 'crypto';
 import { getAddonsPath, getDisabledPath, getAddonFolderPaths, peekModFolders, isValidDeadlockPath, getGrimoirePath, createNextOverflowFolder, overflowAddonsPath, MAX_ADDON_FOLDERS, metaKeyFor, isPriorityFolderPath, isReservedPriorityVpkPath, PRIORITY_FIRST_SLOT } from './deadlock';
-import { fixGameinfo } from './system';
+import { fixGameinfo, getGameinfoStatus } from './system';
 import { getModMetadata, setModMetadata, removeModMetadata, migrateModMetadata, pruneOrphanMetadata } from './metadata';
 import { compareFileContents } from './fileMatch';
 import { resolveVpkIdentity, readEmbeddedAddonInfo, carryForwardOriginalIdentity } from './vpkIdentity';
@@ -1020,11 +1020,30 @@ export const PRIORITY_LIMIT_MESSAGE =
  * belong to the Locker's managed VPKs and are never handed out, which is also
  * what keeps those artifacts loading ahead of user Global mods.
  */
+/**
+ * Ensure gameinfo.gi mounts citadel/grimoire before placing a user priority
+ * VPK into it when addons are already configured. Mirrors Locker's strict
+ * mount check so addons-only installs don't silently leave re-enabled or
+ * newly promoted priority mods unloaded.
+ */
+function ensurePriorityMountConfigured(deadlockPath: string): void {
+    if (getGameinfoStatus(deadlockPath, { requireGrimoireMount: true }).configured) return;
+    if (!getGameinfoStatus(deadlockPath).configured) return;
+    const status = fixGameinfo(deadlockPath);
+    if (!status.configured) {
+        throw new Error(
+            `Couldn't add the priority mod folder to gameinfo.gi${status.message ? `: ${status.message}` : ''}. ` +
+                'Open Settings and use Fix Configuration, then try again.'
+        );
+    }
+}
+
 async function allocatePrioritySlot(deadlockPath: string): Promise<AllocatedSlot> {
     const folder = getGrimoirePath(deadlockPath);
     const used = await folderPakNumbers(folder);
     for (let slot = PRIORITY_FIRST_SLOT; slot <= MAX_VPK_PRIORITY; slot++) {
         if (!used.has(slot)) {
+            ensurePriorityMountConfigured(deadlockPath);
             return { folder, fileName: `pak${String(slot).padStart(2, '0')}_dir.vpk` };
         }
     }
@@ -1347,9 +1366,13 @@ async function enableModImpl(deadlockPath: string, modId: string): Promise<Mod> 
     if (meta?.priorityMod) {
         try {
             allocated = await allocatePrioritySlot(deadlockPath);
-        } catch {
-            setModMetadata(targetMod.metaKey, { priorityMod: undefined });
-            modTrace(`enable: priority root full, demoting "${meta?.modName ?? targetMod.name}" to addons`);
+        } catch (err) {
+            if (err instanceof Error && err.message === PRIORITY_LIMIT_MESSAGE) {
+                setModMetadata(targetMod.metaKey, { priorityMod: undefined });
+                modTrace(`enable: priority root full, demoting "${meta?.modName ?? targetMod.name}" to addons`);
+            } else {
+                throw err;
+            }
         }
     }
     const { folder, fileName } = allocated ?? await allocateSlot(deadlockPath, {

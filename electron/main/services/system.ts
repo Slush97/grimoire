@@ -1,4 +1,4 @@
-import { readFileSync, writeFileSync, existsSync, readdirSync, unlinkSync } from 'fs';
+import { readFileSync, writeFileSync, existsSync, readdirSync, statSync, unlinkSync } from 'fs';
 import { join, extname } from 'path';
 import { getGameinfoPath, getDisabledPath, getCitadelPath, getGrimoirePath, getOverflowFolderNames, getModScanRootPaths, hasDeadworksContentRoot, DEADWORKS_SEARCH_PATH, PRIORITY_FOLDER_NAME } from './deadlock';
 import { ensureReplayFolderLink } from './replayFolder';
@@ -61,12 +61,24 @@ function backupGameinfoOnce(gameinfoPath: string, original: string): void {
 import type { CleanupResult } from '../../../src/types/electron';
 export type { CleanupResult };
 
+function isRegularFile(path: string): boolean {
+    try {
+        return statSync(path).isFile();
+    } catch {
+        return false;
+    }
+}
+
 function hasPriorityVpk(deadlockPath: string): boolean {
+    const dir = join(getCitadelPath(deadlockPath), PRIORITY_FOLDER_NAME);
     try {
         // Chunk siblings, subdirectories and archived downloads don't mount by
-        // themselves. Include symlinks, as a live VPK may be symlinked.
-        return readdirSync(join(getCitadelPath(deadlockPath), PRIORITY_FOLDER_NAME), { withFileTypes: true }).some(
-            (entry) => (entry.isFile() || entry.isSymbolicLink()) && /_dir\.vpk$/i.test(entry.name),
+        // themselves. Follow symlinks so dangling links or directory links do
+        // not trigger false warnings, while live symlinked VPKs still count.
+        return readdirSync(dir, { withFileTypes: true }).some(
+            (entry) =>
+                /_dir\.vpk$/i.test(entry.name) &&
+                (entry.isFile() || (entry.isSymbolicLink() && isRegularFile(join(dir, entry.name)))),
         );
     } catch (err) {
         if ((err as NodeJS.ErrnoException).code === 'ENOENT') return false;

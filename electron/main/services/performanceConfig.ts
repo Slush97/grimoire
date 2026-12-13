@@ -305,9 +305,16 @@ function managedConvarValues(content: string): Record<string, string> {
     return values;
 }
 
+type ActiveConvarsResult =
+    | { kind: 'ok'; convars: Map<string, string> }
+    | { kind: 'unsupported' }
+    | { kind: 'missing-or-invalid' };
+
 /** Read the active top-level ConVars map without treating comments as settings.
- * Unknown grammar/duplicate keys return null rather than guessing precedence. */
-function activeConvars(content: string): Map<string, string> | null {
+ * Distinguishes unsupported-but-valid Valve KV grammar (duplicate keys, #base,
+ * conditionals) from a missing or damaged ConVars section so recovery never
+ * misclassifies a working manual file as corrupt. */
+function activeConvars(content: string): ActiveConvarsResult {
     const tokens = /\/\/[^\r\n]*|\/\*[\s\S]*?\*\/|"(?:\\.|[^"\\])*"|[{}]|[^\s{}"/]+(?:\/(?![/*])[^\s{}"/]*)*/g;
     let depth = 0;
     let sectionDepth = -1;
@@ -317,19 +324,19 @@ function activeConvars(content: string): Map<string, string> | null {
     const parents: string[] = [];
     let result: Map<string, string> | null = null;
     for (const token of content.matchAll(tokens)) {
-        if (content.slice(end, token.index).trim()) return null;
+        if (content.slice(end, token.index).trim()) return { kind: 'missing-or-invalid' };
         const raw = token[0];
         end = token.index + raw.length;
         if (raw.startsWith('//') || raw.startsWith('/*')) continue;
-        if (raw === '#base' || raw === '#include') return null;
+        if (raw === '#base' || raw === '#include') return { kind: 'unsupported' };
         if (raw === '{') {
             if (sectionDepth >= 0) {
-                if (key === null) return null;
+                if (key === null) return { kind: 'missing-or-invalid' };
                 parents.push(key);
                 key = null;
             }
             if (depth === 1 && previous?.toLowerCase() === 'convars') {
-                if (result) return null;
+                if (result) return { kind: 'unsupported' };
                 result = new Map();
                 sectionDepth = depth + 1;
             }
@@ -337,21 +344,21 @@ function activeConvars(content: string): Map<string, string> | null {
             previous = null;
         } else if (raw === '}') {
             if (sectionDepth >= 0) {
-                if (key !== null) return null;
+                if (key !== null) return { kind: 'missing-or-invalid' };
                 if (sectionDepth === depth) sectionDepth = -1;
                 else parents.pop();
             }
-            if (--depth < 0) return null;
+            if (--depth < 0) return { kind: 'missing-or-invalid' };
             previous = null;
         } else {
             const value = unquote(raw);
             if (sectionDepth >= 0 && result) {
-                if (raw.startsWith('[')) return null;
+                if (raw.startsWith('[')) return { kind: 'unsupported' };
                 if (key === null) {
                     key = value.toLowerCase();
                 } else {
                     const path = [...parents, key].join('/');
-                    if (result.has(path)) return null;
+                    if (result.has(path)) return { kind: 'unsupported' };
                     result.set(path, value);
                     key = null;
                 }
@@ -359,7 +366,10 @@ function activeConvars(content: string): Map<string, string> | null {
             previous = value;
         }
     }
-    return depth === 0 && !content.slice(end).trim() ? result : null;
+    if (depth !== 0 || content.slice(end).trim() || !result) {
+        return { kind: 'missing-or-invalid' };
+    }
+    return { kind: 'ok', convars: result };
 }
 
 function sameConvars(a: Map<string, string>, b: Map<string, string>): boolean {
@@ -368,30 +378,48 @@ function sameConvars(a: Map<string, string>, b: Map<string, string>): boolean {
 
 function unmarkedPerformanceStatus(
     gameinfoPath: string,
+    content: string,
     live: Map<string, string> | null,
     sidecar: AppliedState
 ): PerformanceConfigStatus | null {
     let baseline: Map<string, string> | null = null;
     try {
-        baseline = activeConvars(readFileSync(backupPathFor(gameinfoPath), 'utf-8'));
+        const parsed = activeConvars(readFileSync(backupPathFor(gameinfoPath), 'utf-8'));
+        if (parsed.kind === 'ok') baseline = parsed.convars;
     } catch {
         // The recovery snapshot is best-effort, even on normal installations.
     }
     // Missing metadata does not say what happened. Only offer recovery when
-    // the active settings match the known pre-apply snapshot.
-    if (live && baseline && sameConvars(live, baseline)) return null;
+    // the active settings match the known pre-apply snapshot AND the section
+    // can actually be patched by reapply.
+    if (live && baseline && sameConvars(live, baseline) && hasConVars(content)) return null;
 
     const preset = resolvePreset(sidecar.presetId, sidecar.version);
-    const overrides = allOverrides(sidecar)[sidecar.presetId] ?? {};
-    const expected = effectiveConvars(preset, sidecar.optIns).flatMap(([key, value]) => {
+    const overrides: Overrides = { ...(allOverrides(sidecar)[sidecar.presetId] ?? {}) };
+    for (const [key, pin] of Object.entries(sidecar.pinnedConvars ?? {})) {
+        if (pin.enabled && !keyExcluded(key, CLASSIFICATION)) {
+            overrides[`ConVars/${key}`] = { value: pin.value };
+        }
+    }
+    const convars = effectiveConvars(preset, sidecar.optIns);
+    const expected = new Map<string, string>();
+    for (const [key, value] of convars) {
         const override = overrides[`ConVars/${key}`];
-        const pin = sidecar.pinnedConvars?.[key];
-        return pin?.enabled ? [[key, pin.value] as const]
-            : override?.omit ? [] : [[key, override?.value ?? value] as const];
-    }).filter(([key, value]) => baseline?.get(key.toLowerCase()) !== value);
+        if (override?.omit) continue;
+        expected.set(key.toLowerCase(), override?.value ?? value);
+    }
+    const presetConvarKeys = new Set(convars.map(([key]) => key));
+    const optInKeys = new Set(preset.optIn.map((control) => control.key));
+    for (const [okey, override] of Object.entries(overrides)) {
+        if (!okey.startsWith('ConVars/') || override.value === undefined) continue;
+        const key = okey.slice('ConVars/'.length);
+        if (presetConvarKeys.has(key) || optInKeys.has(key)) continue;
+        expected.set(key.toLowerCase(), override.value);
+    }
+    const hasBaselineDiff = !!baseline && [...expected].some(([key, value]) => baseline.get(key) !== value);
     const matches = !!live && !!baseline && preset.id === sidecar.presetId &&
-        preset.version === sidecar.version && expected.length > 0 &&
-        expected.every(([key, value]) => live.get(key.toLowerCase()) === value);
+        preset.version === sidecar.version && expected.size > 0 && hasBaselineDiff &&
+        [...expected].every(([key, value]) => live.get(key) === value);
 
     return {
         ...status('unmanaged', matches
@@ -1396,8 +1424,9 @@ export function getPerformanceConfigStatus(deadlockPath: string | null): Perform
         if (wipedSidecar) {
             const wipedId = wipedSidecar.presetId ?? DEFAULT_PRESET_ID;
             const savedOverrides = Object.keys(allOverrides(wipedSidecar)[wipedId] ?? {}).length;
-            const liveConvars = activeConvars(content);
-            const restorable = !liveConvars && canRestoreBackup(gameinfoPath, content);
+            const liveResult = activeConvars(content);
+            const liveConvars = liveResult.kind === 'ok' ? liveResult.convars : null;
+            const restorable = liveResult.kind === 'missing-or-invalid' && canRestoreBackup(gameinfoPath, content);
             // Resolve at the version the sidecar recorded: a user who rolled
             // back to an older release and then got wiped by a game update
             // should be offered their release back, not quietly moved to the
@@ -1412,7 +1441,7 @@ export function getPerformanceConfigStatus(deadlockPath: string | null): Perform
                     wipedPreset
                 );
             }
-            const unmarked = unmarkedPerformanceStatus(gameinfoPath, liveConvars, wipedSidecar);
+            const unmarked = unmarkedPerformanceStatus(gameinfoPath, content, liveConvars, wipedSidecar);
             if (unmarked) return unmarked;
             const restoreNote = savedOverrides
                 ? ` Your ${savedOverrides} saved override${savedOverrides === 1 ? '' : 's'} will be restored too.`

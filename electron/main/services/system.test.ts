@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { fixGameinfo, getGameinfoStatus } from './system';
@@ -274,5 +274,16 @@ describe('gameinfo search-path repair', () => {
         expect(fixGameinfo(game.root).configured).toBe(false);
         expect(game.read()).toBe(original);
         expect(existsSync(`${game.path}.grimoire-bak`)).toBe(false);
+    });
+
+    it('ignores dangling symlinks and directory symlinks in citadel/grimoire', () => {
+        const game = install(addonsOnly);
+        const grimoireDir = join(game.citadel, 'grimoire');
+        const targetDir = join(game.root, 'linked_dir');
+        mkdirSync(grimoireDir, { recursive: true });
+        mkdirSync(targetDir, { recursive: true });
+        symlinkSync(join(game.root, 'missing_pak_dir.vpk'), join(grimoireDir, 'pak05_dir.vpk'));
+        symlinkSync(targetDir, join(grimoireDir, 'pak06_dir.vpk'));
+        expect(getGameinfoStatus(game.root).configured).toBe(true);
     });
 });
