@@ -7,13 +7,16 @@ import {
     migrateIgnoredConflictKeysForMods,
     type ModConflict,
 } from '../services/conflicts';
-import { scanMods } from '../services/mods';
+import { hasPendingMetadataRecovery, scanMods, scanModsAfterMutations } from '../services/mods';
 
 // get-conflicts
 ipcMain.handle('get-conflicts', async (): Promise<ModConflict[]> => {
     const deadlockPath = getActiveDeadlockPath();
     if (!deadlockPath) {
         return [];
+    }
+    if (hasPendingMetadataRecovery(deadlockPath)) {
+        await scanModsAfterMutations(deadlockPath);
     }
     return await detectConflicts(deadlockPath);
 });

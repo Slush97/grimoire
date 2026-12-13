@@ -14,6 +14,8 @@ import { loadSettings, saveSettings, getActiveDeadlockPath } from '../services/s
 import {
     scanMods,
     scanModsAfterMutations,
+    ensureMetadataRecoveryResolved,
+    hasPendingMetadataRecovery,
     healModFolders,
     enableMod,
     enableModUnlocked,
@@ -234,6 +236,7 @@ async function migrateIgnoredConflictKeysBeforeRenames(deadlockPath: string): Pr
     // Most libraries have nothing to migrate. Avoid a full inventory read in
     // that case, but reload settings after the scan before saving any changes.
     if (!loadSettings().ignoredConflicts?.length) return;
+    if (hasPendingMetadataRecovery(deadlockPath)) return;
     const mods = await scanMods(deadlockPath);
     const settings = loadSettings();
     const current = settings.ignoredConflicts ?? [];
@@ -253,6 +256,12 @@ ipcMain.handle('get-mods', async (): Promise<Mod[]> => {
     if (!deadlockPath) {
         return [];
     }
+    // Wait behind any in-flight mutation and resolve pending metadata recovery
+    // inside the mutation queue before loading or publishing an enriched
+    // inventory, so reads never race ahead of queued mutations or expose
+    // mismatched mod identities.
+    let mods = await scanModsAfterMutations(deadlockPath);
+    assertActiveModInstallation(deadlockPath, devMode);
     const categoryPaths = new Map<string, CategoryPaths | undefined>();
     const categoriesByMod = new Map<string, { id: number; name: string } | undefined>();
     // Repair saved categories using existing catalog data. Unchanged entries
@@ -270,8 +279,6 @@ ipcMain.handle('get-mods', async (): Promise<Mod[]> => {
         categoriesByMod.set(key, category);
         return category;
     });
-    let mods = await scanModsAfterMutations(deadlockPath);
-    assertActiveModInstallation(deadlockPath, devMode);
     // Hide Grimoire-managed Locker VPKs (hero cards + ability sounds). They're
     // driven solely through the Locker pickers and are auto-enabled + pinned to
     // the front of the load order (services/lockerVpk.ts), so surfacing them in
@@ -305,6 +312,7 @@ ipcMain.handle('get-mods', async (): Promise<Mod[]> => {
         visible = mods.filter(isVisible);
         categoryPaths.clear();
     }
+    ensureMetadataRecoveryResolved(deadlockPath);
     const enriched = enrichMods(visible, categoryPaths);
     notifyModChanges();
     void checkOutdatedVdata(deadlockPath, visible.map((m) => m.path));

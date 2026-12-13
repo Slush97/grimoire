@@ -132,6 +132,17 @@ export interface ModMetadata {
      *  Source of truth for placement, because a disabled mod sits in .disabled/
      *  where the folder can't tell us. Undefined (not false) when unset. */
     priorityMod?: boolean;
+    /** Internal list of applied metadata recovery transaction IDs stored on the
+     *  synthetic `grimoire:recovery` row so replaying a leftover recovery
+     *  journal after a crash or failed unlink is strictly idempotent. */
+    appliedRecoveryTxIds?: string[];
+}
+
+export const RECOVERY_STATE_KEY = 'grimoire:recovery';
+const MAX_APPLIED_RECOVERY_TX_IDS = 64;
+
+function isSyntheticMetadataKey(key: string): boolean {
+    return key.startsWith('locker:') || key.startsWith('grimoire:');
 }
 
 export type ModMetadataMap = Record<string, ModMetadata>;
@@ -492,7 +503,7 @@ export function recoverPrunedIdentities(): number {
         const metadata = loadMetadata();
         const wanted = new Map<string, ModMetadata[]>();
         for (const [key, row] of Object.entries(metadata)) {
-            if (key.startsWith('locker:') || !isValidSha256(row.sha256) || hasRecoverableIdentity(row)) continue;
+            if (isSyntheticMetadataKey(key) || !isValidSha256(row.sha256) || hasRecoverableIdentity(row)) continue;
             const sha = row.sha256!.toLowerCase();
             wanted.set(sha, [...(wanted.get(sha) ?? []), row]);
         }
@@ -649,11 +660,11 @@ function resolveMetaKeyPaths(deadlockPath: string, key: string): string[] {
  */
 export function pruneOrphanMetadata(validKeys: Set<string>, deadlockPath: string): void {
     const metadata = loadMetadata();
-    // Synthetic `locker:*` keys hold the Locker-managed selection sets (cards /
-    // sounds), which live in citadel/grimoire and are NOT scanned filenames, so
-    // they must never be treated as orphans.
+    // Synthetic `locker:*` and `grimoire:*` keys hold internal Grimoire state
+    // (Locker selection sets, applied recovery transaction IDs) rather than
+    // scanned filenames, so they must never be treated as orphans.
     const candidates = Object.keys(metadata).filter(
-        (key) => !key.startsWith('locker:') && !validKeys.has(key),
+        (key) => !isSyntheticMetadataKey(key) && !validKeys.has(key),
     );
     if (candidates.length === 0) return;
 
@@ -732,14 +743,25 @@ export function migrateModMetadata(
  * Apply key migrations and per-key metadata patches in a single atomic save.
  * If saving fails, mod-metadata.json on disk is untouched and the in-memory
  * cache is invalidated (via saveMetadata).
+ *
+ * When `options.recoveryTxId` is provided, the transaction ID is committed in
+ * the same atomic save under `grimoire:recovery`. Replaying an already-applied
+ * `recoveryTxId` returns `false` without modifying or rewriting metadata.
  */
 export function applyModMetadataBatch(
     migrations: Array<{ from: string; to: string }>,
-    patches: Array<{ key: string; patch: Partial<ModMetadata> }> = []
-): void {
-    if (migrations.length === 0 && patches.length === 0) return;
+    patches: Array<{ key: string; patch: Partial<ModMetadata> }> = [],
+    options?: { recoveryTxId?: string }
+): boolean {
+    if (migrations.length === 0 && patches.length === 0) return false;
 
     const metadata = loadMetadata();
+    const txId = options?.recoveryTxId;
+    const appliedTxIds = metadata[RECOVERY_STATE_KEY]?.appliedRecoveryTxIds ?? [];
+    if (txId && appliedTxIds.includes(txId)) {
+        return false;
+    }
+
     const pending = migrations
         .filter((m) => m.from !== m.to)
         .map((m) => ({ from: m.from, to: m.to, data: metadata[m.from] }))
@@ -760,5 +782,12 @@ export function applyModMetadataBatch(
         else metadata[key] = next;
     }
 
+    if (txId) {
+        metadata[RECOVERY_STATE_KEY] = {
+            appliedRecoveryTxIds: [...appliedTxIds, txId].slice(-MAX_APPLIED_RECOVERY_TX_IDS),
+        };
+    }
+
     saveMetadata(metadata);
+    return true;
 }

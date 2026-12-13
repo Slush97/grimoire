@@ -4,10 +4,10 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFil
 import { tmpdir } from 'os';
 import { basename, join } from 'path';
 
-const harness = vi.hoisted(() => ({ userData: '', failNextMigrate: false, failBatch: false, failBatchOnce: false }));
+const harness = vi.hoisted(() => ({ userData: '', failNextMigrate: false, failBatch: false, failBatchOnce: false, gameRunning: false }));
 vi.mock('electron', () => ({ app: { getPath: () => harness.userData } }));
 vi.mock('./launch', () => ({
-    isDeadlockRunning: async () => false,
+    isDeadlockRunning: async () => harness.gameRunning,
     readStash: async () => null,
 }));
 vi.mock('./metadata', async (importOriginal) => {
@@ -39,12 +39,16 @@ import {
     deleteMods,
     enableMod,
     healModFolders,
+    reorderMods,
     reorderPriorityMods,
+    resetPendingMetadataRecoveryCacheForTests,
     scanMods,
+    scanModsAfterMutations,
     setModPriorityFolder,
     setModsPriorityFolder,
 } from './mods';
-import { getModMetadata, saveMetadata, setModMetadata } from './metadata';
+import { getMetadataPath, getModMetadata, saveMetadata, setModMetadata } from './metadata';
+import { clearLoadedGameMods } from './gameSessionMods';
 
 function writeVpk(path: string): void {
     const header = Buffer.alloc(64);
@@ -68,6 +72,9 @@ describe('setModPriorityFolder failure atomicity', () => {
         harness.failNextMigrate = false;
         harness.failBatch = false;
         harness.failBatchOnce = false;
+        harness.gameRunning = false;
+        clearLoadedGameMods();
+        resetPendingMetadataRecoveryCacheForTests();
         saveMetadata({});
         vi.restoreAllMocks();
     });
@@ -624,6 +631,223 @@ describe('setModPriorityFolder failure atomicity', () => {
         expect(getModMetadata('grimoire/pak06_dir.vpk')).toMatchObject({ modName: 'Promo B', gameBananaId: 802, priorityMod: true });
         expect(getModMetadata('pak01_dir.vpk')).toBeUndefined();
         expect(getModMetadata('pak02_dir.vpk')).toBeUndefined();
+    });
+
+    it('resolves pending recovery on reads and refuses stale-target deletion after recovery', async () => {
+        const { root, grimoire } = createGame();
+        writeFileSync(join(root, 'game', 'citadel', 'gameinfo.gi'), 'GameInfo {}');
+        writeVpk(join(grimoire, 'pak05_dir.vpk'));
+        writeFileSync(join(grimoire, 'pak05_000.vpk'), 'bytes-A');
+        writeVpk(join(grimoire, 'pak06_dir.vpk'));
+        writeFileSync(join(grimoire, 'pak06_000.vpk'), 'bytes-B-longer-payload');
+        setModMetadata('grimoire/pak05_dir.vpk', { modName: 'Mod A', gameBananaId: 901, priorityMod: true });
+        setModMetadata('grimoire/pak06_dir.vpk', { modName: 'Mod B', gameBananaId: 902, priorityMod: true });
+        const initial = await scanMods(root);
+        const modA = initial.find((m) => m.metaKey === 'grimoire/pak05_dir.vpk')!;
+        const modB = initial.find((m) => m.metaKey === 'grimoire/pak06_dir.vpk')!;
+
+        const origRename = fs.rename.bind(fs);
+        harness.failNextMigrate = true;
+        harness.failBatch = true;
+        let renameCount = 0;
+        vi.spyOn(fs, 'rename').mockImplementation(async (from, to) => {
+            renameCount += 1;
+            if (renameCount > 8) {
+                throw Object.assign(new Error('reverse rename failed'), { code: 'EIO' });
+            }
+            return origRename(from, to);
+        });
+
+        await expect(reorderPriorityMods(root, [modB.id, modA.id])).rejects.toThrow(/filesystem rollback failed/);
+        vi.restoreAllMocks();
+
+        // While metadata stays unwritable, scanModsAfterMutations must refuse to expose mismatched identities.
+        await expect(scanModsAfterMutations(root)).rejects.toThrow(/Pending mod metadata recovery/);
+
+        // Capture physical file stats of pak05 (which holds B on disk while stale metadata still says A).
+        const rawSlot5 = (await scanMods(root)).find((m) => m.metaKey === 'grimoire/pak05_dir.vpk')!;
+
+        // Restore writability, then attempt to delete pak05 with stale pre-recovery targets.
+        // The mutation lock must flush recovery AND reject the stale target instead of deleting B.
+        harness.failBatch = false;
+        await expect(
+            deleteMods(root, [{ id: rawSlot5.id, size: rawSlot5.size, installedAt: rawSlot5.installedAt }])
+        ).rejects.toThrow(/identities were just recovered/i);
+
+        // Both mods remain intact on disk with reconciled identities.
+        expect(existsSync(join(grimoire, 'pak05_dir.vpk'))).toBe(true);
+        expect(existsSync(join(grimoire, 'pak06_dir.vpk'))).toBe(true);
+        expect(readFileSync(join(grimoire, 'pak05_000.vpk'), 'utf8')).toBe('bytes-B-longer-payload');
+        expect(getModMetadata('grimoire/pak05_dir.vpk')).toMatchObject({ modName: 'Mod B', gameBananaId: 902, priorityMod: true });
+        expect(getModMetadata('grimoire/pak06_dir.vpk')).toMatchObject({ modName: 'Mod A', gameBananaId: 901, priorityMod: true });
+
+        // Subsequent scanModsAfterMutations succeeds cleanly with aligned identities.
+        const refreshed = await scanModsAfterMutations(root);
+        expect(refreshed).toHaveLength(2);
+    });
+
+    it('rejects ambiguous case-variant directory VPKs so promoting one cannot steal another mod chunks', async () => {
+        const { root, addons, grimoire } = createGame();
+        writeFileSync(join(root, 'game', 'citadel', 'gameinfo.gi'), 'GameInfo {}');
+        writeVpk(join(addons, 'pak05_dir.vpk'));
+        writeFileSync(join(addons, 'pak05_000.vpk'), 'lowercase-owner-chunk');
+        writeVpk(join(addons, 'PAK05_dir.vpk'));
+        if (readdirSync(addons).filter((n) => n.toLowerCase() === 'pak05_dir.vpk').length < 2) return;
+
+        const mods = await scanMods(root);
+        const upperOnly = mods.find((m) => m.fileName === 'PAK05_dir.vpk')!;
+        expect(upperOnly).toBeDefined();
+
+        await expect(setModPriorityFolder(root, upperOnly.id, true)).rejects.toThrow(/Ambiguous case-variant VPK/);
+        await expect(setModsPriorityFolder(root, [upperOnly.id], true)).rejects.toThrow(/Ambiguous case-variant VPK/);
+
+        expect(readFileSync(join(addons, 'pak05_000.vpk'), 'utf8')).toBe('lowercase-owner-chunk');
+        expect(readdirSync(grimoire)).toEqual([]);
+    });
+
+    it('makes recovery journal replay idempotent across restarts even if journal unlink failed', async () => {
+        const { root, grimoire } = createGame();
+        writeFileSync(join(root, 'game', 'citadel', 'gameinfo.gi'), 'GameInfo {}');
+        writeVpk(join(grimoire, 'pak05_dir.vpk'));
+        writeFileSync(join(grimoire, 'pak05_000.vpk'), 'bytes-A');
+        writeVpk(join(grimoire, 'pak06_dir.vpk'));
+        writeFileSync(join(grimoire, 'pak06_000.vpk'), 'bytes-B');
+        setModMetadata('grimoire/pak05_dir.vpk', { modName: 'Mod A', gameBananaId: 1001, priorityMod: true });
+        setModMetadata('grimoire/pak06_dir.vpk', { modName: 'Mod B', gameBananaId: 1002, priorityMod: true });
+        const mods = await scanMods(root);
+        const modA = mods.find((m) => m.metaKey === 'grimoire/pak05_dir.vpk')!;
+        const modB = mods.find((m) => m.metaKey === 'grimoire/pak06_dir.vpk')!;
+
+        const origRename = fs.rename.bind(fs);
+        harness.failNextMigrate = true;
+        harness.failBatch = true;
+        let renameCount = 0;
+        vi.spyOn(fs, 'rename').mockImplementation(async (from, to) => {
+            renameCount += 1;
+            if (renameCount > 8) {
+                throw Object.assign(new Error('reverse rename failed'), { code: 'EIO' });
+            }
+            return origRename(from, to);
+        });
+
+        await expect(reorderPriorityMods(root, [modB.id, modA.id])).rejects.toThrow(/filesystem rollback failed/);
+        vi.restoreAllMocks();
+
+        const journalPath = `${getMetadataPath()}.recovery.json`;
+        expect(existsSync(journalPath)).toBe(true);
+        const savedJournal = readFileSync(journalPath, 'utf8');
+
+        // Apply recovery once.
+        harness.failBatch = false;
+        await healModFolders(root);
+        expect(getModMetadata('grimoire/pak05_dir.vpk')).toMatchObject({ modName: 'Mod B', gameBananaId: 1002, priorityMod: true });
+        expect(getModMetadata('grimoire/pak06_dir.vpk')).toMatchObject({ modName: 'Mod A', gameBananaId: 1001, priorityMod: true });
+
+        // Simulate crash/failed unlink before journal cleanup + process restart.
+        writeFileSync(journalPath, savedJournal, 'utf8');
+        resetPendingMetadataRecoveryCacheForTests();
+
+        await healModFolders(root);
+        // Replaying the leftover journal must be a no-op, never swapping identities back.
+        expect(getModMetadata('grimoire/pak05_dir.vpk')).toMatchObject({ modName: 'Mod B', gameBananaId: 1002, priorityMod: true });
+        expect(getModMetadata('grimoire/pak06_dir.vpk')).toMatchObject({ modName: 'Mod A', gameBananaId: 1001, priorityMod: true });
+        expect(existsSync(journalPath)).toBe(false);
+    });
+
+    it('preserves demotion priorityMod clearing across a restart before deferred recovery runs', async () => {
+        const { root, addons, grimoire } = createGame();
+        writeFileSync(join(root, 'game', 'citadel', 'gameinfo.gi'), 'GameInfo {}');
+        writeVpk(join(grimoire, 'pak05_dir.vpk'));
+        setModMetadata('grimoire/pak05_dir.vpk', { modName: 'Demoted Mod', gameBananaId: 1101, priorityMod: true });
+        const target = (await scanMods(root)).find((m) => m.metaKey === 'grimoire/pak05_dir.vpk')!;
+
+        const origRename = fs.rename.bind(fs);
+        harness.failBatch = true;
+        vi.spyOn(fs, 'rename').mockImplementation(async (from, to) => {
+            if (basename(String(from)) === 'pak01_dir.vpk') {
+                throw Object.assign(new Error('demote reverse rename failed'), { code: 'EIO' });
+            }
+            return origRename(from, to);
+        });
+
+        await expect(setModsPriorityFolder(root, [target.id], false)).rejects.toThrow(/filesystem rollback failed/);
+        vi.restoreAllMocks();
+
+        // Simulate restart: clear in-memory cache so recovery must reload from the JSON journal on disk.
+        resetPendingMetadataRecoveryCacheForTests();
+        harness.failBatch = false;
+        await healModFolders(root);
+
+        expect(existsSync(join(addons, 'pak01_dir.vpk'))).toBe(true);
+        const demotedMeta = getModMetadata('pak01_dir.vpk');
+        expect(demotedMeta).toMatchObject({ modName: 'Demoted Mod', gameBananaId: 1101 });
+        expect(demotedMeta?.priorityMod).toBeUndefined();
+        expect(getModMetadata('grimoire/pak05_dir.vpk')).toBeUndefined();
+    });
+
+    it('reconciles stranded metadata on partial chunk rollback during ordinary reorderMods', async () => {
+        const { root, addons } = createGame();
+        writeFileSync(join(root, 'game', 'citadel', 'gameinfo.gi'), 'GameInfo {}');
+        writeVpk(join(addons, 'pak01_dir.vpk'));
+        writeVpk(join(addons, 'pak02_dir.vpk'));
+        writeFileSync(join(addons, 'pak02_000.vpk'), 'ordinary-B-chunk');
+        setModMetadata('pak01_dir.vpk', { modName: 'Ordinary A', gameBananaId: 1201 });
+        setModMetadata('pak02_dir.vpk', { modName: 'Ordinary B', gameBananaId: 1202 });
+        const mods = await scanMods(root);
+        const modA = mods.find((m) => m.metaKey === 'pak01_dir.vpk')!;
+        const modB = mods.find((m) => m.metaKey === 'pak02_dir.vpk')!;
+
+        const origRename = fs.rename.bind(fs);
+        let dirFailed = false;
+        vi.spyOn(fs, 'rename').mockImplementation(async (from, to) => {
+            const fromBase = basename(String(from));
+            const toBase = basename(String(to));
+            if (fromBase.startsWith('tmp') && toBase === 'pak01_dir.vpk') {
+                dirFailed = true;
+                throw Object.assign(new Error('ordinary dir placement failed'), { code: 'EIO' });
+            }
+            if (dirFailed && fromBase === 'pak01_000.vpk') {
+                throw Object.assign(new Error('ordinary chunk rollback failed'), { code: 'EIO' });
+            }
+            return origRename(from, to);
+        });
+
+        await expect(reorderMods(root, [modB.id, modA.id])).rejects.toThrow(/partial rollback preserved file/);
+        vi.restoreAllMocks();
+        await healModFolders(root);
+
+        expect(existsSync(join(addons, 'pak01_dir.vpk'))).toBe(false);
+        expect(readFileSync(join(addons, 'pak01_000.vpk'), 'utf8')).toBe('ordinary-B-chunk');
+        const surviving = await scanMods(root);
+        expect(surviving.some((m) => getModMetadata(m.metaKey)?.modName === 'Ordinary A')).toBe(true);
+        expect(surviving.some((m) => getModMetadata(m.metaKey)?.modName === 'Ordinary B')).toBe(true);
+    });
+
+    it('re-checks running-game protection after safety review completes', async () => {
+        const { assertVpkSafety } = await import('./modSafety');
+        const { root, addons, grimoire } = createGame();
+        writeFileSync(join(root, 'game', 'citadel', 'gameinfo.gi'), 'GameInfo {}');
+        const source = join(addons, 'pak01_dir.vpk');
+        writeVpk(source);
+        const target = (await scanMods(root)).find((m) => m.path === source)!;
+
+        // Deadlock starts while the safety review prompt is open: batch promotion must refuse.
+        vi.mocked(assertVpkSafety).mockImplementationOnce(async () => {
+            harness.gameRunning = true;
+        });
+        await expect(setModsPriorityFolder(root, [target.id], true)).rejects.toThrow(/Game is running/i);
+        expect(existsSync(source)).toBe(true);
+        expect(readdirSync(grimoire)).toEqual([]);
+
+        // Reset running state and repeat for single-mod promotion.
+        harness.gameRunning = false;
+        clearLoadedGameMods();
+        vi.mocked(assertVpkSafety).mockImplementationOnce(async () => {
+            harness.gameRunning = true;
+        });
+        await expect(setModPriorityFolder(root, target.id, true)).rejects.toThrow(/Game is running/i);
+        expect(existsSync(source)).toBe(true);
+        expect(readdirSync(grimoire)).toEqual([]);
     });
 });
 // These tests use inert file placeholders; scanner behavior has its own fixtures.
