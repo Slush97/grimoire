@@ -22,14 +22,17 @@ winget install Slush97.Grimoire
 
    Use the identifier `Slush97.Grimoire`, then submit the PR and wait for it to
    merge.
-2. **Fork** `microsoft/winget-pkgs` under the account that owns the token.
+2. **Fork** `microsoft/winget-pkgs` under the account that owns the token. If
+   that account is not `Slush97`, also set `fork-user` on the `winget-releaser`
+   step in `.github/workflows/release.yml`.
 3. **Secret `WINGET_TOKEN`**: a classic personal access token with the
    `public_repo` scope.
 4. **Repo variable `WINGET_PUBLISH_ENABLED`** = `true`. Until it is set the job
-   is skipped, so releases stay green.
+   is skipped, so releases stay green. Once the initial package is live in
+   `winget-pkgs`, add `winget install Slush97.Grimoire` to `README.md`.
 
-Nightly builds are never submitted: the job only runs for `v*` tags, and
-nightlies use a different workflow.
+Nightly and prerelease builds are never submitted: the job only runs for stable
+`vX.Y.Z` tags whose GitHub release is neither a draft nor a prerelease.
 
 ## Keeping the manifest accurate
 
