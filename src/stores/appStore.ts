@@ -16,6 +16,8 @@ import { pathDedupeKey } from '../lib/customModImport';
 import { acknowledgeDownloadCompletions, getPendingDownloadCompletions } from '../lib/downloadActivity';
 import { modRestoreKey, planSoloByKeys, planRestore } from '../lib/soloRestore';
 import { reconcileMods } from '../lib/reconcileMods';
+import { enqueueModMutation } from '../lib/modMutationQueue';
+import { visibleInstalledMods } from '../lib/visibleMods';
 import { installedModRequirements, modRequirementRefs, requiredModClosure } from '../lib/modRequirements';
 import { requestRequirementToggle, useRequirementsStore, type RequirementToggleChoice, type RequirementToggleSession } from './requirementsStore';
 import {
@@ -68,24 +70,10 @@ export function invalidateModsReads(): void {
 // scan ineligible for reuse.
 let modsLoadInFlight: { generation: number; promise: Promise<void> } | null = null;
 
-// Serialize mod enable/disable toggles. A mod's id is its filename, which the
-// main process renames on every enable/disable, so two toggles fired in the same
-// tick (rapid Locker clicking, the exact repro in #bugs "disabled a lot of them
-// without replacing them with the mods i turned on") would race: the second
-// reads a now-stale id and either no-ops or hits "Mod not found", silently
-// dropping the click the user expected to take effect. The main process already
-// serializes the file ops; chaining here makes the SECOND toggle observe the
-// store state the first one wrote, so it dispatches a live id. Toggles still
-// queue instantly from the UI's view; they just resolve in order.
-let toggleChain: Promise<unknown> = Promise.resolve();
-function enqueueToggle<T>(fn: () => Promise<T>): Promise<T> {
-  const run = toggleChain.then(fn, fn);
-  toggleChain = run.then(
-    () => undefined,
-    () => undefined
-  );
-  return run;
-}
+// Serialize mod enable/disable toggles, reorders, and Global placement moves
+// through the shared renderer mutation queue so consecutive actions observe
+// each previous rename before resolving live mod ids.
+const enqueueToggle = enqueueModMutation;
 
 /** Review outside the mutation queue so dependency checkboxes can still write. */
 async function reviewModToggle(mod: Mod, enabled: boolean, readMods: () => Mod[], session?: RequirementToggleSession): Promise<{
@@ -478,8 +466,8 @@ interface AppState {
   deleteMods: (mods: readonly DeleteModEntry[], onProgress?: (progress: DeleteModsProgress) => void) => Promise<void>;
   setModPriority: (modId: string, priority: number) => Promise<void>;
   swapModPriority: (modIdA: string, modIdB: string) => Promise<void>;
-  reorderMods: (orderedIds: string[]) => Promise<void>;
-  reorderPriorityMods: (orderedIds: string[]) => Promise<void>;
+  reorderMods: (orderedIds: string[], options?: { throwOnError?: boolean }) => Promise<void>;
+  reorderPriorityMods: (orderedIds: string[], options?: { throwOnError?: boolean }) => Promise<void>;
   captureProfileShuffle: () => ProfileShuffle | undefined;
   restoreProfileShuffle: (shuffle: unknown) => void;
   setShuffleOnLaunch: (enabled: boolean) => void;
@@ -1117,7 +1105,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   // Reorder mods via drag-and-drop. Accepts the target enabled-list order as mod ids.
   // Queued with toggles and priority moves so slot renames cannot race; snapshots
   // stable identities before entering the queue and rejects stale snapshots.
-  reorderMods: async (orderedIds: string[]) => {
+  reorderMods: async (orderedIds: string[], options?: { throwOnError?: boolean }) => {
     const initialMods = get().mods;
     const byId = new Map(initialMods.map((mod) => [mod.id, mod]));
     const snapshot = orderedIds.map((id) => {
@@ -1137,6 +1125,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         const match = exact ?? liveMods.find((m) => !used.has(m.id) && modRestoreKey(m) === entry.key);
         if (!match || (entry.enabled !== null && match.enabled !== entry.enabled)) {
           await get().loadMods({ silent: true, force: true });
+          if (options?.throwOnError) throw new Error('Mod list changed. Try again.');
           return;
         }
         used.add(match.id);
@@ -1150,6 +1139,10 @@ export const useAppStore = create<AppState>((set, get) => ({
           return mods === state.mods ? state : { mods };
         });
       } catch (err) {
+        if (options?.throwOnError) {
+          await get().loadMods({ silent: true, force: true });
+          throw err;
+        }
         if (isEnableCapError(err)) { set({ modsNotice: enableCapNotice() }); }
         else if (!isGameRunningModLockError(err)) { set({ modsError: String(err) }); }
         await get().loadMods({ force: true });
@@ -1157,7 +1150,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     });
   },
 
-  reorderPriorityMods: async (orderedIds: string[]) => {
+  reorderPriorityMods: async (orderedIds: string[], options?: { throwOnError?: boolean }) => {
     const initialMods = get().mods;
     const byId = new Map(initialMods.map((mod) => [mod.id, mod]));
     const snapshot = orderedIds.map((id) => {
@@ -1171,12 +1164,14 @@ export const useAppStore = create<AppState>((set, get) => ({
       for (const entry of snapshot) {
         if (!entry.key) {
           await get().loadMods({ silent: true, force: true });
+          if (options?.throwOnError) throw new Error('Mod list changed. Try again.');
           return;
         }
         const exact = liveMods.find((m) => !used.has(m.id) && m.id === entry.id && modRestoreKey(m) === entry.key);
         const match = exact ?? liveMods.find((m) => !used.has(m.id) && modRestoreKey(m) === entry.key);
         if (!match || !match.enabled || (!match.priorityMod && !match.metaKey.startsWith('grimoire/'))) {
           await get().loadMods({ silent: true, force: true });
+          if (options?.throwOnError) throw new Error('Mod list changed. Try again.');
           return;
         }
         used.add(match.id);
@@ -1190,6 +1185,10 @@ export const useAppStore = create<AppState>((set, get) => ({
           return mods === state.mods ? state : { mods };
         });
       } catch (err) {
+        if (options?.throwOnError) {
+          await get().loadMods({ silent: true, force: true });
+          throw err;
+        }
         if (!isGameRunningModLockError(err)) set({ modsError: String(err) });
         await get().loadMods({ force: true });
       }
@@ -1217,10 +1216,10 @@ export const useAppStore = create<AppState>((set, get) => ({
     // A snapshot can include legacy priority-root mods. Those mods have no
     // shuffle opt-in, so their keys must not
     // come back through here.
-    const { mods } = get();
+    const visibleMods = visibleInstalledMods(get().mods);
     let included = new Set(shuffle.included);
-    for (const mod of mods) {
-      if (mod.priorityMod) included = prunePoolKeysForMod(included, mod, mods) ?? included;
+    for (const mod of visibleMods) {
+      if (mod.priorityMod) included = prunePoolKeysForMod(included, mod, visibleMods) ?? included;
     }
     const variants = new Map(shuffle.variants);
     try { localStorage.setItem(SHUFFLE_ON_LAUNCH_KEY, String(shuffle.onLaunch)); } catch { /* ignore */ }
@@ -1299,7 +1298,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     // not from a pre-launch snapshot that a concurrent rename could invalidate.
     return enqueueToggle(async () => {
       const { mods, shuffleIncluded: included, shuffleVariants: variants } = get();
-      const plan = planLaunchShuffle({ mods, heroList, included, variants });
+      const plan = planLaunchShuffle({ mods: visibleInstalledMods(mods), heroList, included, variants });
       if (plan.enableIds.length === 0 && plan.disableIds.length === 0) return { failures: 0 };
       try {
         const { mods: updated, failures } = await api.applyModToggleBatch(plan.enableIds, plan.disableIds);
@@ -1540,10 +1539,11 @@ export const useAppStore = create<AppState>((set, get) => ({
         let nextIncluded = get().shuffleIncluded;
         let pruned = false;
         if (priority) {
+          const visible = visibleInstalledMods(mods);
           for (const entry of snapshot) {
-            const moved = mods.find((m) => modRestoreKey(m) === entry.key);
+            const moved = visible.find((m) => modRestoreKey(m) === entry.key);
             if (!moved) continue;
-            const candidate = prunePoolKeysForMod(nextIncluded, moved, mods);
+            const candidate = prunePoolKeysForMod(nextIncluded, moved, visible);
             if (candidate) {
               nextIncluded = candidate;
               pruned = true;

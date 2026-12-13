@@ -727,3 +727,38 @@ export function migrateModMetadata(
 
     saveMetadata(metadata);
 }
+
+/**
+ * Apply key migrations and per-key metadata patches in a single atomic save.
+ * If saving fails, mod-metadata.json on disk is untouched and the in-memory
+ * cache is invalidated (via saveMetadata).
+ */
+export function applyModMetadataBatch(
+    migrations: Array<{ from: string; to: string }>,
+    patches: Array<{ key: string; patch: Partial<ModMetadata> }> = []
+): void {
+    if (migrations.length === 0 && patches.length === 0) return;
+
+    const metadata = loadMetadata();
+    const pending = migrations
+        .filter((m) => m.from !== m.to)
+        .map((m) => ({ from: m.from, to: m.to, data: metadata[m.from] }))
+        .filter((m) => m.data !== undefined);
+
+    for (const m of pending) {
+        delete metadata[m.from];
+    }
+    for (const m of pending) {
+        metadata[m.to] = m.data!;
+    }
+    for (const { key, patch } of patches) {
+        const next: ModMetadata = { ...(metadata[key] ?? {}), ...patch };
+        for (const [field, value] of Object.entries(next)) {
+            if (value === undefined) delete (next as Record<string, unknown>)[field];
+        }
+        if (Object.keys(next).length === 0) delete metadata[key];
+        else metadata[key] = next;
+    }
+
+    saveMetadata(metadata);
+}

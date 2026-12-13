@@ -524,18 +524,20 @@ export default function Locker() {
   // Global-typed mods live on their own axis (the Global card / drill-in), so
   // keep them out of the hero grouping entirely. Without this a fuzzy name
   // match would file e.g. "Lowpoly Holliday Soul Container" into Holliday's
-  // pile instead of Soul Containers.
-  const excludedShuffleKeys = useMemo(() => getManualOnlyShuffleKeys(mods), [mods]);
+  // pile instead of Soul Containers. Filter absorbed merge sources up front so
+  // Locker categories, Global tab, and shuffle never see hidden merge sources.
+  const visibleMods = useMemo(() => visibleInstalledMods(mods), [mods]);
+  const excludedShuffleKeys = useMemo(() => getManualOnlyShuffleKeys(visibleMods), [visibleMods]);
   const lockerMods = useMemo(
-    () => mods.filter((m) => isLockerManagedMod(m) && !getEffectiveGlobalType(m)),
-    [mods]
+    () => visibleMods.filter((m) => isLockerManagedMod(m) && !getEffectiveGlobalType(m)),
+    [visibleMods]
   );
   // Non-hero sounds live in General; hero sounds keep their hero placement.
   const lockerSounds = useMemo(
-    () => mods.filter((m) => isLockerManagedSound(m) && !getEffectiveGlobalType(m)),
-    [mods]
+    () => visibleMods.filter((m) => isLockerManagedSound(m) && !getEffectiveGlobalType(m)),
+    [visibleMods]
   );
-  const globalGroups = useMemo(() => groupGlobalMods(mods), [mods]);
+  const globalGroups = useMemo(() => groupGlobalMods(visibleMods), [visibleMods]);
   // Calculate heroMods, passing heroList for name-based category inference
   const heroMods = useMemo(() => {
     return groupModsByCategory(lockerMods, baseHeroList);
@@ -543,7 +545,6 @@ export default function Locker() {
   const heroSounds = useMemo(() => {
     return groupModsByCategory(lockerSounds, baseHeroList);
   }, [lockerSounds, baseHeroList]);
-  const visibleMods = useMemo(() => visibleInstalledMods(mods), [mods]);
   const priorityMods = useMemo(
     () =>
       visibleMods

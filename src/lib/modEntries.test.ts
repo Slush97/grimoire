@@ -194,6 +194,13 @@ describe('priority band drag clamping', () => {
     const disabledGlobal = { id: 'b', name: 'Mixed', fileName: 'alt_dir.vpk', metaKey: 'alt_dir.vpk', size: 10, priority: 0, enabled: false, installedAt: '', gameBananaId: 99, priorityMod: true } as Mod;
     const [grouped] = buildModEntries([activeNormal, disabledGlobal]);
     expect(isEntryPriority(grouped)).toBe(false);
+
+    // When both an addons pak01 and a Global pak05 are enabled in one group,
+    // the Global pak05 loads first in-game and must be chosen as active.
+    const enabledGlobal = { id: 'g', name: 'Mixed', fileName: 'pak05_dir.vpk', metaKey: 'grimoire/pak05_dir.vpk', size: 10, priority: 5, enabled: true, installedAt: '', gameBananaId: 99, priorityMod: true } as Mod;
+    const [bothEnabled] = buildModEntries([activeNormal, enabledGlobal]);
+    expect(bothEnabled.kind === 'group' ? bothEnabled.active?.id : null).toBe('g');
+    expect(isEntryPriority(bothEnabled)).toBe(true);
   });
 
   it('preserves untouched interleaved variants when dragging an unrelated card', () => {

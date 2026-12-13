@@ -6,6 +6,7 @@ import { requirementSnapshot } from '../lib/modRequirements';
 import { useRequirementsStore } from './requirementsStore';
 import { invalidateModsReads, useAppStore } from './appStore';
 import { reconcileMods } from '../lib/reconcileMods';
+import { enqueueModMutation } from '../lib/modMutationQueue';
 
 interface RequirementOrderStore {
   files: RequirementFileLists;
@@ -34,26 +35,28 @@ export const useRequirementOrderStore = create<RequirementOrderStore>((set, get)
     if (get().fixing) return 'changed';
     set({ fixing: true });
     try {
-      const mods = await getMods();
-      const overlay = mods.find(mod => mod.id === issue.overlay.id && requirementFileKey(mod) === requirementFileKey(issue.overlay));
-      const base = mods.find(mod => mod.id === issue.base.id && requirementFileKey(mod) === requirementFileKey(issue.base));
-      if (!overlay || !base) return 'changed';
-      const [overlayFiles, baseFiles] = await Promise.all([listUnknownModFiles(overlay.id), listUnknownModFiles(base.id)]);
-      const files = { [requirementFileKey(overlay)]: overlayFiles.paths, [requirementFileKey(base)]: baseFiles.paths };
-      set(state => ({ files: { ...state.files, ...files } }));
-      const latest = await getMods();
-      if (![overlay, base].every(mod => latest.some(hit => hit.id === mod.id && requirementFileKey(hit) === requirementFileKey(mod)))) return 'changed';
-      const snapshot = requirementSnapshot(issue.source, latest, useRequirementsStore.getState().snapshots);
-      const current = requirementOrderIssues(issue.source, snapshot, latest, files).find(hit => hit.overlay.id === overlay.id && hit.base.id === base.id && hit.fixable);
-      if (!current) return 'changed';
-      const order = moveRequirementAboveBase(latest, overlay.id, base.id);
-      if (!order) return 'changed';
-      const updated = isPriorityRequirementMod(base) && isPriorityRequirementMod(overlay)
-        ? await reorderPriorityMods(order)
-        : await reorderMods(order);
-      invalidateModsReads();
-      useAppStore.setState({ mods: reconcileMods(useAppStore.getState().mods, updated) });
-      return 'fixed';
+      return await enqueueModMutation(async () => {
+        const mods = await getMods();
+        const overlay = mods.find(mod => mod.id === issue.overlay.id && requirementFileKey(mod) === requirementFileKey(issue.overlay));
+        const base = mods.find(mod => mod.id === issue.base.id && requirementFileKey(mod) === requirementFileKey(issue.base));
+        if (!overlay || !base) return 'changed';
+        const [overlayFiles, baseFiles] = await Promise.all([listUnknownModFiles(overlay.id), listUnknownModFiles(base.id)]);
+        const files = { [requirementFileKey(overlay)]: overlayFiles.paths, [requirementFileKey(base)]: baseFiles.paths };
+        set(state => ({ files: { ...state.files, ...files } }));
+        const latest = await getMods();
+        if (![overlay, base].every(mod => latest.some(hit => hit.id === mod.id && requirementFileKey(hit) === requirementFileKey(mod)))) return 'changed';
+        const snapshot = requirementSnapshot(issue.source, latest, useRequirementsStore.getState().snapshots);
+        const current = requirementOrderIssues(issue.source, snapshot, latest, files).find(hit => hit.overlay.id === overlay.id && hit.base.id === base.id && hit.fixable);
+        if (!current) return 'changed';
+        const order = moveRequirementAboveBase(latest, overlay.id, base.id);
+        if (!order) return 'changed';
+        const updated = isPriorityRequirementMod(base) && isPriorityRequirementMod(overlay)
+          ? await reorderPriorityMods(order)
+          : await reorderMods(order);
+        invalidateModsReads();
+        useAppStore.setState({ mods: reconcileMods(useAppStore.getState().mods, updated) });
+        return 'fixed';
+      });
     } finally { set({ fixing: false }); }
   },
 }));

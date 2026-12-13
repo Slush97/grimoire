@@ -86,10 +86,12 @@ export function buildModEntries(mods: Mod[]): ModEntry[] {
     entries.push({ kind: 'single', mod: m, key });
   }
   for (const [groupKey, variants] of byGroup) {
-    // Sort variants by current priority so drag-reorder lines up with the
-    // user's mental model ("which slot is this in?") and the picker shows
-    // them in the same order as the addons folder.
-    variants.sort((a, b) => a.priority - b.priority);
+    // Sort enabled variants by true load order (priority root ahead of addons,
+    // base addons ahead of overflow) so active reflects what actually wins in-game.
+    variants.sort((a, b) => {
+      if (a.enabled && b.enabled) return modLoadOrder(a) - modLoadOrder(b);
+      return a.priority - b.priority;
+    });
     const enabledVariants = variants.filter((v) => v.enabled);
     const active = enabledVariants[0] ?? null;
     const remoteOwner = enabledVariants.find(variant => !isLocalMod(variant))

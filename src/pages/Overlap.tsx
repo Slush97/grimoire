@@ -19,8 +19,6 @@ import {
   ignoreConflictMod,
   unignoreConflictMod,
   conflictPairKey,
-  reorderMods,
-  reorderPriorityMods,
 } from '../lib/api';
 import type { ModConflict } from '../lib/api';
 import type { Mod } from '../types/mod';
@@ -256,10 +254,11 @@ export default function Overlap() {
 
   const handleSetWinner = (conflict: ModConflict, winner: OverlapMod, loser: OverlapMod): Promise<void> =>
     run(ignoreKeyOf(conflict), async () => {
-      // Re-resolve against a fresh scan so a prior rename or toggle can never
-      // apply an order built from stale pakNN slot ids.
-      const freshMods = await getMods();
-      const enabled = freshMods
+      // Refresh the store inventory first and route through the shared appStore
+      // mutation queue so Overlap reorders cannot race with queued toggles or
+      // Global moves, nor apply stale pakNN slot ids.
+      await loadMods({ silent: true, force: true });
+      const enabled = useAppStore.getState().mods
         .filter((m) => m.enabled)
         .sort((a, b) => modLoadOrder(a) - modLoadOrder(b));
       const isGlobal = (m: Mod) => !!m.priorityMod || m.metaKey.startsWith('grimoire/');
@@ -276,8 +275,7 @@ export default function Overlap() {
         const loserIdx = order.indexOf(liveLoser.id);
         if (loserIdx === -1) throw new Error(t('overlap.errors.bothEnabled'));
         order.splice(loserIdx, 0, liveWinner.id);
-        await reorderPriorityMods(order);
-        await loadMods();
+        await useAppStore.getState().reorderPriorityMods(order, { throwOnError: true });
         await load();
         return;
       }
@@ -288,8 +286,7 @@ export default function Overlap() {
       const loserIdx = order.indexOf(liveLoser.id);
       if (loserIdx === -1) throw new Error(t('overlap.errors.bothEnabled'));
       order.splice(loserIdx, 0, liveWinner.id);
-      await reorderMods(order);
-      await loadMods();
+      await useAppStore.getState().reorderMods(order, { throwOnError: true });
       await load();
     });
 

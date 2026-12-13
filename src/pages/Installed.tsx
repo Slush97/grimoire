@@ -53,7 +53,7 @@ import { categoryModelForSection } from '../lib/categoryPaths';
 import { defaultInstalledTagOrder, installedTagChangesForVariants, type InstalledTaxonomyContext } from '../lib/installedCardTaxonomy';
 import { getActiveDeadlockPath, getInstallationScope, shouldBlurNsfw } from '../lib/appSettings';
 import { isImprintPending } from '../lib/imprintPending';
-import { getConflicts, openModsFolder, getModDetails, downloadMod, createSnapshot, detectUnknownModFilters, detectUnknownModCacheBulk, cancelUnknownModDetection, onUnknownModDetectionProgress, applyUnknownModMatch, applyUnknownCustomMod, associateUnknownMod, mergeMods, unmergeMod, extractMergeSource, addMergeSources, replaceMergeSources, reorderMods as apiReorderMods, reorderPriorityMods as apiReorderPriorityMods, setModIgnoreUpdates, getLockerOverview, imprintAllInstalled, onImprintAllInstalledProgress, imprintPreflight, launchModded } from '../lib/api';
+import { getConflicts, openModsFolder, getModDetails, downloadMod, createSnapshot, detectUnknownModFilters, detectUnknownModCacheBulk, cancelUnknownModDetection, onUnknownModDetectionProgress, applyUnknownModMatch, applyUnknownCustomMod, associateUnknownMod, mergeMods, unmergeMod, extractMergeSource, addMergeSources, replaceMergeSources, setModIgnoreUpdates, getLockerOverview, imprintAllInstalled, onImprintAllInstalledProgress, imprintPreflight, launchModded } from '../lib/api';
 import type { UnmergeModResult, ImportCustomModArgs, ImportCustomModResult } from '../lib/api';
 import type { ModConflict } from '../lib/api';
 import type { Mod, UnknownModDetectionProgress, UnknownModFilterGuess, MergedModSource, MergeSourceReplacement, AssociateUnknownModArgs } from '../types/mod';
@@ -3226,8 +3226,7 @@ function InstalledPage({ viewportRef, toolbarRef }: {
       if (toIdx === priorityIdx) return;
       const [moved] = ordered.splice(priorityIdx, 1);
       ordered.splice(toIdx, 0, moved);
-      await apiReorderPriorityMods(ordered.map((m) => m.id));
-      await loadMods();
+      await reorderPriorityMods(ordered.map((m) => m.id), { throwOnError: true });
       return;
     }
     const ordered = numberedByLoadOrder.slice();
@@ -3239,8 +3238,7 @@ function InstalledPage({ viewportRef, toolbarRef }: {
     if (toIdx === fromIdx) return;
     const [moved] = ordered.splice(fromIdx, 1);
     ordered.splice(toIdx, 0, moved);
-    await apiReorderMods(ordered.map((m) => m.id));
-    await loadMods();
+    await reorderMods(ordered.map((m) => m.id), { throwOnError: true });
   };
   // Keep the stable commitEntryPriority callback (declared above the early
   // returns) pointed at the latest closure. Synchronous assignment, same

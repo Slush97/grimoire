@@ -1,4 +1,5 @@
 import type { GlobalModType, Mod } from '../types/mod';
+import { visibleInstalledMods } from './visibleMods';
 import {
   activeLockerSkin,
   getEffectiveGlobalType,
@@ -554,7 +555,8 @@ export interface LaunchShufflePlanOptions {
  * opt-in toggle on.
  */
 export function planLaunchShuffle(options: LaunchShufflePlanOptions): RandomizePlan {
-  const { mods, heroList, included, variants, rng } = options;
+  const { heroList, included, variants, rng } = options;
+  const mods = visibleInstalledMods(options.mods);
   if (included.size === 0) return { enableIds: [], disableIds: [], changedHeroes: [] };
   // homeGroupKind is the shared filing rule (see shuffleGroupKind): asking it
   // here is what keeps the planner's partition and the Locker's opt-in controls
