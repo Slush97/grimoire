@@ -48,7 +48,7 @@ stdenv.mkDerivation (finalAttrs: {
     # (.github/workflows/nix.yml) runs that build on every PR that touches
     # pnpm-lock.yaml, so a stale hash fails CI instead of downstream users.
     fetcherVersion = 4;
-    hash = "sha256-HXv6YITEHx4YrpZ1gcqzwycdZaZ6XcPC22DttuiNqz4=";
+    hash = "sha256-WaVS8byomMRbcdr1dsCRIrvkrlT9yW8Df2ix5/Ad2Cw=";
   };
 
   nativeBuildInputs = [

@@ -1383,11 +1383,13 @@ export async function deleteSnapshot(snapshotId: string): Promise<void> {
 // =====================
 
 import type {
+  AuthProvider as SocialAuthProvider,
   LikeResponse as SocialLikeResponse,
   ListProfilesResponse as SocialListProfilesResponse,
   MeResponse as SocialMeResponse,
   ProfileDetail as SocialProfileDetail,
   ProfileSort as SocialProfileSort,
+  ProfileTag as SocialProfileTag,
   PublishRequest as SocialPublishRequest,
   PublishResponse as SocialPublishResponse,
   ReportRequest as SocialReportRequest,
@@ -1395,14 +1397,27 @@ import type {
   UpdateProfileContentsRequest as SocialUpdateProfileContentsRequest,
   UpdateProfileResponse as SocialUpdateProfileResponse,
 } from '@grimoire/social-types';
+import {
+  PROFILE_TAGS,
+  MAX_PROFILE_TAGS,
+  suggestTagsFromMods,
+} from '@grimoire/social-types';
 import type { SocialSessionStatus } from '../types/social';
 
+export {
+  PROFILE_TAGS,
+  MAX_PROFILE_TAGS,
+  suggestTagsFromMods,
+};
+
 export type {
+  SocialAuthProvider,
   SocialLikeResponse,
   SocialListProfilesResponse,
   SocialMeResponse,
   SocialProfileDetail,
   SocialProfileSort,
+  SocialProfileTag,
   SocialPublishRequest,
   SocialPublishResponse,
   SocialReportRequest,
@@ -1416,8 +1431,20 @@ export async function getSocialSessionStatus(): Promise<SocialSessionStatus> {
   return window.electronAPI.social.getSessionStatus();
 }
 
-export async function socialLogin(): Promise<SocialSessionStatus> {
-  return window.electronAPI.social.login();
+export async function getSocialAuthProviders(): Promise<SocialAuthProvider[]> {
+  return window.electronAPI.social.getAuthProviders();
+}
+
+export async function socialLogin(provider?: SocialAuthProvider): Promise<SocialSessionStatus> {
+  return window.electronAPI.social.login(provider);
+}
+
+export async function socialLinkProvider(provider: SocialAuthProvider): Promise<SocialSessionStatus> {
+  return window.electronAPI.social.linkProvider(provider);
+}
+
+export async function socialUnlinkProvider(provider: SocialAuthProvider): Promise<SocialSessionStatus> {
+  return window.electronAPI.social.unlinkProvider(provider);
 }
 
 export async function socialCancelLogin(): Promise<void> {
@@ -1435,6 +1462,8 @@ export async function socialMe(): Promise<SocialMeResponse> {
 export async function socialListProfiles(args?: {
   sort?: SocialProfileSort;
   hero?: string;
+  tags?: SocialProfileTag[];
+  q?: string;
   hideNsfw?: boolean;
   page?: number;
 }): Promise<SocialListProfilesResponse> {

@@ -4,6 +4,7 @@
 
 import { ipcMain } from 'electron';
 import type {
+    AuthProvider,
     LikeResponse,
     ListProfilesResponse,
     MeResponse,
@@ -19,6 +20,7 @@ import type {
 import {
     deleteAccount,
     deleteProfile,
+    getAuthProviders,
     getProfile,
     likeProfile,
     listProfiles,
@@ -34,9 +36,11 @@ import {
     cancelLogin as socialCancelLogin,
     clearLocalAfterAccountDeletion,
     getSessionStatus,
+    linkProvider as socialLinkProvider,
     login as socialLogin,
     logout as socialLogout,
     onSessionChanged,
+    unlinkProvider as socialUnlinkProvider,
     type SessionStatus,
 } from '../services/socialAuth';
 import { getMainWindow } from '../index';
@@ -53,8 +57,20 @@ ipcMain.handle('social:getSessionStatus', (): SessionStatus => {
     return getSessionStatus();
 });
 
-ipcMain.handle('social:login', async (): Promise<SessionStatus> => {
-    return socialLogin();
+ipcMain.handle('social:getAuthProviders', async (): Promise<AuthProvider[]> => {
+    return getAuthProviders();
+});
+
+ipcMain.handle('social:login', async (_event, provider?: AuthProvider): Promise<SessionStatus> => {
+    return socialLogin(provider ?? 'steam');
+});
+
+ipcMain.handle('social:linkProvider', async (_event, provider: AuthProvider): Promise<SessionStatus> => {
+    return socialLinkProvider(provider);
+});
+
+ipcMain.handle('social:unlinkProvider', async (_event, provider: AuthProvider): Promise<SessionStatus> => {
+    return socialUnlinkProvider(provider);
 });
 
 ipcMain.handle('social:cancelLogin', (): void => {

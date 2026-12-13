@@ -136,9 +136,6 @@
   "src/components/social/PublishPickerDialog.tsx": {
     "raw-palette": 2
   },
-  "src/components/social/SocialAccountSection.tsx": {
-    "raw-palette": 9
-  },
   "src/components/social/SocialProfileHeader.tsx": {
     "raw-palette": 7,
     "em-dash": 3
@@ -180,10 +177,6 @@
     "focus-ring": 2,
     "em-dash": 9
   },
-  "src/pages/Discover.tsx": {
-    "raw-palette": 9,
-    "em-dash": 1
-  },
   "src/pages/Installed.tsx": {
     "em-dash": 6
   },
@@ -204,9 +197,6 @@
   },
   "src/stores/appStore.ts": {
     "em-dash": 4
-  },
-  "src/stores/socialStore.ts": {
-    "em-dash": 1
   },
   "src/types/snapshot.ts": {
     "em-dash": 1

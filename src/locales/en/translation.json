@@ -2898,7 +2898,7 @@
   "social": {
     "account": {
       "deleteMessage": "Permanently deletes your account, your likes, and your published profiles from Discover. People who already imported them keep their copy.",
-      "signInPrompt": "Sign in with Steam to publish profiles and like ones you find. Importing works without an account.",
+      "signInPrompt": "Sign in to publish profiles and like ones you find. Importing works without an account.",
       "safeStorageUnencrypted": "Electron safeStorage is not reporting an encrypted OS keychain backend to Grimoire.",
       "sessionOnlyPunctuated": "Session only.",
       "keyringUnavailable": "Keyring unavailable to Grimoire.",
@@ -2907,8 +2907,18 @@
       "signOut": "Sign out",
       "deleteAccount": "Delete account",
       "signInWithSteam": "Sign in with Steam",
+      "signInWithDiscord": "Sign in with Discord",
       "opensSteamInBrowser": "Opens Steam in your browser. Grimoire never sees your password.",
+      "opensProviderInBrowser": "Opens Steam or Discord in your browser. Grimoire never sees your password.",
       "finishSigningIn": "Finish signing in with Steam in your browser. This page will update automatically when you're done.",
+      "finishSigningInDiscord": "Finish signing in with Discord in your browser. This page will update automatically when you're done.",
+      "connectedAccounts": "Connected accounts",
+      "providerSteam": "Steam",
+      "providerDiscord": "Discord",
+      "connected": "Connected",
+      "link": "Link",
+      "unlink": "Unlink",
+      "finishLinking": "Finish linking in your browser. Connected accounts will update automatically when you're done.",
       "deleteAccountTitle": "Delete Grimoire Social account"
     },
     "publish": {
@@ -2981,6 +2991,10 @@
       "updatedRelative": "updated {{date}}",
       "empty": "empty",
       "publishArrow": "Publish →"
+    },
+    "tags": {
+      "label": "Tags (optional, up to {{max}})",
+      "applySuggested": "Apply suggested"
     }
   },
   "exportProfile": {
@@ -3711,13 +3725,46 @@
     },
     "tabs": {
       "top": "Top",
+      "trending": "Trending",
       "new": "New",
       "yourProfile": "Your profile"
     },
+    "filters": {
+      "searchPlaceholder": "Search profiles, descriptions, authors...",
+      "searchAriaLabel": "Search published profiles",
+      "clearSearch": "Clear search",
+      "allHeroes": "All heroes",
+      "heroFilterAriaLabel": "Filter by hero",
+      "searchHeroes": "Search heroes",
+      "searchHeroesPlaceholder": "Filter heroes...",
+      "noHeroMatch": "No hero matches \"{{query}}\"",
+      "nsfwHidden": "NSFW hidden",
+      "nsfwShown": "NSFW shown",
+      "nsfwHiddenHint": "NSFW profiles are hidden. Click to include them.",
+      "nsfwShownHint": "NSFW profiles are shown. Click to hide them.",
+      "clearAll": "Clear filters"
+    },
+    "tags": {
+      "vanillaPlus": "Vanilla+",
+      "loreFriendly": "Lore-Friendly",
+      "anime": "Anime",
+      "meme": "Meme",
+      "seasonal": "Seasonal",
+      "overhaul": "Overhaul",
+      "competitive": "Competitive",
+      "fps": "FPS / Perf",
+      "qol": "QoL",
+      "hud": "HUD & UI",
+      "audio": "Audio",
+      "vfx": "VFX"
+    },
     "signIn": {
       "withSteam": "Sign in with Steam",
+      "withDiscord": "Discord",
       "opensSteamHint": "Opens Steam in your browser. Grimoire never sees your password.",
-      "finishInBrowser": "Finish signing in with Steam in your browser. The header will update when you're done."
+      "opensDiscordHint": "Opens Discord in your browser. Grimoire never sees your password.",
+      "finishInBrowser": "Finish signing in with Steam in your browser. The header will update when you're done.",
+      "finishInBrowserDiscord": "Finish signing in with Discord in your browser. The header will update when you're done."
     },
     "publish": {
       "publishProfile": "Publish profile",
@@ -3729,7 +3776,9 @@
     },
     "empty": {
       "title": "No profiles here yet",
-      "description": "Be the first to publish: open Profiles, pick one, and click Publish to Discover."
+      "description": "Be the first to publish: open Profiles, pick one, and click Publish to Discover.",
+      "noFilterMatchTitle": "No matching profiles",
+      "noFilterMatchDescription": "Try broadening your search or clearing active tag and hero filters."
     },
     "card": {
       "featured": "Featured",
@@ -3738,7 +3787,10 @@
       "unlike": "Unlike",
       "likeProfile": "Like profile",
       "unlikeProfile": "Unlike profile",
-      "signInToLike": "Sign in to like"
+      "signInToLike": "Sign in to like",
+      "filterByHeroTitle": "Filter by {{hero}}",
+      "installedMatch": "{{installed}}/{{total}} matched",
+      "installedMatchTitle": "{{installed}} of {{total}} referenced mods matched locally"
     },
     "pagination": {
       "loadingMore": "Loading more...",

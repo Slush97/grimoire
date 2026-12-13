@@ -1,14 +1,18 @@
-import { useEffect, useId, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { AlertTriangle, Loader2, CheckCircle2, Globe } from 'lucide-react';
 import { Button, ModalHeader } from '../common/ui';
 import { Input, Textarea, FormField } from '../common/forms';
 import { Modal, ModalBody, ModalFooter } from '../common/Modal';
+import ProfileTagPicker from './ProfileTagPicker';
 import {
   exportPortableProfile,
   socialPublish,
+  suggestTagsFromMods,
+  type SocialProfileTag,
   type SocialPublishResponse,
 } from '../../lib/api';
+import { invalidateDiscoverCache } from '../../lib/discoverCache';
 import type { PortableExportResult } from '../../types/portableProfile';
 
 const TOS_STORAGE_KEY = 'grimoire-social-tos-accepted-v1';
@@ -46,6 +50,8 @@ export default function PublishDialog({
   const titleId = useId();
   const [title, setTitle] = useState(profileName);
   const [description, setDescription] = useState('');
+  const [tags, setTags] = useState<SocialProfileTag[]>([]);
+  const tagsTouchedRef = useRef(false);
   const [exportResult, setExportResult] = useState<PortableExportResult | null>(null);
   const [exportError, setExportError] = useState<string | null>(null);
   const [tosAccepted, setTosAccepted] = useState<boolean>(hasAcceptedTos());
@@ -62,6 +68,18 @@ export default function PublishDialog({
       });
     return () => { cancelled = true; };
   }, [profileId]);
+
+  const suggestedTags = useMemo(() => {
+    if (!exportResult) return [];
+    return suggestTagsFromMods(exportResult.profile.mods, title);
+  }, [exportResult, title]);
+
+  useEffect(() => {
+    if (!exportResult || tagsTouchedRef.current) return;
+    if (suggestedTags.length > 0) {
+      setTags(suggestedTags);
+    }
+  }, [exportResult, suggestedTags]);
 
   const trimmedTitle = title.trim();
   const trimmedDescription = description.trim();
@@ -87,7 +105,9 @@ export default function PublishDialog({
         title: trimmedTitle,
         description: trimmedDescription || undefined,
         share_code: exportResult.shareCode,
+        tags: tags.length > 0 ? tags : undefined,
       });
+      invalidateDiscoverCache();
       setPublished(response);
       onPublished?.(response);
     } catch (err) {
@@ -202,6 +222,16 @@ export default function PublishDialog({
                   <span className={descriptionTooLong ? 'text-state-danger' : ''}>{trimmedDescription.length}/1000</span>
                 </div>
               </div>
+
+              <ProfileTagPicker
+                selected={tags}
+                suggested={suggestedTags}
+                disabled={submitting}
+                onChange={(next) => {
+                  tagsTouchedRef.current = true;
+                  setTags(next);
+                }}
+              />
 
               {!tosAccepted && (
                 <div className="bg-bg-tertiary border border-hl/10 rounded-md p-3 text-xs text-text-secondary space-y-2">

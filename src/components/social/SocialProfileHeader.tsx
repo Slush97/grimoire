@@ -14,6 +14,8 @@ import {
 } from 'lucide-react';
 import { Button, Badge } from '../common/ui';
 import { Textarea } from '../common/forms';
+import ProfileThumbnailMosaic from './ProfileThumbnailMosaic';
+import { getProfileTagLabelKey } from './profileTagLabels';
 import {
   socialGetProfile,
   socialLike,
@@ -137,26 +139,7 @@ export default memo(function SocialProfileHeader({
 
   const view = detail ?? seed;
 
-  // Same mosaic / single-hero / placeholder logic as the Discover card. We
-  // already have the URLs on `view`; no extra fetch.
-  const { mosaicSlots, singleHero } = useMemo(() => {
-    const thumbs = view?.thumbnail_urls ?? [];
-    if (thumbs.length >= 2) {
-      return {
-        mosaicSlots: [
-          thumbs[0] ?? null,
-          thumbs[1] ?? null,
-          thumbs[2] ?? null,
-          thumbs[3] ?? null,
-        ],
-        singleHero: null as string | null,
-      };
-    }
-    return {
-      mosaicSlots: null as (string | null)[] | null,
-      singleHero: thumbs.length === 1 ? thumbs[0]! : null,
-    };
-  }, [view?.thumbnail_urls]);
+  const thumbs = view?.thumbnail_urls ?? [];
 
   const allHeroes = useMemo(() => {
     if (!view) return [];
@@ -168,45 +151,8 @@ export default memo(function SocialProfileHeader({
     <div className="flex flex-col h-full overflow-y-auto">
       {/* Header art */}
       <div className="relative h-32 bg-bg-tertiary overflow-hidden flex-shrink-0">
-        {mosaicSlots && (
-          <div className="absolute inset-0 grid grid-cols-2 grid-rows-2 gap-0.5">
-            {mosaicSlots.map((url, i) =>
-              url ? (
-                <img
-                  key={i}
-                  src={url}
-                  alt=""
-                  loading="lazy"
-                  referrerPolicy="no-referrer"
-                  onError={(e) => {
-                    (e.currentTarget as HTMLImageElement).style.display = 'none';
-                  }}
-                  className="w-full h-full object-cover object-top"
-                />
-              ) : (
-                <div key={i} className="bg-bg-tertiary/60" aria-hidden />
-              )
-            )}
-          </div>
-        )}
-        {!mosaicSlots && singleHero && (
-          <img
-            src={singleHero}
-            alt=""
-            loading="lazy"
-            referrerPolicy="no-referrer"
-            onError={(e) => {
-              (e.currentTarget as HTMLImageElement).style.display = 'none';
-            }}
-            className="absolute inset-0 w-full h-full object-cover object-top"
-          />
-        )}
-        {!mosaicSlots && !singleHero && (
-          <div className="absolute inset-0 flex items-center justify-center text-text-tertiary">
-            <Boxes className="w-10 h-10 opacity-30" />
-          </div>
-        )}
-        <div className="absolute inset-x-0 bottom-0 h-2/3 bg-gradient-to-t from-black/90 via-black/40 to-transparent pointer-events-none" />
+        <ProfileThumbnailMosaic urls={thumbs} />
+        <div className="absolute inset-x-0 bottom-0 h-2/3 bg-gradient-to-t from-bg-primary/95 via-bg-primary/45 to-transparent pointer-events-none" />
         {view && (
           <div
             className="absolute left-3 right-3 bottom-2 text-base font-semibold text-white truncate leading-tight drop-shadow-[0_1px_2px_rgba(0,0,0,0.9)]"
@@ -271,6 +217,9 @@ export default memo(function SocialProfileHeader({
               </Badge>
               {allHeroes.map((hero) => (
                 <Badge key={hero} variant="neutral">{hero}</Badge>
+              ))}
+              {(view.tags ?? []).map((tag) => (
+                <Badge key={tag} variant="info">{t(getProfileTagLabelKey(tag))}</Badge>
               ))}
               {view.is_featured && (
                 <Badge variant="success">

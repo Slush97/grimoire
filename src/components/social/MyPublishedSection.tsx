@@ -18,10 +18,12 @@ import {
   socialMe,
   socialDeleteProfile,
   type SocialMeResponse,
+  type SocialProfileTag,
   type SocialUpdateProfileResponse,
 } from '../../lib/api';
 import { formatRelativeDate } from '../../lib/dates';
 import EditProfileDialog from './EditProfileDialog';
+import { getProfileTagLabelKey } from './profileTagLabels';
 
 interface MyPublishedSectionProps {
   // Bumped by the parent whenever a publish completes elsewhere so this
@@ -48,6 +50,7 @@ type EditTarget = {
   id: string;
   title: string;
   description: string | null;
+  tags: SocialProfileTag[] | null;
 };
 
 export default function MyPublishedSection({
@@ -204,6 +207,11 @@ export default function MyPublishedSection({
                     {p.primary_hero && (
                       <span className="text-text-tertiary">{p.primary_hero}</span>
                     )}
+                    {(p.tags ?? []).map((tag) => (
+                      <Badge key={tag} variant="neutral">
+                        {t(getProfileTagLabelKey(tag))}
+                      </Badge>
+                    ))}
                     {p.is_featured && (
                       <Badge variant="success">
                         <Sparkles className="w-3 h-3 mr-1 inline" />
@@ -260,6 +268,7 @@ export default function MyPublishedSection({
                           id: p.id,
                           title: p.title,
                           description: p.description,
+                          tags: p.tags ?? null,
                         })
                       }
                       title={t('social.published.editPost')}
@@ -288,6 +297,7 @@ export default function MyPublishedSection({
           profileId={editTarget.id}
           initialTitle={editTarget.title}
           initialDescription={editTarget.description}
+          initialTags={editTarget.tags}
           onClose={() => setEditTarget(null)}
           onSaved={(updated) => handleEdited(updated)}
         />

@@ -28,6 +28,8 @@ export function Card({ id, children, className = '', contentClassName = '', titl
     const edge: NonNullable<CardProps['accentEdge']> = accentEdge ?? (showHeader ? 'subtle' : 'none');
     const edgeClass = edge === 'active' ? 'w-[3px] bg-accent' : 'w-[2px] bg-accent/60';
     const hasBody = children !== undefined && children !== null && children !== false;
+    const hasCustomPadding = /\bp(?:[xytrbl])?-/.test(contentClassName);
+    const bodyClassName = `${hasCustomPadding ? '' : 'p-5 '}${contentClassName}`.trim();
     return (
         <ContentFilterContext value={childrenFilter}>
             <div id={id} className={`bg-bg-secondary/50 backdrop-blur-sm border border-hl/5 rounded-sm overflow-hidden relative ${className}`}>
@@ -48,7 +50,7 @@ export function Card({ id, children, className = '', contentClassName = '', titl
                         {action && <div className="shrink-0">{action}</div>}
                     </div>
                 )}
-                {hasBody && <div className={`p-5 ${contentClassName}`}>{children}</div>}
+                {hasBody && <div className={bodyClassName}>{children}</div>}
             </div>
         </ContentFilterContext>
     );
