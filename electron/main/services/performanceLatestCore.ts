@@ -27,6 +27,7 @@ import {
     type SectionOp,
 } from './performanceConfigData';
 import {
+    type ConvarLayout,
     generatePresetBody,
     generateVideoBody,
     keyExcluded,
@@ -60,6 +61,8 @@ export interface LatestRelease {
     fetchedAt: string;
     sectionOps: SectionOp[];
     convars: Array<[string, string]>;
+    /** Absent in caches written before author comments were retained. */
+    convarLayout?: ConvarLayout[];
     optIn: Array<{ key: string; value: string; group: string }>;
     /** Classified settings from the video.txt upstream ships next to the
      *  config; empty when it ships none. Absent on entries cached before
@@ -259,6 +262,7 @@ export function buildLatestRelease(input: BuildLatestInput): BuildLatestResult {
         fetchedAt: input.now.toISOString(),
         sectionOps: body.sectionOps,
         convars: body.convars,
+        convarLayout: body.convarLayout,
         optIn: body.optIn,
         video: video.settings,
         videoSha256: videoHash,
@@ -312,6 +316,7 @@ export function latestAsPreset(release: LatestRelease): PerformancePreset {
             (op) => !pathExcluded(op.path, CLASSIFICATION.excludeSections) && kept(op.key)
         ),
         convars: release.convars.filter(([key]) => kept(key)),
+        convarLayout: release.convarLayout,
         // Groups come from the same manifest tables the bundled data was
         // generated with, so the cast is between two views of one source.
         optIn: release.optIn.map((o) => ({ ...o, group: o.group as OptInGroup })),
@@ -362,6 +367,7 @@ export function cachedLatestIsCurrent(
         cached.baselineCommit === baselineCommit &&
         cached.classification === CLASSIFICATION_HASH &&
         cached.video !== undefined &&
+        cached.convarLayout !== undefined &&
         (!family.upstream.videoFiles || cached.videoVariants !== undefined)
     );
 }

@@ -201,7 +201,7 @@ function emit(manifest, presets) {
     L.push(`// Upstream licensing: the preset values below are derived from GPL-3.0`);
     L.push(`// projects, credited per preset in \`upstream\`.`);
     L.push(``);
-    L.push(`import type { PresetGenClassification } from './performancePresetGen';`);
+    L.push(`import type { ConvarLayout, PresetGenClassification } from './performancePresetGen';`);
     L.push(``);
     L.push(`/** One key edit inside a gameinfo.gi section. \`remove: true\` comments the`);
     L.push(` *  existing line out (engine falls back to its built-in default), matching`);
@@ -282,6 +282,7 @@ function emit(manifest, presets) {
     L.push(`    videoSha256: string | null;`);
     L.push(`    sectionOps: SectionOp[];`);
     L.push(`    convars: ReadonlyArray<readonly [string, string]>;`);
+    L.push(`    convarLayout: readonly ConvarLayout[];`);
     L.push(`    optIn: OptInControl[];`);
     L.push(`    /** video.txt settings ([bare convar, value], written as \`setting.<convar>\`)`);
     L.push(`     *  from the video.txt upstream ships next to this release's gameinfo.gi`);
@@ -325,6 +326,7 @@ function emit(manifest, presets) {
     L.push(`    upstream: PresetUpstream;`);
     L.push(`    sectionOps: SectionOp[];`);
     L.push(`    convars: ReadonlyArray<readonly [string, string]>;`);
+    L.push(`    convarLayout?: readonly ConvarLayout[];`);
     L.push(`    optIn: OptInControl[];`);
     L.push(`    /** The default video.txt variant's settings. */`);
     L.push(`    video: ReadonlyArray<readonly [string, string]>;`);
@@ -415,6 +417,10 @@ function emit(manifest, presets) {
             for (const [k, v] of r.convars) L.push(`                [${q(k)}, ${q(v)}],`);
             L.push(`            ],`);
 
+            L.push(`            convarLayout: [`);
+            for (const row of r.convarLayout) L.push(`                ${JSON.stringify(row)},`);
+            L.push(`            ],`);
+
             L.push(`            optIn: [`);
             for (const o of r.optIn) {
                 L.push(
@@ -490,6 +496,7 @@ function emit(manifest, presets) {
     L.push(`        },`);
     L.push(`        sectionOps: release.sectionOps,`);
     L.push(`        convars: release.convars,`);
+    L.push(`        convarLayout: release.convarLayout,`);
     L.push(`        optIn: release.optIn,`);
     L.push(`        video: release.video,`);
     L.push(`        ...(release.videoVariants?.length && family.upstream.videoFiles`);
@@ -652,7 +659,7 @@ async function main() {
                 continue;
             }
 
-            const { sectionOps, convars, optIn } = diffAgainstBaseline(
+            const { sectionOps, convars, convarLayout, optIn } = diffAgainstBaseline(
                 baseline,
                 parseConfig(text),
                 classification,
@@ -683,6 +690,7 @@ async function main() {
                 supersedes: [],
                 sectionOps,
                 convars,
+                convarLayout,
                 optIn,
                 video,
                 videoVariants,
