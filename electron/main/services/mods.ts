@@ -106,6 +106,14 @@ async function renameVpkSet(from: string, to: string, chunkNames?: string[], toC
         toChunkNames ? join(dirname(to), toChunkNames[index]) : toStem + chunk.slice(stem.length),
     ]);
     moves.push([from, to]);
+    const seenDestLower = new Set<string>();
+    for (const [, destination] of moves) {
+        const key = destination.toLowerCase();
+        if (seenDestLower.has(key)) {
+            throw new Error(`Duplicate destination path for chunk/VPK: ${basename(destination)}`);
+        }
+        seenDestLower.add(key);
+    }
     const done: Array<[string, string]> = [];
     try {
         for (const move of moves) {
@@ -118,6 +126,48 @@ async function renameVpkSet(from: string, to: string, chunkNames?: string[], toC
     }
     moveSafetySnapshot(from, to);
     moveVdataSnapshot(from, to);
+}
+
+class PartialVpkMoveError extends Error {
+    /** Actual on-disk path for every move in the batch after partial rollback. */
+    readonly finalLocations: Array<{ from: string; to: string; actualPath: string }>;
+    /** Subset of `finalLocations` whose file did not return to `from`. */
+    readonly survivingPaths: Array<{ from: string; actualPath: string }>;
+
+    constructor(
+        message: string,
+        finalLocations: Array<{ from: string; to: string; actualPath: string }>,
+        cause: unknown
+    ) {
+        super(message, { cause });
+        this.finalLocations = finalLocations;
+        this.survivingPaths = finalLocations
+            .filter(({ from, actualPath }) => actualPath !== from)
+            .map(({ from, actualPath }) => ({ from, actualPath }));
+    }
+}
+
+/**
+ * Reconcile metadata rows to match the actual surviving on-disk paths after a
+ * partial filesystem rollback so neither identities nor priority flags diverge
+ * or get pruned on the next folder heal.
+ */
+function reconcileStrandedMetadata(
+    survivingPaths: Array<{ from: string; actualPath: string }>
+): void {
+    const migrations = survivingPaths
+        .map(({ from, actualPath }) => ({ from: metaKeyFor(from), to: metaKeyFor(actualPath) }))
+        .filter(({ from, to }) => from !== to);
+    if (migrations.length === 0) return;
+    const patches = survivingPaths.map(({ actualPath }) => ({
+        key: metaKeyFor(actualPath),
+        patch: { priorityMod: isPriorityFolderPath(actualPath) ? true : undefined },
+    }));
+    try {
+        applyModMetadataBatch(migrations, patches);
+    } catch {
+        // Best-effort: preserve the primary error if metadata cannot be written.
+    }
 }
 
 /**
@@ -198,13 +248,16 @@ async function renameVpkSetsViaTemp(
     }
     const staged: typeof steps = [];
     const placed: typeof steps = [];
+    const location = new Map<(typeof steps)[number], string>(steps.map((step) => [step, step.from]));
     try {
         for (const step of steps) {
             await renameVpkSet(step.from, step.tmp, step.chunks);
+            location.set(step, step.tmp);
             staged.push(step);
         }
         for (const step of steps) {
             await renameVpkSet(step.tmp, step.to, step.tmpChunks);
+            location.set(step, step.to);
             placed.push(step);
         }
     } catch (err) {
@@ -220,6 +273,7 @@ async function renameVpkSetsViaTemp(
         for (const step of placed.slice().reverse()) {
             try {
                 await renameVpkSet(step.to, step.tmp, step.toChunks);
+                location.set(step, step.tmp);
                 unplacedToRestore.add(step);
             } catch {
                 // If staging back to tmp fails, try restoring directly to step.from
@@ -227,6 +281,7 @@ async function renameVpkSetsViaTemp(
                 if (isSourceFree(step)) {
                     try {
                         await renameVpkSet(step.to, step.from, step.toChunks, step.chunks);
+                        location.set(step, step.from);
                         continue;
                     } catch {
                         // Fall through to mark stranded at destination.
@@ -246,15 +301,22 @@ async function renameVpkSetsViaTemp(
             // different casing from its directory VPK on a case-sensitive volume.
             try {
                 await renameVpkSet(step.tmp, step.from, step.tmpChunks, step.chunks);
+                location.set(step, step.from);
             } catch {
                 rollbackFailures.push(`${basename(step.tmp)} -> ${basename(step.from)}`);
             }
         }
-        if (rollbackFailures.length > 0) {
+        const finalLocations = steps.map((step) => ({
+            from: step.from,
+            to: step.to,
+            actualPath: location.get(step)!,
+        }));
+        if (rollbackFailures.length > 0 || finalLocations.some((entry) => entry.actualPath !== entry.from)) {
             const msg = err instanceof Error ? err.message : String(err);
-            throw new Error(
+            throw new PartialVpkMoveError(
                 `${msg} (partial rollback preserved file(s): ${rollbackFailures.join(', ')})`,
-                { cause: err }
+                finalLocations,
+                err
             );
         }
         throw err;
@@ -1244,24 +1306,8 @@ export function setModsPriorityFolder(deadlockPath: string, modIds: string[], pr
             try {
                 await renameVpkSetsViaTemp(moves);
             } catch (err) {
-                // If a double failure left a moved mod stranded at its destination
-                // while its original path is gone, migrate its metadata to follow
-                // the physical file so the next folder heal cannot prune it.
-                const stranded = plannedMoves.filter(
-                    ({ target, toPath }) => existsSync(toPath) && !existsSync(target.path)
-                );
-                if (stranded.length > 0) {
-                    try {
-                        applyModMetadataBatch(
-                            stranded.map(({ target, toPath }) => ({ from: target.metaKey, to: metaKeyFor(toPath) })),
-                            stranded.map(({ toPath }) => ({
-                                key: metaKeyFor(toPath),
-                                patch: { priorityMod: priority ? true : undefined },
-                            }))
-                        );
-                    } catch {
-                        // Preserve the primary rollback error if metadata cannot be written.
-                    }
+                if (err instanceof PartialVpkMoveError) {
+                    reconcileStrandedMetadata(err.survivingPaths);
                 }
                 throw err;
             }
@@ -1290,6 +1336,16 @@ export function setModsPriorityFolder(deadlockPath: string, modIds: string[], pr
                 try {
                     await renameVpkSetsViaTemp(rollbackMoves);
                 } catch (rollbackErr) {
+                    // Rollback did not restore every file to its original path;
+                    // reconcile metadata to the actual surviving paths so a later
+                    // heal cannot prune surviving mods.
+                    const survivingAfterRollback = rollbackErr instanceof PartialVpkMoveError
+                        ? moves.map(({ from, to }) => {
+                            const entry = rollbackErr.finalLocations.find((loc) => loc.from === to);
+                            return { from, actualPath: entry ? entry.actualPath : to };
+                        }).filter(({ from, actualPath }) => actualPath !== from)
+                        : moves.map(({ from, to }) => ({ from, actualPath: to }));
+                    reconcileStrandedMetadata(survivingAfterRollback);
                     const msg = err instanceof Error ? err.message : String(err);
                     const rbMsg = rollbackErr instanceof Error ? rollbackErr.message : String(rollbackErr);
                     throw new Error(`${msg} (filesystem rollback failed: ${rbMsg})`, { cause: rollbackErr });
@@ -2084,7 +2140,14 @@ export function reorderPriorityMods(deadlockPath: string, orderedIds: string[]):
         assertCanMoveLoadedGameMods(assignments.map(({ mod }) => mod));
 
         const moves = assignments.map(({ mod, toPath }) => ({ from: mod.path, to: toPath }));
-        await renameVpkSetsViaTemp(moves, listings);
+        try {
+            await renameVpkSetsViaTemp(moves, listings);
+        } catch (err) {
+            if (err instanceof PartialVpkMoveError) {
+                reconcileStrandedMetadata(err.survivingPaths);
+            }
+            throw err;
+        }
         try {
             migrateModMetadata(assignments.map(({ mod, toPath }) => ({ from: mod.metaKey, to: metaKeyFor(toPath) })));
         } catch (err) {
@@ -2094,6 +2157,13 @@ export function reorderPriorityMods(deadlockPath: string, orderedIds: string[]):
             try {
                 await renameVpkSetsViaTemp(rollbackMoves, rollbackListings);
             } catch (rollbackErr) {
+                const survivingAfterRollback = rollbackErr instanceof PartialVpkMoveError
+                    ? moves.map(({ from, to }) => {
+                        const entry = rollbackErr.finalLocations.find((loc) => loc.from === to);
+                        return { from, actualPath: entry ? entry.actualPath : to };
+                    }).filter(({ from, actualPath }) => actualPath !== from)
+                    : moves.map(({ from, to }) => ({ from, actualPath: to }));
+                reconcileStrandedMetadata(survivingAfterRollback);
                 const msg = err instanceof Error ? err.message : String(err);
                 const rbMsg = rollbackErr instanceof Error ? rollbackErr.message : String(rollbackErr);
                 throw new Error(`${msg} (filesystem rollback failed: ${rbMsg})`, { cause: rollbackErr });
