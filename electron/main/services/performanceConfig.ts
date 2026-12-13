@@ -753,12 +753,10 @@ export function applyPerformanceConfig(
         // order and annotate a setting, never introduce a key or a value.
         const values = new Map(convars);
         const layout = new Map<string, ConvarLayout>();
-        let pending: string[] = [];
         for (const row of preset.convarLayout ?? []) {
-            if (row.before) pending.push(...row.before.filter((note) => !localNotes.has(note)));
             if (!values.has(row.key) || overrides[`ConVars/${row.key}`]?.omit) continue;
-            layout.set(row.key, { ...row, before: pending });
-            pending = [];
+            const before = row.before?.filter((note) => !localNotes.has(note)) ?? [];
+            layout.set(row.key, { ...row, before });
         }
         const toInject: Array<readonly [string, string]> = [];
         for (const key of new Set([...layout.keys(), ...values.keys()])) {

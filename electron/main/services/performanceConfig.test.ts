@@ -178,6 +178,15 @@ describe('performance presets', () => {
         expect(read()).toBe(manual);
     });
 
+    it('does not attach stock audio comments to unrelated OptiLock ConVars', () => {
+        for (const presetId of ['optilock-fps', 'optilock-max'] as const) {
+            const layout = getPreset(presetId).convarLayout!;
+            const allBefore = layout.flatMap((row) => row.before ?? []);
+            expect(allBefore).not.toContain('Steam audio loading data');
+            expect(allBefore).not.toContain('Networking - General');
+        }
+    });
+
     // Regression: the block used to splice in immediately after the `{` of
     // `ConVars {`, so trailing whitespace on that line rode along on the END
     // marker and vanished when Remove deleted it.

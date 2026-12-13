@@ -520,6 +520,30 @@ describe('applying a tracked latest release', () => {
         expect(read()).toBe(original);
     });
 
+    it('drops comments belonging to skipped stock keys, excluded keys, and disabled opt-ins', () => {
+        const source = configText()
+            .replace('stock_cv_0 "0"', '// Unchanged stock explanation\nstock_cv_0 "0"')
+            .replace('timescale "0.5"', '// Excluded key explanation\ntimescale "0.5"')
+            .replace('new_perf_toggle "1"', [
+                '// Opt-in only explanation',
+                'citadel_trooper_glow_disabled "1"',
+                'new_perf_toggle "1" // own note',
+            ].join('\n'));
+        const result = buildLatestRelease(input({ configText: source }));
+        if (!result.ok) throw new Error(result.error);
+        const layoutNotes = result.release.convarLayout?.flatMap((row) => row.before ?? []) ?? [];
+        expect(layoutNotes).not.toContain('Unchanged stock explanation');
+        expect(layoutNotes).not.toContain('Excluded key explanation');
+
+        writeLatestCache(cacheDir, { byPreset: { 'sqooky-default': result.release }, checkedAt: {} });
+        expect(applyPerformanceConfig(gameRoot, { presetId: 'sqooky-default', version: 'latest', optIns: [] }).state).toBe('applied');
+        const text = read();
+        expect(text).not.toContain('Unchanged stock explanation');
+        expect(text).not.toContain('Excluded key explanation');
+        expect(text).not.toContain('Opt-in only explanation');
+        expect(text).toMatch(/new_perf_toggle\s+"1"\s+\/\/ own note/);
+    });
+
     it('applies, reports, harvests overrides without drift, and removes byte-for-byte', () => {
         const original = read();
 

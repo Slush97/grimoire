@@ -302,13 +302,9 @@ export function generatePresetBody(
 
     const managed = new Set([...convars.map(([key]) => key), ...optIn.map(({ key }) => key)]);
     const convarLayout: ConvarLayout[] = [];
-    let before: string[] = [];
     for (const { layout } of config.values()) {
-        if (!layout) continue;
-        if (layout.before) before.push(...layout.before);
-        if (!managed.has(layout.key)) continue;
-        convarLayout.push({ ...layout, ...(before.length ? { before } : {}) });
-        before = [];
+        if (!layout || !managed.has(layout.key)) continue;
+        convarLayout.push({ ...layout });
     }
     return { sectionOps, convars, convarLayout, optIn, problems };
 }
