@@ -159,7 +159,7 @@ stdenv.mkDerivation (finalAttrs: {
   meta = {
     description = "Mod manager and companion tool for Deadlock";
     homepage = "https://github.com/Slush97/grimoire";
-    changelog = "https://github.com/Slush97/grimoire/blob/main/CHANGELOG.md";
+    changelog = "https://github.com/Slush97/grimoire/releases";
     license = lib.licenses.mit;
     mainProgram = "grimoire";
     platforms = [ "x86_64-linux" ];
