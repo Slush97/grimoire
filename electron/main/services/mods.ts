@@ -1,10 +1,9 @@
-import { promises as fs } from 'fs';
-import { existsSync } from 'fs';
-import { join, dirname, basename } from 'path';
+import { promises as fs, existsSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'fs';
+import { join, dirname, basename, resolve } from 'path';
 import { createHash, randomBytes } from 'crypto';
 import { getAddonsPath, getDisabledPath, getAddonFolderPaths, peekModFolders, isValidDeadlockPath, getGrimoirePath, createNextOverflowFolder, overflowAddonsPath, MAX_ADDON_FOLDERS, metaKeyFor, isPriorityFolderPath, isReservedPriorityVpkPath, PRIORITY_FIRST_SLOT } from './deadlock';
 import { fixGameinfo, getGameinfoStatus } from './system';
-import { getModMetadata, setModMetadata, removeModMetadata, migrateModMetadata, applyModMetadataBatch, pruneOrphanMetadata } from './metadata';
+import { getMetadataPath, getModMetadata, setModMetadata, removeModMetadata, migrateModMetadata, applyModMetadataBatch, pruneOrphanMetadata, type ModMetadata } from './metadata';
 import { compareFileContents } from './fileMatch';
 import { resolveVpkIdentity, readEmbeddedAddonInfo, carryForwardOriginalIdentity } from './vpkIdentity';
 import { findChunkSiblingNames } from './vpk';
@@ -92,6 +91,41 @@ async function renameWithRetry(from: string, to: string, attempts = 5): Promise<
 }
 
 /**
+ * Extract the normalized folder + stem key shared by a `_dir.vpk` and its
+ * `_NNN.vpk` chunk siblings (matching `findChunkSiblingNames`). Used to ensure
+ * rollback never restores a directory VPK into a slot holding stranded chunks.
+ */
+function vpkStemKey(filePath: string): string | null {
+    const name = basename(filePath).toLowerCase();
+    if (name.endsWith('_dir.vpk')) {
+        return join(dirname(filePath), name.slice(0, -'_dir.vpk'.length)).toLowerCase();
+    }
+    const chunkMatch = name.match(/^(.+)_\d+\.vpk$/);
+    if (chunkMatch) {
+        return join(dirname(filePath), chunkMatch[1]).toLowerCase();
+    }
+    return null;
+}
+
+class PartialVpkSetRenameError extends Error {
+    /** Actual on-disk path of the primary `_dir.vpk` after partial rollback. */
+    readonly primaryActualPath: string;
+    /** Individual files (chunks or `_dir.vpk`) stranded at destination because rollback failed. */
+    readonly strandedDestinations: Array<{ from: string; to: string }>;
+
+    constructor(
+        message: string,
+        primaryActualPath: string,
+        strandedDestinations: Array<{ from: string; to: string }>,
+        cause: unknown
+    ) {
+        super(message, { cause });
+        this.primaryActualPath = primaryActualPath;
+        this.strandedDestinations = strandedDestinations;
+    }
+}
+
+/**
  * Rename a `_dir.vpk` together with the `_NNN.vpk` archives it resolves by
  * name, so a move never strands chunks under a slot another mod can take.
  * Chunks go first and a partial failure is rolled back. The safety snapshot
@@ -121,7 +155,29 @@ async function renameVpkSet(from: string, to: string, chunkNames?: string[], toC
             done.push(move);
         }
     } catch (err) {
-        for (const [source, destination] of done.reverse()) await renameWithRetry(destination, source).catch(() => {});
+        const strandedDestinations: Array<{ from: string; to: string }> = [];
+        for (const [source, destination] of done.reverse()) {
+            try {
+                await renameWithRetry(destination, source);
+            } catch {
+                strandedDestinations.push({ from: source, to: destination });
+            }
+        }
+        if (strandedDestinations.length > 0) {
+            const primaryStranded = strandedDestinations.some(
+                (entry) => entry.from === from && entry.to === to
+            );
+            const msg = err instanceof Error ? err.message : String(err);
+            const detail = strandedDestinations
+                .map((entry) => `${basename(entry.to)} -> ${basename(entry.from)}`)
+                .join(', ');
+            throw new PartialVpkSetRenameError(
+                `${msg} (chunk rollback failed, stranded: ${detail})`,
+                primaryStranded ? to : from,
+                strandedDestinations,
+                err
+            );
+        }
         throw err;
     }
     moveSafetySnapshot(from, to);
@@ -147,26 +203,140 @@ class PartialVpkMoveError extends Error {
     }
 }
 
+interface PendingMetadataRecovery {
+    deadlockPath: string;
+    migrations: Array<{ from: string; to: string }>;
+    patches: Array<{ key: string; patch: Partial<ModMetadata> }>;
+}
+
+/**
+ * Unresolved metadata reconciliations keyed by the active metadata sidecar path.
+ * Kept in memory so recovery survives persistent disk-full (ENOSPC) conditions,
+ * and mirrored best-effort to `<metadataPath>.recovery.json` so it also survives
+ * an app restart when only mod-metadata.json was temporarily locked.
+ */
+const pendingMetadataRecoveries = new Map<string, PendingMetadataRecovery[]>();
+
+function recoveryJournalPath(metadataPath: string): string {
+    return `${metadataPath}.recovery.json`;
+}
+
+function getPendingRecoveriesForPath(metadataPath: string): PendingMetadataRecovery[] {
+    const existing = pendingMetadataRecoveries.get(metadataPath);
+    if (existing) return existing;
+    const loaded: PendingMetadataRecovery[] = [];
+    const journalPath = recoveryJournalPath(metadataPath);
+    if (existsSync(journalPath)) {
+        try {
+            const parsed = JSON.parse(readFileSync(journalPath, 'utf-8')) as unknown;
+            if (Array.isArray(parsed)) {
+                for (const item of parsed) {
+                    if (
+                        item &&
+                        typeof item === 'object' &&
+                        typeof (item as PendingMetadataRecovery).deadlockPath === 'string' &&
+                        Array.isArray((item as PendingMetadataRecovery).migrations) &&
+                        Array.isArray((item as PendingMetadataRecovery).patches)
+                    ) {
+                        loaded.push(item as PendingMetadataRecovery);
+                    }
+                }
+            }
+        } catch {
+            // Corrupt or unreadable journal: start with empty list rather than crashing.
+        }
+    }
+    pendingMetadataRecoveries.set(metadataPath, loaded);
+    return loaded;
+}
+
+function persistPendingRecoveries(metadataPath: string): void {
+    const entries = pendingMetadataRecoveries.get(metadataPath) ?? [];
+    const journalPath = recoveryJournalPath(metadataPath);
+    try {
+        if (entries.length === 0) {
+            if (existsSync(journalPath)) unlinkSync(journalPath);
+            return;
+        }
+        const tempPath = `${journalPath}.tmp`;
+        writeFileSync(tempPath, JSON.stringify(entries, null, 2), 'utf-8');
+        renameSync(tempPath, journalPath);
+    } catch {
+        // Best-effort: in-memory queue stays authoritative if disk is full or unwritable.
+    }
+}
+
+function hasPendingMetadataRecovery(deadlockPath: string): boolean {
+    const targetPath = resolve(deadlockPath);
+    const entries = getPendingRecoveriesForPath(getMetadataPath());
+    return entries.some((entry) => entry.deadlockPath === targetPath);
+}
+
+/**
+ * Retry any deferred metadata reconciliations for `deadlockPath` in FIFO order.
+ * Returns true when no unresolved recoveries remain for this installation.
+ */
+function flushPendingMetadataRecoveries(deadlockPath: string): boolean {
+    const metadataPath = getMetadataPath();
+    const targetPath = resolve(deadlockPath);
+    const entries = getPendingRecoveriesForPath(metadataPath);
+    if (!entries.some((entry) => entry.deadlockPath === targetPath)) return true;
+
+    let changed = false;
+    for (let i = 0; i < entries.length; ) {
+        const entry = entries[i];
+        if (entry.deadlockPath !== targetPath) {
+            i++;
+            continue;
+        }
+        try {
+            applyModMetadataBatch(entry.migrations, entry.patches);
+            entries.splice(i, 1);
+            changed = true;
+        } catch (err) {
+            console.warn('[mods] Pending metadata recovery still could not be saved:', err);
+            if (changed) persistPendingRecoveries(metadataPath);
+            return false;
+        }
+    }
+    if (changed) persistPendingRecoveries(metadataPath);
+    return true;
+}
+
 /**
  * Reconcile metadata rows to match the actual surviving on-disk paths after a
  * partial filesystem rollback so neither identities nor priority flags diverge
- * or get pruned on the next folder heal.
+ * or get pruned on the next folder heal. If metadata is currently unwritable,
+ * preserve the mapping in the pending recovery queue for automatic retry before
+ * subsequent heals or mutations.
  */
 function reconcileStrandedMetadata(
+    deadlockPath: string,
     survivingPaths: Array<{ from: string; actualPath: string }>
 ): void {
     const migrations = survivingPaths
         .map(({ from, actualPath }) => ({ from: metaKeyFor(from), to: metaKeyFor(actualPath) }))
         .filter(({ from, to }) => from !== to);
     if (migrations.length === 0) return;
-    const patches = survivingPaths.map(({ actualPath }) => ({
-        key: metaKeyFor(actualPath),
-        patch: { priorityMod: isPriorityFolderPath(actualPath) ? true : undefined },
-    }));
+    const patches = survivingPaths
+        .filter(({ actualPath }) => basename(dirname(actualPath)) !== '.disabled')
+        .map(({ actualPath }) => ({
+            key: metaKeyFor(actualPath),
+            patch: { priorityMod: isPriorityFolderPath(actualPath) ? true : undefined },
+        }));
     try {
         applyModMetadataBatch(migrations, patches);
     } catch {
-        // Best-effort: preserve the primary error if metadata cannot be written.
+        // Metadata is unwritable right now; queue for retry before the next
+        // heal or mutation so identities cannot stay swapped or get pruned.
+        const metadataPath = getMetadataPath();
+        const entries = getPendingRecoveriesForPath(metadataPath);
+        entries.push({
+            deadlockPath: resolve(deadlockPath),
+            migrations,
+            patches,
+        });
+        persistPendingRecoveries(metadataPath);
     }
 }
 
@@ -222,8 +392,7 @@ async function renameVpkSetsViaTemp(
         }
     }
     // Verify no destination VPK or chunk collides case-insensitively with an
-    // existing file that is not part of this move set (prevents destructive
-    // overwrites on Windows/macOS when mixed-case PAK##_DIR.VPK files exist).
+    // existing file or orphan chunk that is not part of this move set.
     const movingPathsLower = new Set<string>();
     for (const step of steps) {
         movingPathsLower.add(step.from.toLowerCase());
@@ -245,55 +414,116 @@ async function renameVpkSetsViaTemp(
                 throw new Error(`Destination slot already occupied: ${basename(targetPath)}`);
             }
         }
+        for (const existingChunk of findChunkSiblingNames(basename(step.to), destEntries)) {
+            const lower = join(destFolder, existingChunk).toLowerCase();
+            if (!movingPathsLower.has(lower)) {
+                throw new Error(`Destination slot already occupied: ${existingChunk}`);
+            }
+        }
     }
     const staged: typeof steps = [];
     const placed: typeof steps = [];
     const location = new Map<(typeof steps)[number], string>(steps.map((step) => [step, step.from]));
+    let activeStep: (typeof steps)[number] | null = null;
     try {
         for (const step of steps) {
+            activeStep = step;
             await renameVpkSet(step.from, step.tmp, step.chunks);
             location.set(step, step.tmp);
             staged.push(step);
         }
         for (const step of steps) {
+            activeStep = step;
             await renameVpkSet(step.tmp, step.to, step.tmpChunks);
             location.set(step, step.to);
             placed.push(step);
         }
     } catch (err) {
-        // Track which placed files actually vacated their destinations vs stayed
-        // occupied so restoring staged files can never overwrite an un-vacated VPK.
+        // Track occupied files AND occupied VPK stems (including stranded chunks)
+        // so rollback can never restore a directory VPK onto an occupied file or
+        // beside another mod's stranded chunk.
         const stillOccupied = new Set<string>();
+        const occupiedStems = new Set<string>();
         const unplacedToRestore = new Set(staged.filter((step) => !placed.includes(step)));
         const rollbackFailures: string[] = [];
-        const isSourceFree = (step: (typeof steps)[number]) =>
-            !stillOccupied.has(step.from.toLowerCase()) &&
-            !existsSync(step.from) &&
-            !step.chunks.some((chunk) => existsSync(join(dirname(step.from), chunk)));
+
+        const markOccupied = (filePath: string) => {
+            stillOccupied.add(filePath.toLowerCase());
+            const stem = vpkStemKey(filePath);
+            if (stem) occupiedStems.add(stem);
+        };
+        const recordSetRollbackFailure = (errLike: unknown, fallbackPath?: string) => {
+            if (fallbackPath) markOccupied(fallbackPath);
+            if (errLike instanceof PartialVpkSetRenameError) {
+                for (const stranded of errLike.strandedDestinations) {
+                    markOccupied(stranded.to);
+                    rollbackFailures.push(
+                        `${basename(stranded.to)} -> ${basename(stranded.from)} (stranded)`
+                    );
+                }
+            }
+        };
+
+        if (err instanceof PartialVpkSetRenameError) {
+            recordSetRollbackFailure(err);
+            // If a Phase 2 placement left a chunk stranded at activeStep.to,
+            // leave activeStep's directory VPK at its staging path rather than
+            // moving an incomplete set back to activeStep.from.
+            if (activeStep && unplacedToRestore.has(activeStep)) {
+                unplacedToRestore.delete(activeStep);
+                rollbackFailures.push(
+                    `${basename(activeStep.tmp)} -> ${basename(activeStep.from)} (split chunk set preserved)`
+                );
+            }
+        }
+
+        const isSlotFree = async (targetDirVpkPath: string): Promise<boolean> => {
+            if (stillOccupied.has(targetDirVpkPath.toLowerCase())) return false;
+            const stem = vpkStemKey(targetDirVpkPath);
+            if (stem && occupiedStems.has(stem)) return false;
+            const folder = dirname(targetDirVpkPath);
+            const targetName = basename(targetDirVpkPath);
+            try {
+                const entries = await fs.readdir(folder);
+                if (entries.some((entry) => entry.toLowerCase() === targetName.toLowerCase())) return false;
+                if (findChunkSiblingNames(targetName, entries).length > 0) return false;
+            } catch {
+                return false;
+            }
+            return true;
+        };
+
         for (const step of placed.slice().reverse()) {
             try {
                 await renameVpkSet(step.to, step.tmp, step.toChunks);
                 location.set(step, step.tmp);
                 unplacedToRestore.add(step);
-            } catch {
-                // If staging back to tmp fails, try restoring directly to step.from
-                // when step.from is free (e.g. cross-folder move rollback).
-                if (isSourceFree(step)) {
+            } catch (unplaceErr) {
+                if (unplaceErr instanceof PartialVpkSetRenameError) {
+                    recordSetRollbackFailure(unplaceErr, step.to);
+                    rollbackFailures.push(`${basename(step.to)} -> ${basename(step.from)} (stranded at destination)`);
+                    continue;
+                }
+                // If staging back to tmp fails cleanly, try restoring directly
+                // to step.from when step.from and its stem are free.
+                if (await isSlotFree(step.from)) {
                     try {
                         await renameVpkSet(step.to, step.from, step.toChunks, step.chunks);
                         location.set(step, step.from);
                         continue;
-                    } catch {
-                        // Fall through to mark stranded at destination.
+                    } catch (directErr) {
+                        recordSetRollbackFailure(directErr, step.to);
+                        rollbackFailures.push(`${basename(step.to)} -> ${basename(step.from)} (stranded at destination)`);
+                        continue;
                     }
                 }
-                stillOccupied.add(step.to.toLowerCase());
+                markOccupied(step.to);
                 rollbackFailures.push(`${basename(step.to)} -> ${basename(step.from)} (stranded at destination)`);
             }
         }
         for (const step of staged.slice().reverse()) {
             if (!unplacedToRestore.has(step)) continue;
-            if (!isSourceFree(step)) {
+            if (!(await isSlotFree(step.from))) {
                 rollbackFailures.push(`${basename(step.tmp)} -> ${basename(step.from)} (destination occupied)`);
                 continue;
             }
@@ -302,7 +532,8 @@ async function renameVpkSetsViaTemp(
             try {
                 await renameVpkSet(step.tmp, step.from, step.tmpChunks, step.chunks);
                 location.set(step, step.from);
-            } catch {
+            } catch (restoreErr) {
+                recordSetRollbackFailure(restoreErr);
                 rollbackFailures.push(`${basename(step.tmp)} -> ${basename(step.from)}`);
             }
         }
@@ -776,6 +1007,15 @@ let lastUntrustedPathWarned: string | null = null;
 export async function healModFolders(deadlockPath: string): Promise<Mod[] | undefined> {
     if (await readStash()) return;
 
+    // Retry any deferred metadata reconciliation from an earlier unwritable-sidecar
+    // failure before scanning, repairing priorityMod flags, or pruning orphans.
+    // While recovery remains unresolved, skip mutating repairs and orphan pruning
+    // so identities cannot stay swapped or get pruned.
+    if (!flushPendingMetadataRecoveries(deadlockPath)) {
+        console.warn('[mods] Pending metadata recovery could not be saved; skipping folder repairs and orphan prune.');
+        return scanMods(deadlockPath);
+    }
+
     const { addonsPath, enabledRoots, disabledPath } = peekModFolders(deadlockPath);
     await reconcileEnabledDisabledCollisions(addonsPath, disabledPath);
     await cleanupStaleModTemps([...enabledRoots, disabledPath]);
@@ -834,7 +1074,7 @@ export async function healModFolders(deadlockPath: string): Promise<Mod[] | unde
 /** healModFolders as its own mutation batch, for startup: leftovers from a
  *  crash get repaired without waiting for the user's first toggle. */
 export function healModFoldersExclusive(deadlockPath: string): Promise<void> {
-    return withModMutationLock(async () => {}, { healPath: deadlockPath });
+    return withModMutationLock(async () => {}, { healPath: deadlockPath, allowPendingRecovery: true });
 }
 
 /**
@@ -1026,14 +1266,16 @@ async function getCollisionMetadataOwner(
  * so it travels with the migrated entry and can be restored on the next enable.
  */
 async function moveModToFolderAs(
+    deadlockPath: string,
     targetMod: Mod,
     destinationFolder: string,
     destinationFileName: string,
     enabled: boolean,
-    rememberPriority?: number
+    rememberPriority?: number,
+    metadataPatch?: Partial<ModMetadata>
 ): Promise<Mod> {
     if (enabled) await assertVpkSafety(targetMod.path, { name: getModMetadata(targetMod.metaKey)?.modName ?? targetMod.name });
-    if (rememberPriority != null) {
+    if (rememberPriority != null && !metadataPatch) {
         setModMetadata(targetMod.metaKey, { lastPriority: rememberPriority });
     }
 
@@ -1042,11 +1284,34 @@ async function moveModToFolderAs(
     await renameVpkSet(targetMod.path, destinationPath);
     const destMetaKey = metaKeyFor(destinationPath);
 
-    if (destMetaKey !== targetMod.metaKey) {
+    const patch: Partial<ModMetadata> | undefined = rememberPriority != null && metadataPatch
+        ? { ...metadataPatch, lastPriority: rememberPriority }
+        : metadataPatch;
+
+    if (patch || destMetaKey !== targetMod.metaKey) {
         try {
-            migrateModMetadata([{ from: targetMod.metaKey, to: destMetaKey }]);
+            if (patch) {
+                applyModMetadataBatch(
+                    destMetaKey !== targetMod.metaKey ? [{ from: targetMod.metaKey, to: destMetaKey }] : [],
+                    [{ key: destMetaKey, patch }]
+                );
+            } else {
+                migrateModMetadata([{ from: targetMod.metaKey, to: destMetaKey }]);
+            }
         } catch (err) {
-            await renameVpkSet(destinationPath, targetMod.path).catch(() => {});
+            try {
+                await renameVpkSet(destinationPath, targetMod.path);
+            } catch (rollbackErr) {
+                const actualPath = rollbackErr instanceof PartialVpkSetRenameError
+                    ? rollbackErr.primaryActualPath
+                    : destinationPath;
+                if (actualPath !== targetMod.path) {
+                    reconcileStrandedMetadata(deadlockPath, [{ from: targetMod.path, actualPath }]);
+                }
+                const msg = err instanceof Error ? err.message : String(err);
+                const rbMsg = rollbackErr instanceof Error ? rollbackErr.message : String(rollbackErr);
+                throw new Error(`${msg} (filesystem rollback failed: ${rbMsg})`, { cause: rollbackErr });
+            }
             throw err;
         }
     }
@@ -1307,7 +1572,7 @@ export function setModsPriorityFolder(deadlockPath: string, modIds: string[], pr
                 await renameVpkSetsViaTemp(moves);
             } catch (err) {
                 if (err instanceof PartialVpkMoveError) {
-                    reconcileStrandedMetadata(err.survivingPaths);
+                    reconcileStrandedMetadata(deadlockPath, err.survivingPaths);
                 }
                 throw err;
             }
@@ -1345,7 +1610,7 @@ export function setModsPriorityFolder(deadlockPath: string, modIds: string[], pr
                             return { from, actualPath: entry ? entry.actualPath : to };
                         }).filter(({ from, actualPath }) => actualPath !== from)
                         : moves.map(({ from, to }) => ({ from, actualPath: to }));
-                    reconcileStrandedMetadata(survivingAfterRollback);
+                    reconcileStrandedMetadata(deadlockPath, survivingAfterRollback);
                     const msg = err instanceof Error ? err.message : String(err);
                     const rbMsg = rollbackErr instanceof Error ? rollbackErr.message : String(rollbackErr);
                     throw new Error(`${msg} (filesystem rollback failed: ${rbMsg})`, { cause: rollbackErr });
@@ -1419,38 +1684,19 @@ export async function setModPriorityFolderUnlocked(deadlockPath: string, modId: 
         });
     }
 
-    // Keep placement and metadata atomic from the caller's perspective.
-    //
-    // Moving IN: rename first, then stamp the destination key. If the app
-    // crashes between those steps, healModFolders sees a user VPK in grimoire and
-    // self-heals the missing flag. Allocation/rename failures leave the
-    // original metadata untouched.
-    //
-    // Moving OUT: clear first so the migrated row is already correct when
-    // the rename lands. If the rename fails (or the app crashes before it),
-    // healModFolders sees the still-resident priority VPK and restores the flag.
-    if (!priority) {
-        setModMetadata(target.metaKey, { priorityMod: undefined });
-    }
-
-    let moved: Mod;
-    try {
-        moved = await moveModToFolderAs(target, destination.folder, destination.fileName, true);
-    } catch (err) {
-        if (!priority) {
-            // Best-effort immediate rollback; healModFolders is the durable
-            // fallback if persisting this restoration itself fails.
-            try {
-                setModMetadata(target.metaKey, { priorityMod: true });
-            } catch {
-                // Preserve the original filesystem error.
-            }
-        }
-        throw err;
-    }
-    if (priority) {
-        setModMetadata(moved.metaKey, { priorityMod: true });
-    }
+    // Keep placement and metadata atomic: rename first, then migrate the row
+    // and update priorityMod in one atomic applyModMetadataBatch save. If the
+    // metadata save fails, moveModToFolderAs rolls back the rename (and
+    // reconciles or queues recovery if the reverse rename itself fails).
+    const moved = await moveModToFolderAs(
+        deadlockPath,
+        target,
+        destination.folder,
+        destination.fileName,
+        true,
+        undefined,
+        { priorityMod: priority ? true : undefined }
+    );
     modTrace(
         `priority: "${target.name}" ${target.metaKey} -> ${moved.metaKey} (global=${priority})`
     );
@@ -1488,6 +1734,7 @@ let modMutationQueue: Promise<unknown> = Promise.resolve();
 export interface ModMutationOptions {
     exemptFromVanillaWindow?: boolean;
     healPath?: string;
+    allowPendingRecovery?: boolean;
 }
 function withModMutationLock<T>(fn: (healedMods?: Mod[]) => Promise<T>, opts: ModMutationOptions = {}): Promise<T> {
     const settings = loadSettings();
@@ -1507,6 +1754,15 @@ function withModMutationLock<T>(fn: (healedMods?: Mod[]) => Promise<T>, opts: Mo
         await beginModMutationRunningScope();
         try {
             const healedMods = opts.healPath ? await healModFolders(opts.healPath) : undefined;
+            const recoveryPath = opts.healPath || activePath;
+            if (recoveryPath && !opts.allowPendingRecovery) {
+                if (!opts.healPath) flushPendingMetadataRecoveries(recoveryPath);
+                if (hasPendingMetadataRecovery(recoveryPath)) {
+                    throw new Error(
+                        'Pending mod metadata recovery could not be saved. Check disk space or permissions and try again.'
+                    );
+                }
+            }
             return await fn(healedMods);
         } finally {
             endModMutationRunningScope();
@@ -1690,7 +1946,7 @@ async function enableModImpl(deadlockPath: string, modId: string): Promise<Mod> 
         disabledForbidden: disabledUsed,
         preferred: [meta?.lastPriority, ownNumber ?? undefined],
     });
-    const result = await moveModToFolderAs(targetMod, folder, fileName, true);
+    const result = await moveModToFolderAs(deadlockPath, targetMod, folder, fileName, true);
     modTrace(`enable: "${meta?.modName ?? targetMod.name}" ${targetMod.metaKey} -> ${result.metaKey} (pri ${result.priority})`);
     return result;
 }
@@ -1743,7 +1999,7 @@ export function swapEnabledMods(deadlockPath: string, enableIds: string[], disab
                 if (!destinationIsPriority && getModMetadata(enabledReplacement.metaKey)?.priorityMod) {
                     setModMetadata(enabledReplacement.metaKey, { priorityMod: undefined });
                 }
-                return moveModToFolderAs(enabledReplacement, dirname(anchor.path), anchor.fileName, true);
+                return moveModToFolderAs(deadlockPath, enabledReplacement, dirname(anchor.path), anchor.fileName, true);
             });
             if (destinationIsPriority) setModMetadata(placed.metaKey, { priorityMod: true });
         } catch (error) {
@@ -1755,7 +2011,7 @@ export function swapEnabledMods(deadlockPath: string, enableIds: string[], disab
                         setModMetadata(updated.metaKey, { priorityMod });
                     }
                     const restored = updated.path === original.path ? updated
-                        : await moveModToFolderAs(updated, dirname(original.path), original.fileName, original.enabled);
+                        : await moveModToFolderAs(deadlockPath, updated, dirname(original.path), original.fileName, original.enabled);
                     if (getModMetadata(restored.metaKey)?.priorityMod !== priorityMod) setModMetadata(restored.metaKey, { priorityMod });
                 } catch (rollbackError) { failures.push(rollbackError); }
             }
@@ -1803,7 +2059,7 @@ async function disableModImpl(deadlockPath: string, modId: string): Promise<Mod>
     const preferredName = meta?.modName ?? meta?.sourceFileName ?? meta?.variantLabel;
     const destinationFileName = makeDisabledFileName(targetMod.fileName, taken, preferredName);
 
-    const result = await moveModToFolderAs(targetMod, disabledPath, destinationFileName, false, targetMod.priority);
+    const result = await moveModToFolderAs(deadlockPath, targetMod, disabledPath, destinationFileName, false, targetMod.priority);
     modTrace(`disable: "${meta?.modName ?? targetMod.name}" ${targetMod.metaKey} -> ${result.metaKey}`);
     return result;
 }
@@ -2144,7 +2400,7 @@ export function reorderPriorityMods(deadlockPath: string, orderedIds: string[]):
             await renameVpkSetsViaTemp(moves, listings);
         } catch (err) {
             if (err instanceof PartialVpkMoveError) {
-                reconcileStrandedMetadata(err.survivingPaths);
+                reconcileStrandedMetadata(deadlockPath, err.survivingPaths);
             }
             throw err;
         }
@@ -2163,7 +2419,7 @@ export function reorderPriorityMods(deadlockPath: string, orderedIds: string[]):
                         return { from, actualPath: entry ? entry.actualPath : to };
                     }).filter(({ from, actualPath }) => actualPath !== from)
                     : moves.map(({ from, to }) => ({ from, actualPath: to }));
-                reconcileStrandedMetadata(survivingAfterRollback);
+                reconcileStrandedMetadata(deadlockPath, survivingAfterRollback);
                 const msg = err instanceof Error ? err.message : String(err);
                 const rbMsg = rollbackErr instanceof Error ? rollbackErr.message : String(rollbackErr);
                 throw new Error(`${msg} (filesystem rollback failed: ${rbMsg})`, { cause: rollbackErr });

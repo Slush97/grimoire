@@ -221,7 +221,7 @@ interface MetadataCacheEntry {
 }
 let metadataCache: MetadataCacheEntry | null = null;
 
-function getMetadataPath(): string {
+export function getMetadataPath(): string {
     return metadataPathForMode(isDevModeEnabled());
 }
 
