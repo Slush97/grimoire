@@ -64,7 +64,7 @@
     "acorn": "8.15.0",
     "adm-zip": "^0.6.1",
     "better-sqlite3": "^12.11.1",
-    "dompurify": "^3.4.17",
+    "dompurify": "^3.5.0",
     "electron-log": "^5.4.4",
     "electron-updater": "^6.8.9",
     "gifenc": "1.0.3",
