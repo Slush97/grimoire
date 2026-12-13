@@ -1056,7 +1056,7 @@ ipcMain.handle(
         }
         await migrateIgnoredConflictKeysBeforeRenames(deadlockPath);
         await reorderMods(deadlockPath, orderedIds);
-        const mods = await scanMods(deadlockPath);
+        const mods = await scanModsAfterMutations(deadlockPath);
         return enrichMods(mods);
     }
 );
@@ -1070,7 +1070,7 @@ ipcMain.handle(
         }
         await migrateIgnoredConflictKeysBeforeRenames(deadlockPath);
         await reorderPriorityMods(deadlockPath, orderedIds);
-        const mods = await scanMods(deadlockPath);
+        const mods = await scanModsAfterMutations(deadlockPath);
         return enrichMods(mods);
     }
 );
@@ -1091,7 +1091,7 @@ ipcMain.handle(
             throw new Error('No Deadlock path configured');
         }
         const result = await setModsEnabledBatch(deadlockPath, { enable: enableIds, disable: disableIds });
-        const mods = await scanMods(deadlockPath);
+        const mods = await scanModsAfterMutations(deadlockPath);
         return { mods: enrichMods(mods), failures: result.failures };
     }
 );
@@ -1101,7 +1101,7 @@ ipcMain.handle('swap-mods', async (_, enableIds: string[], disableIds: string[],
     const deadlockPath = getActiveDeadlockPath();
     if (!deadlockPath) throw new Error('No Deadlock path configured');
     await swapEnabledMods(deadlockPath, enableIds, disableIds, placement);
-    return enrichMods(await scanMods(deadlockPath));
+    return enrichMods(await scanModsAfterMutations(deadlockPath));
 });
 
 // swap-mod-priority
@@ -1114,7 +1114,7 @@ ipcMain.handle(
         }
         await migrateIgnoredConflictKeysBeforeRenames(deadlockPath);
         await swapModPriority(deadlockPath, modIdA, modIdB);
-        const mods = await scanMods(deadlockPath);
+        const mods = await scanModsAfterMutations(deadlockPath);
         return enrichMods(mods);
     }
 );

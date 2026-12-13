@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { promises as fs } from 'fs';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { basename, join } from 'path';
 
@@ -38,6 +38,7 @@ import {
     PRIORITY_LIMIT_MESSAGE,
     deleteMods,
     enableMod,
+    hasPendingMetadataRecovery,
     healModFolders,
     reorderMods,
     reorderPriorityMods,
@@ -45,7 +46,10 @@ import {
     scanMods,
     scanModsAfterMutations,
     setModPriorityFolder,
+    setModsEnabledBatch,
     setModsPriorityFolder,
+    swapEnabledMods,
+    swapModPriority,
 } from './mods';
 import { getMetadataPath, getModMetadata, saveMetadata, setModMetadata } from './metadata';
 import { clearLoadedGameMods } from './gameSessionMods';
@@ -848,6 +852,260 @@ describe('setModPriorityFolder failure atomicity', () => {
         await expect(setModPriorityFolder(root, target.id, true)).rejects.toThrow(/Game is running/i);
         expect(existsSync(source)).toBe(true);
         expect(readdirSync(grimoire)).toEqual([]);
+    });
+
+    it('rejects deleting a suffix-only case-variant directory VPK when chunk ownership is ambiguous', async () => {
+        const { root, addons } = createGame();
+        writeFileSync(join(root, 'game', 'citadel', 'gameinfo.gi'), 'GameInfo {}');
+        writeVpk(join(addons, 'pak05_dir.vpk'));
+        writeFileSync(join(addons, 'pak05_000.vpk'), 'owner-chunk');
+        writeVpk(join(addons, 'pak05_DIR.vpk'));
+        if (readdirSync(addons).filter((n) => n.toLowerCase() === 'pak05_dir.vpk').length < 2) return;
+
+        const mods = await scanMods(root);
+        const upperSuffix = mods.find((m) => m.fileName === 'pak05_DIR.vpk')!;
+        expect(upperSuffix).toBeDefined();
+
+        await expect(
+            deleteMods(root, [{ id: upperSuffix.id, size: upperSuffix.size, installedAt: upperSuffix.installedAt }])
+        ).rejects.toThrow(/Ambiguous case-variant VPK/);
+
+        expect(existsSync(join(addons, 'pak05_dir.vpk'))).toBe(true);
+        expect(existsSync(join(addons, 'pak05_DIR.vpk'))).toBe(true);
+        expect(readFileSync(join(addons, 'pak05_000.vpk'), 'utf8')).toBe('owner-chunk');
+    });
+
+    it('does not overwrite a stranded replacement during swapEnabledMods rollback', async () => {
+        const { root, addons } = createGame();
+        const disabledDir = join(addons, '.disabled');
+        writeFileSync(join(root, 'game', 'citadel', 'gameinfo.gi'), 'GameInfo {}');
+        writeVpk(join(addons, 'pak01_dir.vpk'));
+        writeFileSync(join(addons, 'pak01_000.vpk'), 'payload-A');
+        writeVpk(join(disabledDir, 'mod_b_dir.vpk'));
+        writeFileSync(join(disabledDir, 'mod_b_000.vpk'), 'payload-B');
+        setModMetadata('pak01_dir.vpk', { modName: 'Mod A', gameBananaId: 1301 });
+        setModMetadata('mod_b_dir.vpk', { modName: 'Mod B', gameBananaId: 1302 });
+        const mods = await scanMods(root);
+        const modA = mods.find((m) => m.metaKey === 'pak01_dir.vpk')!;
+        const modB = mods.find((m) => m.metaKey === 'mod_b_dir.vpk')!;
+
+        const origRename = fs.rename.bind(fs);
+        let placedIntoPak01 = false;
+        let failedPlacementReverse = false;
+        vi.spyOn(fs, 'rename').mockImplementation(async (from, to) => {
+            const fromBase = basename(String(from));
+            const toBase = basename(String(to));
+            // 1) B enables into pak02, 2) A disables, 3) B moves pak02 -> pak01.
+            if (fromBase === 'pak02_dir.vpk' && toBase === 'pak01_dir.vpk') {
+                placedIntoPak01 = true;
+                harness.failNextMigrate = true;
+                return origRename(from, to);
+            }
+            // Fail B's reverse rename pak01 -> pak02 AND outer rollback pak01 -> pak02
+            // so B stays stranded at pak01 while outer rollback tries to restore A to pak01.
+            if (placedIntoPak01 && fromBase === 'pak01_dir.vpk' && toBase === 'pak02_dir.vpk') {
+                failedPlacementReverse = true;
+                throw Object.assign(new Error('reverse rename failed'), { code: 'EIO' });
+            }
+            return origRename(from, to);
+        });
+
+        await expect(
+            swapEnabledMods(root, [modB.id], [modA.id], { incomingId: modB.id, outgoingId: modA.id })
+        ).rejects.toThrow();
+        expect(failedPlacementReverse).toBe(true);
+        vi.restoreAllMocks();
+
+        // B's payload must survive at pak01 and A's payload must survive in .disabled (no overwrite).
+        expect(readFileSync(join(addons, 'pak01_000.vpk'), 'utf8')).toBe('payload-B');
+        const disabledChunks = readdirSync(disabledDir).filter((name) => name.endsWith('_000.vpk'));
+        expect(disabledChunks).toHaveLength(1);
+        expect(readFileSync(join(disabledDir, disabledChunks[0]), 'utf8')).toBe('payload-A');
+    });
+
+    it('aborts setModsEnabledBatch immediately when a disable leaves metadata recovery pending', async () => {
+        const { root, addons } = createGame();
+        const disabledDir = join(addons, '.disabled');
+        writeFileSync(join(root, 'game', 'citadel', 'gameinfo.gi'), 'GameInfo {}');
+        writeVpk(join(addons, 'pak01_dir.vpk'));
+        writeVpk(join(disabledDir, 'mod_b_dir.vpk'));
+        setModMetadata('pak01_dir.vpk', { modName: 'Mod A', gameBananaId: 1401 });
+        setModMetadata('mod_b_dir.vpk', { modName: 'Mod B', gameBananaId: 1402 });
+        const mods = await scanMods(root);
+        const modA = mods.find((m) => m.metaKey === 'pak01_dir.vpk')!;
+        const modB = mods.find((m) => m.metaKey === 'mod_b_dir.vpk')!;
+
+        const origRename = fs.rename.bind(fs);
+        harness.failNextMigrate = true;
+        harness.failBatch = true;
+        vi.spyOn(fs, 'rename').mockImplementation(async (from, to) => {
+            if (basename(String(to)) === 'pak01_dir.vpk') {
+                throw Object.assign(new Error('disable reverse rename failed'), { code: 'EIO' });
+            }
+            return origRename(from, to);
+        });
+
+        await expect(setModsEnabledBatch(root, { disable: [modA.id], enable: [modB.id] })).rejects.toThrow(
+            /Pending mod metadata recovery/
+        );
+        vi.restoreAllMocks();
+
+        // B must NOT have been enabled into pak01 while A's recovery was pending.
+        expect(existsSync(join(addons, 'pak01_dir.vpk'))).toBe(false);
+        expect(existsSync(join(disabledDir, 'mod_b_dir.vpk'))).toBe(true);
+
+        // Once writability returns, healing preserves both A's and B's identities cleanly.
+        harness.failBatch = false;
+        await healModFolders(root);
+        const disabledEntries = readdirSync(disabledDir).filter((name) => name.endsWith('_dir.vpk'));
+        const modADisabled = disabledEntries.find((name) => name !== 'mod_b_dir.vpk')!;
+        expect(getModMetadata(modADisabled)).toMatchObject({ modName: 'Mod A', gameBananaId: 1401 });
+        expect(getModMetadata('mod_b_dir.vpk')).toMatchObject({ modName: 'Mod B', gameBananaId: 1402 });
+    });
+
+    it('keeps scanModsAfterMutations waiting behind an active filesystem transaction past its timeout', async () => {
+        const { root, grimoire } = createGame();
+        writeFileSync(join(root, 'game', 'citadel', 'gameinfo.gi'), 'GameInfo {}');
+        writeVpk(join(grimoire, 'pak05_dir.vpk'));
+        writeFileSync(join(grimoire, 'pak05_000.vpk'), 'payload-A');
+        writeVpk(join(grimoire, 'pak06_dir.vpk'));
+        writeFileSync(join(grimoire, 'pak06_000.vpk'), 'payload-B');
+        setModMetadata('grimoire/pak05_dir.vpk', { modName: 'Mod A', gameBananaId: 1501, priorityMod: true });
+        setModMetadata('grimoire/pak06_dir.vpk', { modName: 'Mod B', gameBananaId: 1502, priorityMod: true });
+        const mods = await scanMods(root);
+        const modA = mods.find((m) => m.metaKey === 'grimoire/pak05_dir.vpk')!;
+        const modB = mods.find((m) => m.metaKey === 'grimoire/pak06_dir.vpk')!;
+
+        const origRename = fs.rename.bind(fs);
+        let releasePause!: () => void;
+        const paused = new Promise<void>((resolve) => { releasePause = resolve; });
+        let hitMidSwap = false;
+        let resolveHit!: () => void;
+        const midSwapReached = new Promise<void>((resolve) => { resolveHit = resolve; });
+
+        vi.spyOn(fs, 'rename').mockImplementation(async (from, to) => {
+            const fromBase = basename(String(from));
+            const toBase = basename(String(to));
+            if (fromBase.startsWith('tmp') && toBase === 'pak06_dir.vpk') {
+                hitMidSwap = true;
+                resolveHit();
+                await paused;
+            }
+            return origRename(from, to);
+        });
+
+        const swapPromise = reorderPriorityMods(root, [modB.id, modA.id]);
+        await midSwapReached;
+        expect(hitMidSwap).toBe(true);
+
+        // Request a read with a short 25ms timeout while the swap transaction is mid-flight.
+        let readSettled = false;
+        const readPromise = scanModsAfterMutations(root, 25).then((res) => {
+            readSettled = true;
+            return res;
+        });
+
+        await new Promise((resolve) => setTimeout(resolve, 60));
+        // Must NOT have abandoned the queue during an active filesystem+metadata transaction.
+        expect(readSettled).toBe(false);
+
+        releasePause();
+        await swapPromise;
+        const postSwapMods = await readPromise;
+        expect(postSwapMods).toHaveLength(2);
+        expect(getModMetadata('grimoire/pak05_dir.vpk')).toMatchObject({ modName: 'Mod B', gameBananaId: 1502 });
+        expect(getModMetadata('grimoire/pak06_dir.vpk')).toMatchObject({ modName: 'Mod A', gameBananaId: 1501 });
+    });
+
+    it('fails closed when the recovery journal or metadata sidecar cannot be read and retries once readable', async () => {
+        const { root, grimoire } = createGame();
+        writeFileSync(join(root, 'game', 'citadel', 'gameinfo.gi'), 'GameInfo {}');
+        writeVpk(join(grimoire, 'pak05_dir.vpk'));
+        writeVpk(join(grimoire, 'pak06_dir.vpk'));
+        setModMetadata('grimoire/pak05_dir.vpk', { modName: 'Mod A', gameBananaId: 1601, priorityMod: true });
+        setModMetadata('grimoire/pak06_dir.vpk', { modName: 'Mod B', gameBananaId: 1602, priorityMod: true });
+        const mods = await scanMods(root);
+        const modA = mods.find((m) => m.metaKey === 'grimoire/pak05_dir.vpk')!;
+        const modB = mods.find((m) => m.metaKey === 'grimoire/pak06_dir.vpk')!;
+
+        const origRename = fs.rename.bind(fs);
+        harness.failNextMigrate = true;
+        harness.failBatch = true;
+        let renameCount = 0;
+        vi.spyOn(fs, 'rename').mockImplementation(async (from, to) => {
+            renameCount += 1;
+            if (renameCount > 4) {
+                throw Object.assign(new Error('reverse rename failed'), { code: 'EIO' });
+            }
+            return origRename(from, to);
+        });
+
+        await expect(reorderPriorityMods(root, [modB.id, modA.id])).rejects.toThrow(/filesystem rollback failed/);
+        vi.restoreAllMocks();
+        harness.failBatch = false;
+
+        const journalPath = `${getMetadataPath()}.recovery.json`;
+        const metaPath = getMetadataPath();
+        const savedJournal = readFileSync(journalPath, 'utf8');
+
+        // Case A: simulate restart where the recovery journal is temporarily malformed/unreadable.
+        writeFileSync(journalPath, '{not-valid-json', 'utf8');
+        resetPendingMetadataRecoveryCacheForTests();
+        expect(hasPendingMetadataRecovery(root)).toBe(true);
+        await expect(scanModsAfterMutations(root)).rejects.toThrow(/Pending mod metadata recovery/);
+
+        // Restore valid journal: recovery must not have cached an empty list and must now succeed.
+        writeFileSync(journalPath, savedJournal, 'utf8');
+
+        // Case B: make mod-metadata.json temporarily unreadable while journal is readable.
+        // Skip chmod assertion if running as root where mode 000 is still readable.
+        const savedMeta = readFileSync(metaPath, 'utf8');
+        let unreadableWorked = false;
+        try {
+            chmodSync(metaPath, 0o000);
+            try {
+                readFileSync(metaPath, 'utf8');
+            } catch {
+                unreadableWorked = true;
+            }
+            if (unreadableWorked) {
+                await healModFolders(root);
+                expect(hasPendingMetadataRecovery(root)).toBe(true);
+            }
+        } finally {
+            chmodSync(metaPath, 0o644);
+        }
+        if (unreadableWorked) {
+            // Sidecar must NOT have been replaced with an empty map during the unreadable read.
+            expect(readFileSync(metaPath, 'utf8')).toBe(savedMeta);
+        }
+
+        // Now both journal and sidecar are readable: heal applies deferred recovery cleanly.
+        await healModFolders(root);
+        expect(hasPendingMetadataRecovery(root)).toBe(false);
+        expect(getModMetadata('grimoire/pak05_dir.vpk')).toMatchObject({ modName: 'Mod B', gameBananaId: 1602, priorityMod: true });
+        expect(getModMetadata('grimoire/pak06_dir.vpk')).toMatchObject({ modName: 'Mod A', gameBananaId: 1601, priorityMod: true });
+    });
+
+    it('refuses cross-placement direct swaps that could move a Global mod into a reserved Locker slot', async () => {
+        const { root, addons, grimoire } = createGame();
+        const disabledDir = join(addons, '.disabled');
+        writeFileSync(join(root, 'game', 'citadel', 'gameinfo.gi'), 'GameInfo {}');
+        writeVpk(join(grimoire, 'pak05_dir.vpk'));
+        writeVpk(join(disabledDir, 'PAK01_dir.vpk'));
+        setModMetadata('grimoire/pak05_dir.vpk', { modName: 'Global Five', priorityMod: true });
+        setModMetadata('PAK01_dir.vpk', { modName: 'Legacy Disabled One' });
+        const mods = await scanMods(root);
+        const globalFive = mods.find((m) => m.metaKey === 'grimoire/pak05_dir.vpk')!;
+        const disabledOne = mods.find((m) => m.metaKey === 'PAK01_dir.vpk')!;
+
+        await expect(swapModPriority(root, globalFive.id, disabledOne.id)).rejects.toThrow(
+            /Cannot swap priority between a Global mod and a non-Global mod/
+        );
+
+        expect(existsSync(join(grimoire, 'pak05_dir.vpk'))).toBe(true);
+        expect(existsSync(join(grimoire, 'pak01_dir.vpk'))).toBe(false);
+        expect(existsSync(join(disabledDir, 'PAK01_dir.vpk'))).toBe(true);
     });
 });
 // These tests use inert file placeholders; scanner behavior has its own fixtures.

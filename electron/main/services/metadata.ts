@@ -705,6 +705,37 @@ export function pruneOrphanMetadata(validKeys: Set<string>, deadlockPath: string
 }
 
 /**
+ * Strict metadata loader for transactional writes and deferred recovery.
+ * Unlike `loadMetadata()`, refuses to silently return `{}` when an existing
+ * sidecar cannot be read or parsed, preventing a transient read error from
+ * overwriting existing mod identities with an empty map.
+ */
+function loadMetadataStrict(): ModMetadataMap {
+    const path = getMetadataPath();
+    if (!existsSync(path)) {
+        metadataCache = null;
+        return {};
+    }
+    try {
+        // Always read live bytes from disk for transactional writes and
+        // recovery so permission changes or external edits are never masked
+        // by a stale in-memory cache.
+        const stat = statSync(path);
+        const content = readFileSync(path, 'utf-8');
+        const parsed = JSON.parse(content) as unknown;
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+            throw new Error('Metadata sidecar root is not a JSON object');
+        }
+        const data = parsed as ModMetadataMap;
+        metadataCache = { path, mtimeMs: stat.mtimeMs, size: stat.size, data };
+        return data;
+    } catch (error) {
+        metadataCache = null;
+        throw error;
+    }
+}
+
+/**
  * Atomically migrate metadata for a batch of rename operations.
  *
  * Why batched: when several mods are renamed in one operation (e.g. reorder),
@@ -720,7 +751,7 @@ export function migrateModMetadata(
 ): void {
     if (migrations.length === 0) return;
 
-    const metadata = loadMetadata();
+    const metadata = loadMetadataStrict();
 
     const pending = migrations
         .filter((m) => m.from !== m.to)
@@ -755,7 +786,7 @@ export function applyModMetadataBatch(
 ): boolean {
     if (migrations.length === 0 && patches.length === 0) return false;
 
-    const metadata = loadMetadata();
+    const metadata = loadMetadataStrict();
     const txId = options?.recoveryTxId;
     const appliedTxIds = metadata[RECOVERY_STATE_KEY]?.appliedRecoveryTxIds ?? [];
     if (txId && appliedTxIds.includes(txId)) {

@@ -7,7 +7,7 @@ import {
     migrateIgnoredConflictKeysForMods,
     type ModConflict,
 } from '../services/conflicts';
-import { hasPendingMetadataRecovery, scanMods, scanModsAfterMutations } from '../services/mods';
+import { scanModsAfterMutations } from '../services/mods';
 
 // get-conflicts
 ipcMain.handle('get-conflicts', async (): Promise<ModConflict[]> => {
@@ -15,9 +15,7 @@ ipcMain.handle('get-conflicts', async (): Promise<ModConflict[]> => {
     if (!deadlockPath) {
         return [];
     }
-    if (hasPendingMetadataRecovery(deadlockPath)) {
-        await scanModsAfterMutations(deadlockPath);
-    }
+    await scanModsAfterMutations(deadlockPath);
     return await detectConflicts(deadlockPath);
 });
 
@@ -33,7 +31,7 @@ async function loadMigratedIgnoredConflicts(): Promise<string[]> {
         return current;
     }
 
-    const mods = await scanMods(deadlockPath);
+    const mods = await scanModsAfterMutations(deadlockPath);
     const migrated = migrateIgnoredConflictKeysForMods(current, mods);
     if (!sameKeys(migrated, current)) {
         saveSettings({ ...settings, ignoredConflicts: migrated });
@@ -52,7 +50,7 @@ ipcMain.handle('get-ignored-conflicts', async (): Promise<string[]> => {
 async function ignoredKeyForMods(modA: string, modB: string): Promise<string | null> {
     const deadlockPath = getActiveDeadlockPath();
     if (!deadlockPath) return null;
-    const mods = await scanMods(deadlockPath);
+    const mods = await scanModsAfterMutations(deadlockPath);
     const a = mods.find((mod) => mod.id === modA);
     const b = mods.find((mod) => mod.id === modB);
     if (!a || !b) return null;
