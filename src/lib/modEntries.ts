@@ -86,10 +86,14 @@ export function buildModEntries(mods: Mod[]): ModEntry[] {
     entries.push({ kind: 'single', mod: m, key });
   }
   for (const [groupKey, variants] of byGroup) {
-    // Sort enabled variants by true load order (priority root ahead of addons,
-    // base addons ahead of overflow) so active reflects what actually wins in-game.
+    // Strict total ordering: enabled variants first in true load order (priority
+    // root ahead of addons, base addons ahead of overflow), then disabled
+    // variants by priority.
+    const enabledOrder = (mod: Mod) => (mod.metaKey ? modLoadOrder(mod) : (mod.priorityMod ? -100 + mod.priority : mod.priority));
     variants.sort((a, b) => {
-      if (a.enabled && b.enabled) return modLoadOrder(a) - modLoadOrder(b);
+      const aKey = a.enabled ? enabledOrder(a) : Number.MAX_SAFE_INTEGER;
+      const bKey = b.enabled ? enabledOrder(b) : Number.MAX_SAFE_INTEGER;
+      if (aKey !== bKey) return aKey - bKey;
       return a.priority - b.priority;
     });
     const enabledVariants = variants.filter((v) => v.enabled);
@@ -250,15 +254,15 @@ export function entryTags(entry: ModEntry, context?: InstalledTaxonomyContext): 
 
 export function isEntryPriority(entry: ModEntry): boolean {
   if (entry.kind === 'single') {
-    return !!entry.mod.priorityMod || entry.mod.metaKey.startsWith('grimoire/');
+    return !!entry.mod.priorityMod || !!entry.mod.metaKey?.startsWith('grimoire/');
   }
   // For enabled groups, follow the active representative so priority classification
   // always agrees with entrySortPriority and load-order numbering even for legacy
   // mixed-placement submissions.
   if (entry.active) {
-    return !!entry.active.priorityMod || entry.active.metaKey.startsWith('grimoire/');
+    return !!entry.active.priorityMod || !!entry.active.metaKey?.startsWith('grimoire/');
   }
-  return entry.variants.some((variant) => !!variant.priorityMod || variant.metaKey.startsWith('grimoire/'));
+  return entry.variants.some((variant) => !!variant.priorityMod || !!variant.metaKey?.startsWith('grimoire/'));
 }
 
 /**

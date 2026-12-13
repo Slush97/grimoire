@@ -149,6 +149,28 @@ async function renameVpkSetsViaTemp(
         );
         steps.push({ from, to, tmp, chunks, tmpChunks: atDestination(tmp), toChunks: atDestination(to) });
     }
+    // Reject duplicate normalized temp or destination paths across all planned
+    // files (including mixed-case duplicate chunks like pak01_000.vpk +
+    // PAK01_000.vpk within the same set on Linux) before touching disk.
+    const seenTmpLower = new Set<string>();
+    const seenDestLower = new Set<string>();
+    for (const step of steps) {
+        const destFolder = dirname(step.to);
+        for (const tmpPath of [step.tmp, ...step.tmpChunks.map((chunk) => join(destFolder, chunk))]) {
+            const key = tmpPath.toLowerCase();
+            if (seenTmpLower.has(key)) {
+                throw new Error(`Duplicate staging path for chunk/VPK: ${basename(tmpPath)}`);
+            }
+            seenTmpLower.add(key);
+        }
+        for (const destPath of [step.to, ...step.toChunks.map((chunk) => join(destFolder, chunk))]) {
+            const key = destPath.toLowerCase();
+            if (seenDestLower.has(key)) {
+                throw new Error(`Duplicate destination path for chunk/VPK: ${basename(destPath)}`);
+            }
+            seenDestLower.add(key);
+        }
+    }
     // Verify no destination VPK or chunk collides case-insensitively with an
     // existing file that is not part of this move set (prevents destructive
     // overwrites on Windows/macOS when mixed-case PAK##_DIR.VPK files exist).
@@ -190,22 +212,33 @@ async function renameVpkSetsViaTemp(
         // occupied so restoring staged files can never overwrite an un-vacated VPK.
         const stillOccupied = new Set<string>();
         const unplacedToRestore = new Set(staged.filter((step) => !placed.includes(step)));
+        const rollbackFailures: string[] = [];
+        const isSourceFree = (step: (typeof steps)[number]) =>
+            !stillOccupied.has(step.from.toLowerCase()) &&
+            !existsSync(step.from) &&
+            !step.chunks.some((chunk) => existsSync(join(dirname(step.from), chunk)));
         for (const step of placed.slice().reverse()) {
             try {
                 await renameVpkSet(step.to, step.tmp, step.toChunks);
                 unplacedToRestore.add(step);
             } catch {
+                // If staging back to tmp fails, try restoring directly to step.from
+                // when step.from is free (e.g. cross-folder move rollback).
+                if (isSourceFree(step)) {
+                    try {
+                        await renameVpkSet(step.to, step.from, step.toChunks, step.chunks);
+                        continue;
+                    } catch {
+                        // Fall through to mark stranded at destination.
+                    }
+                }
                 stillOccupied.add(step.to.toLowerCase());
+                rollbackFailures.push(`${basename(step.to)} -> ${basename(step.from)} (stranded at destination)`);
             }
         }
-        const rollbackFailures: string[] = [];
         for (const step of staged.slice().reverse()) {
             if (!unplacedToRestore.has(step)) continue;
-            if (
-                stillOccupied.has(step.from.toLowerCase()) ||
-                existsSync(step.from) ||
-                step.chunks.some((chunk) => existsSync(join(dirname(step.from), chunk)))
-            ) {
+            if (!isSourceFree(step)) {
                 rollbackFailures.push(`${basename(step.tmp)} -> ${basename(step.from)} (destination occupied)`);
                 continue;
             }
@@ -220,7 +253,7 @@ async function renameVpkSetsViaTemp(
         if (rollbackFailures.length > 0) {
             const msg = err instanceof Error ? err.message : String(err);
             throw new Error(
-                `${msg} (partial rollback preserved temp file(s): ${rollbackFailures.join(', ')})`,
+                `${msg} (partial rollback preserved file(s): ${rollbackFailures.join(', ')})`,
                 { cause: err }
             );
         }
@@ -1208,7 +1241,30 @@ export function setModsPriorityFolder(deadlockPath: string, modIds: string[], pr
 
         const moves = plannedMoves.map(({ target, toPath }) => ({ from: target.path, to: toPath }));
         if (moves.length > 0) {
-            await renameVpkSetsViaTemp(moves);
+            try {
+                await renameVpkSetsViaTemp(moves);
+            } catch (err) {
+                // If a double failure left a moved mod stranded at its destination
+                // while its original path is gone, migrate its metadata to follow
+                // the physical file so the next folder heal cannot prune it.
+                const stranded = plannedMoves.filter(
+                    ({ target, toPath }) => existsSync(toPath) && !existsSync(target.path)
+                );
+                if (stranded.length > 0) {
+                    try {
+                        applyModMetadataBatch(
+                            stranded.map(({ target, toPath }) => ({ from: target.metaKey, to: metaKeyFor(toPath) })),
+                            stranded.map(({ toPath }) => ({
+                                key: metaKeyFor(toPath),
+                                patch: { priorityMod: priority ? true : undefined },
+                            }))
+                        );
+                    } catch {
+                        // Preserve the primary rollback error if metadata cannot be written.
+                    }
+                }
+                throw err;
+            }
         }
 
         const migrations = plannedMoves.map(({ target, toPath }) => ({

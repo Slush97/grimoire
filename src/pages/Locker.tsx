@@ -1041,7 +1041,7 @@ export default function Locker() {
   // something installed: hero skins, or a General classification bucket. The
   // Global (priority root) pile deliberately does not count, since the planner
   // never re-rolls those.
-  const hasShuffleableMods = mods.some((mod) => {
+  const hasShuffleableMods = visibleMods.some((mod) => {
     const kind = shuffleGroupKind(mod, { heroList, excludedSkinKeys: excludedShuffleKeys });
     return kind === 'hero' || kind === 'bucket';
   });
