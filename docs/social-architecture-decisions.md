@@ -356,6 +356,7 @@ A log of the load-bearing decisions made while planning Grimoire Social. Each en
 | ADR-015 | Shared types via Zod schemas package | Accepted |
 | ADR-016 | Owner-only PATCH for title + description on profiles | Accepted |
 | ADR-017 | Replace published profile contents while preserving ID and likes | Accepted |
+| ADR-018 | Optional Discord OAuth2 identity, account linking, and Discover filters | Accepted |
 
 ---
 
@@ -384,3 +385,45 @@ silently ignoring an unfamiliar field on the text-only PATCH.
 **Alternatives considered.** Reset likes after each content change (loses the
 post's standing); create a new post for every revision (breaks the stable link);
 version history and automatic subscriber updates (outside this change's scope).
+
+---
+
+## ADR-018: Optional Discord OAuth2 identity, account linking, and Discover filters
+
+**Date:** 2026-12-13
+**Status:** Accepted. Supersedes ADR-001's Steam-only requirement; clarifies ADR-005 filtering behavior and ADR-014 deletion integrity.
+
+**Context.** Requiring Steam OpenID excluded users who did not want to attach
+their Steam account to Discover and left Grimoire Social dependent on a single
+identity provider. Discover also lacked text search, curated tags, trending
+sort, and multi-hero matching.
+
+**Decision.** Add optional Discord OAuth2 (`identify` scope only) behind the
+existing provider abstraction, enabled only when Discord secrets are configured
+on the Worker and advertised via `GET /v1/auth/providers`. Support bidirectional
+Steam/Discord linking (`POST /v1/auth/link/:provider`,
+`POST /v1/auth/link/complete`, `DELETE /v1/auth/link/:provider`) backed by
+atomic single-use `oauth_states` rows in D1. OAuth callbacks return a short-lived
+confirmation token and do not attach the credential until the initiating desktop
+session confirms with its bearer token and nonce. Unlinking refuses to remove a
+user's last enabled login provider.
+
+Add FTS5 search (`q`), curated `tags`, `sort=trending`, and broaden
+`sort=hero&hero=...` from primary-hero-only to any indexed hero in the profile
+(with a 40-character hero filter bound). Clarify ADR-014 so `DELETE /v1/me`
+reassigns soft-deleted profiles to a non-PII tombstone user (`usr_deleted`)
+before hard-deleting the `users` row, keeping D1 foreign keys valid.
+
+**Consequences.**
+- (+) Users can sign in with Steam or Discord and optionally link both to one account
+- (+) Provider discovery is opt-in (only runs when Discover or Social Settings is opened)
+- (+) Linking is bound to the authenticated desktop session and protected against lockout if a provider is disabled
+- (+) Broader `sort=hero` matching and the 40-character cap stay compatible with older desktop clients under ADR-005
+- (-) Discord avatars add `cdn.discordapp.com` as an image host (documented on the privacy page)
+- (-) Requires a `0005` D1 migration and `backfill-derived` pass before deploying
+
+**Alternatives considered.** Staying Steam-only (keeps single-provider risk and
+blocks Discord-only users); matching accounts by email (rejected: requesting
+Discord email scope is unnecessary); committing account links directly inside
+the browser OAuth callback (rejected: weaker session binding than desktop
+confirmation).
