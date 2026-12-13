@@ -246,6 +246,40 @@ export function entryTags(entry: ModEntry, context?: InstalledTaxonomyContext): 
   return [...new Map(mods.flatMap(mod => modTags(mod, context)).map(tag => [tag.key, tag])).values()];
 }
 
+export function isEntryPriority(entry: ModEntry): boolean {
+  return entry.kind === 'single'
+    ? !!entry.mod.priorityMod
+    : !!(entry.active ?? entry.primary).priorityMod || entry.variants.some((variant) => !!variant.priorityMod);
+}
+
+/**
+ * Clamp a drag destination within the enabled section to the dragged entry's
+ * own precedence band (Global priority-root vs ordinary addon roots). Global
+ * mods always load before addons because citadel/grimoire sits ahead of
+ * citadel/addons in gameinfo.gi, so dragging across the boundary pins the drop
+ * to the band edge rather than attempting an impossible cross-root reorder.
+ */
+export function clampPriorityBandIndex(
+  entries: readonly ModEntry[],
+  oldIndex: number,
+  newIndex: number
+): number {
+  if (oldIndex < 0 || oldIndex >= entries.length || newIndex < 0 || newIndex >= entries.length) {
+    return newIndex;
+  }
+  const sourcePriority = isEntryPriority(entries[oldIndex]);
+  let min = -1;
+  let max = -1;
+  for (let i = 0; i < entries.length; i++) {
+    if (isEntryPriority(entries[i]) === sourcePriority) {
+      if (min === -1) min = i;
+      max = i;
+    }
+  }
+  if (min === -1) return newIndex;
+  return Math.min(Math.max(newIndex, min), max);
+}
+
 export function flattenEntries(entries: ModEntry[]): Mod[] {
   return entries.flatMap((entry) => (entry.kind === 'single' ? [entry.mod] : entry.variants));
 }

@@ -22,9 +22,11 @@ import {
     deleteModsUnlocked,
     setModPriority,
     reorderMods,
+    reorderPriorityMods,
     swapModPriority,
     setModsEnabledBatch,
     swapEnabledMods,
+    setModPriorityFolder,
     installEnabledVpk,
     runExclusiveModMutation,
     type Mod,
@@ -946,6 +948,24 @@ ipcMain.handle(
     }
 );
 
+// set-mod-priority-folder: mark a mod Global (or clear it). Global mods move to
+// the priority root citadel/grimoire, which gameinfo.gi lists ahead of
+// citadel/addons, so they win every file collision and the launch shuffle leaves
+// them alone. Moving a mod is a folder mutation, so setModPriorityFolder takes
+// the mutation lock.
+ipcMain.handle(
+    'set-mod-priority-folder',
+    async (_, modId: string, priority: boolean): Promise<Mod> => {
+        const deadlockPath = getActiveDeadlockPath();
+        if (!deadlockPath) {
+            throw new Error('No Deadlock path configured');
+        }
+        await migrateIgnoredConflictKeysBeforeRenames(deadlockPath);
+        const mod = await setModPriorityFolder(deadlockPath, modId, priority);
+        return enrichMod(mod);
+    }
+);
+
 // backfill-gamebanana-file-id — heal legacy 1-click installs that were saved
 // before we recovered the file id from the archive URL. The renderer matches
 // a local variant to a GameBanana file row (by sourceFileName/fileName or by
@@ -1014,6 +1034,20 @@ ipcMain.handle(
         }
         await migrateIgnoredConflictKeysBeforeRenames(deadlockPath);
         await reorderMods(deadlockPath, orderedIds);
+        const mods = await scanMods(deadlockPath);
+        return enrichMods(mods);
+    }
+);
+
+ipcMain.handle(
+    'reorder-priority-mods',
+    async (_, orderedIds: string[]): Promise<Mod[]> => {
+        const deadlockPath = getActiveDeadlockPath();
+        if (!deadlockPath) {
+            throw new Error('No Deadlock path configured');
+        }
+        await migrateIgnoredConflictKeysBeforeRenames(deadlockPath);
+        await reorderPriorityMods(deadlockPath, orderedIds);
         const mods = await scanMods(deadlockPath);
         return enrichMods(mods);
     }

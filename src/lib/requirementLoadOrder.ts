@@ -60,6 +60,10 @@ export function isTextureOverlay(overlay: readonly string[], base: readonly stri
     [...basePaths].some(path => path.endsWith('.vmdl_c'));
 }
 
+export function isPriorityRequirementMod(mod: Pick<Mod, 'priorityMod' | 'metaKey'>): boolean {
+  return !!mod.priorityMod || mod.metaKey.startsWith('grimoire/');
+}
+
 export function requirementOrderIssues(source: RequirementRef, snapshot: ModRequirementSnapshot | undefined, mods: readonly Mod[], files: RequirementFileLists): RequirementOrderIssue[] {
   if (snapshot?.status !== 'loaded') return [];
   if (!snapshot.items.some(item => item.importance === 'required' && item.state !== 'off')) return [];
@@ -75,7 +79,7 @@ export function requirementOrderIssues(source: RequirementRef, snapshot: ModRequ
       const overlayFiles = files[requirementFileKey(overlay)];
       const baseFiles = files[requirementFileKey(base)];
       if (overlayFiles && baseFiles && isTextureOverlay(overlayFiles, baseFiles)) {
-        issues.push({ source, overlay, base, fixable: !base.priorityMod && !base.metaKey.startsWith('grimoire/') });
+        issues.push({ source, overlay, base, fixable: !isPriorityRequirementMod(base) || isPriorityRequirementMod(overlay) });
       }
     }
   }
@@ -86,8 +90,14 @@ export function moveRequirementAboveBase(mods: readonly Mod[], overlayId: string
   const enabled = mods.filter(mod => mod.enabled).sort((a, b) => modLoadOrder(a) - modLoadOrder(b));
   const overlay = enabled.find(mod => mod.id === overlayId);
   const base = enabled.find(mod => mod.id === baseId);
-  if (!overlay || !base || overlay.id === base.id || base.priorityMod || base.metaKey.startsWith('grimoire/')) return null;
-  const order = enabled.filter(mod => mod.id !== overlayId).map(mod => mod.id);
-  order.splice(order.indexOf(baseId), 0, overlayId);
+  if (!overlay || !base || overlay.id === base.id) return null;
+  const basePriority = isPriorityRequirementMod(base);
+  const overlayPriority = isPriorityRequirementMod(overlay);
+  if (basePriority && !overlayPriority) return null;
+  const scope = basePriority ? enabled.filter(isPriorityRequirementMod) : enabled;
+  const order = scope.filter(mod => mod.id !== overlayId).map(mod => mod.id);
+  const baseIndex = order.indexOf(baseId);
+  if (baseIndex === -1) return null;
+  order.splice(baseIndex, 0, overlayId);
   return order;
 }

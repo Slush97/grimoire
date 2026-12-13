@@ -3,7 +3,7 @@ import { useLayoutEffect, useMemo, useRef, useState, type MouseEvent as ReactMou
 import { useTranslation } from 'react-i18next';
 import { gameBananaCategoryLabel } from '../../lib/gameBananaCategories';
 import { RequirementWarning } from '../requirements/RequirementWarning';
-import { Loader2, Trash2, AlertTriangle, FolderOpen, FilePlus, Files, ImagePlus, Download, Info, Wrench, Hammer, Layers, Scissors, Share2, Beaker, PowerOff, Tag as TagIcon, MoreHorizontal, Link2, Banana, Fingerprint, ExternalLink, Star, ImageDown, Link, ArrowLeftRight, Rotate3d } from 'lucide-react';
+import { Loader2, Trash2, AlertTriangle, FolderOpen, FilePlus, Files, ImagePlus, Download, Info, Wrench, Hammer, Layers, Scissors, Share2, Beaker, PowerOff, Tag as TagIcon, MoreHorizontal, Link2, Banana, Fingerprint, ExternalLink, Star, ImageDown, Link, ArrowLeftRight, Rotate3d, ArrowUpToLine } from 'lucide-react';
 import type { EntrySwapTarget } from '../../lib/modEntries';
 import { MenuContent, MenuItem, MenuLabel, MenuRoot, MenuSeparator, MenuSub, MenuSubContent, MenuSubTrigger, MenuTrigger } from '../common/menu';
 import { showToast } from '../../stores/toastStore';
@@ -134,6 +134,8 @@ interface ModCardProps {
    *  right-click menu. */
   onViewImprint?: () => void;
   onSetTags?: (tags: Mod['tagOverrides'] | null) => void | Promise<void>;
+  /** Toggle this mod's Global (priority root) placement. */
+  onSetPriority?: (priority: boolean) => void | Promise<void>;
   onFixUnknown?: () => void;
   fixingUnknown?: boolean;
   /** Reposition commit. Passed through to PriorityEditor; the argument is a
@@ -421,6 +423,7 @@ export function ModCard({
   onAddVariant,
   onViewImprint,
   onSetTags,
+  onSetPriority,
   onFixUnknown,
   fixingUnknown,
   onCommitPriority,
@@ -584,6 +587,18 @@ export function ModCard({
     }
   };
 
+  const applyPriority = async (priority: boolean) => {
+    if (!onSetPriority || menuBusy) return;
+    setMenuBusy(true);
+    try {
+      await onSetPriority(priority);
+    } catch (err) {
+      reportMenuError('Failed to update Global placement', err);
+    } finally {
+      setMenuBusy(false);
+    }
+  };
+
   // Glass surface for grid/compact cards: a translucent base over which a
   // blurred copy of the cover art (see glassBackdropUrl) bleeds, so the card
   // is tinted by its own thumbnail.
@@ -726,6 +741,15 @@ export function ModCard({
       {onToggleFavorite && (
         <MenuItem icon={Star} onSelect={onToggleFavorite}>
           {favoriteMenuLabel}
+        </MenuItem>
+      )}
+      {onSetPriority && (
+        <MenuItem
+          icon={ArrowUpToLine}
+          disabled={menuBusy}
+          onSelect={() => void applyPriority(!mod.priorityMod)}
+        >
+          {mod.priorityMod ? t('installed.priority.clear') : t('installed.priority.make')}
         </MenuItem>
       )}
       {onSetTags && <MenuSub>
@@ -961,22 +985,28 @@ export function ModCard({
         {(() => {
         const overlayBadges = (
           <div className="always-dark pointer-events-none absolute inset-x-2 top-2 z-10 flex items-start justify-between gap-2">
-            {mod.enabled && !mod.priorityMod && (
+            {mod.enabled && (
               <div className="pointer-events-auto flex h-5 shrink-0 items-start" data-card-action="true">
                 <PriorityEditor
                   modName={mod.name}
                   value={loadPosition ?? mod.priority}
                   max={loadCount ?? 99}
                   variant="overlay"
+                  global={!!mod.priorityMod}
                   onCommit={selectMode || selectionPreview ? undefined : onCommitPriority}
                 />
               </div>
             )}
             {!mod.enabled && (
-              <div className="pointer-events-auto flex shrink-0 flex-col items-start gap-1">
+              <div className="pointer-events-auto flex shrink-0 flex-wrap items-start gap-1">
                 <Tag tone="neutral" variant="overlay" icon={PowerOff} title={t('locker.global.disabledBadgeTitle')}>
                   {t('locker.global.disabledBadge')}
                 </Tag>
+                {mod.priorityMod && (
+                  <Tag tone="accent" variant="overlay" icon={ArrowUpToLine} title={t('installed.priority.hint')}>
+                    {t('installed.priority.chip')}
+                  </Tag>
+                )}
               </div>
             )}
               <div className="pointer-events-auto ml-auto flex min-w-0 flex-wrap items-start justify-end gap-1">

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Mod } from '../types/mod';
-import { buildEntrySwapTargets, buildModEntries, entryIsLocal, entrySortPriority, entryHeroNames, entryTags, entrySize, type ModEntry } from './modEntries';
+import { buildEntrySwapTargets, buildModEntries, clampPriorityBandIndex, entryIsLocal, entrySortPriority, entryHeroNames, entryTags, entrySize, isEntryPriority, type ModEntry } from './modEntries';
 import { buildCategoryPaths } from './categoryPaths';
 import type { InstalledTaxonomyContext } from './installedCardTaxonomy';
 
@@ -161,5 +161,31 @@ describe('entrySize', () => {
     const entries = buildModEntries([mod('a', 100, 7), mod('b', 250, 7), mod('c', 300)]);
     const sizes = new Map(entries.map((entry) => [entry.kind === 'single' ? entry.mod.id : 'group', entrySize(entry)]));
     expect(sizes).toEqual(new Map([['c', 300], ['group', 350]]));
+  });
+});
+
+describe('priority band drag clamping', () => {
+  const entry = (id: string, priorityMod = false): ModEntry => ({
+    kind: 'single',
+    key: id,
+    mod: { id, name: id, fileName: `${id}.vpk`, metaKey: priorityMod ? `grimoire/${id}.vpk` : `${id}.vpk`, size: 10, priority: 1, enabled: true, installedAt: '', priorityMod } as Mod,
+  });
+
+  it('keeps Global and normal drags within their own precedence bands', () => {
+    const entries = [entry('g1', true), entry('g2', true), entry('n1'), entry('n2'), entry('n3')];
+    expect(isEntryPriority(entries[0])).toBe(true);
+    expect(isEntryPriority(entries[2])).toBe(false);
+    // Reordering within each band stays untouched.
+    expect(clampPriorityBandIndex(entries, 0, 1)).toBe(1);
+    expect(clampPriorityBandIndex(entries, 4, 2)).toBe(2);
+    // Dragging across the boundary pins to the edge of the dragged band.
+    expect(clampPriorityBandIndex(entries, 0, 4)).toBe(1);
+    expect(clampPriorityBandIndex(entries, 4, 0)).toBe(2);
+  });
+
+  it('pins a lone Global card to its own index when dragged over normal cards', () => {
+    const entries = [entry('g1', true), entry('n1'), entry('n2')];
+    expect(clampPriorityBandIndex(entries, 0, 2)).toBe(0);
+    expect(clampPriorityBandIndex(entries, 2, 0)).toBe(1);
   });
 });

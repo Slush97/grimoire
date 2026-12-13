@@ -77,10 +77,15 @@ describe('texture dependency order', () => {
     expect(isTextureOverlay([material], [material, model])).toBe(false);
     expect(isTextureOverlay([texture], [texture])).toBe(false);
   });
-  it('uses actual SearchPaths precedence and refuses to move above a Global base', () => {
-    const globalBase = { ...base, metaKey: 'grimoire/base.vpk', priorityMod: true };
+  it('uses actual SearchPaths precedence, refuses normal-above-Global, and allows Global-above-Global', () => {
+    const globalBase = { ...base, metaKey: 'grimoire/base.vpk', priorityMod: true, priority: 5 };
+    const globalOverlay = { ...overlay, metaKey: 'grimoire/recolor.vpk', priorityMod: true, priority: 7 };
+    const otherGlobal = { ...mod('other-g', 9, 6, 'grimoire/other.vpk'), priorityMod: true };
+    const normalMod = mod('normal', 10, 1);
     expect(requirementOrderIssues(source, snapshot, [globalBase, overlay], files)[0]?.fixable).toBe(false);
     expect(moveRequirementAboveBase([globalBase, overlay], overlay.id, globalBase.id)).toBeNull();
+    expect(requirementOrderIssues(source, snapshot, [globalBase, otherGlobal, globalOverlay, normalMod], files)[0]?.fixable).toBe(true);
+    expect(moveRequirementAboveBase([globalBase, otherGlobal, globalOverlay, normalMod], globalOverlay.id, globalBase.id)).toEqual(['recolor', 'base', 'other-g']);
     expect(requirementOrderIssues(source, snapshot, [{ ...base, metaKey: 'addons1/base.vpk' }, overlay], files)).toEqual([]);
   });
   it('does not treat a dependency inside the same merged VPK as a separate order problem', () => {

@@ -53,7 +53,7 @@ import { categoryModelForSection } from '../lib/categoryPaths';
 import { defaultInstalledTagOrder, installedTagChangesForVariants, type InstalledTaxonomyContext } from '../lib/installedCardTaxonomy';
 import { getActiveDeadlockPath, getInstallationScope, shouldBlurNsfw } from '../lib/appSettings';
 import { isImprintPending } from '../lib/imprintPending';
-import { getConflicts, openModsFolder, getModDetails, downloadMod, createSnapshot, detectUnknownModFilters, detectUnknownModCacheBulk, cancelUnknownModDetection, onUnknownModDetectionProgress, applyUnknownModMatch, applyUnknownCustomMod, associateUnknownMod, mergeMods, unmergeMod, extractMergeSource, addMergeSources, replaceMergeSources, reorderMods as apiReorderMods, setModIgnoreUpdates, getLockerOverview, imprintAllInstalled, onImprintAllInstalledProgress, imprintPreflight, launchModded } from '../lib/api';
+import { getConflicts, openModsFolder, getModDetails, downloadMod, createSnapshot, detectUnknownModFilters, detectUnknownModCacheBulk, cancelUnknownModDetection, onUnknownModDetectionProgress, applyUnknownModMatch, applyUnknownCustomMod, associateUnknownMod, mergeMods, unmergeMod, extractMergeSource, addMergeSources, replaceMergeSources, reorderMods as apiReorderMods, reorderPriorityMods as apiReorderPriorityMods, setModIgnoreUpdates, getLockerOverview, imprintAllInstalled, onImprintAllInstalledProgress, imprintPreflight, launchModded } from '../lib/api';
 import type { UnmergeModResult, ImportCustomModArgs, ImportCustomModResult } from '../lib/api';
 import type { ModConflict } from '../lib/api';
 import type { Mod, UnknownModDetectionProgress, UnknownModFilterGuess, MergedModSource, MergeSourceReplacement, AssociateUnknownModArgs } from '../types/mod';
@@ -157,7 +157,7 @@ import { UnknownFilterGuessModal, BulkUnknownFixModal } from '../components/inst
 import { type ImprintModalState, ImprintModal } from '../components/installed/imprint/ImprintModal';
 import { ImprintDetailsModal } from '../components/installed/imprint/ImprintDetailsModal';
 import { InstalledSkeleton } from '../components/installed/InstalledSkeleton';
-import { type ModEntry, type InstalledTag, type EntrySwapTarget, buildModEntries, isEntryEnabled, entrySortPriority, entryName, entrySearchText, entryPrimaryMod, entryDetailsAnchor, entryIsLocal, entryRemoval, entryHeroNames, entryTags, flattenEntries, entryRepresentativeId, entryDisabledPreferenceKey, buildCompactPriorityOrder } from '../lib/modEntries';
+import { type ModEntry, type InstalledTag, type EntrySwapTarget, buildModEntries, isEntryEnabled, isEntryPriority, clampPriorityBandIndex, entrySortPriority, entryName, entrySearchText, entryPrimaryMod, entryDetailsAnchor, entryIsLocal, entryRemoval, entryHeroNames, entryTags, flattenEntries, entryRepresentativeId, entryDisabledPreferenceKey, buildCompactPriorityOrder } from '../lib/modEntries';
 
 const installedToolbarIconClass = 'inline-flex h-[38px] w-[38px] shrink-0 cursor-pointer items-center justify-center rounded-lg border border-border bg-bg-secondary text-text-primary transition-colors hover:bg-bg-tertiary focus:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-50';
 
@@ -307,6 +307,8 @@ interface InstalledEntryCardProps {
    *  state covers a stale flag. */
   onViewImprint: (mod: Mod) => void;
   onSetTags: (entry: ModEntry, tags: Mod['tagOverrides'] | null) => Promise<void>;
+  /** Move an entry into or out of the citadel/grimoire priority root. */
+  onSetPriority?: (entry: ModEntry, priority: boolean) => Promise<void>;
   onFixUnknown: (mod: Mod) => void;
   onCommitPriority?: (modId: string, newPosition: number) => Promise<void>;
   onUnmerge: (mod: Mod) => void;
@@ -365,6 +367,7 @@ export const InstalledEntryCard = memo(function InstalledEntryCard({
   onAddVariant,
   onViewImprint,
   onSetTags,
+  onSetPriority,
   onFixUnknown,
   onCommitPriority,
   onUnmerge,
@@ -434,6 +437,7 @@ export const InstalledEntryCard = memo(function InstalledEntryCard({
         onAddVariant={canGroupMod(mod) ? () => onAddVariant(entry) : undefined}
         onViewImprint={mod.imprinted ? () => onViewImprint(mod) : undefined}
         onSetTags={tags => onSetTags(entry, tags)}
+        onSetPriority={onSetPriority ? (priority) => onSetPriority(entry, priority) : undefined}
         onFixUnknown={
           // Any local (unlinked, non-merged) mod can search GameBanana and
           // link, not just ones flagged "unknown": naming a local mod via
@@ -486,6 +490,7 @@ export const InstalledEntryCard = memo(function InstalledEntryCard({
       mod={{
         ...entry.primary,
         priority: (entry.active ?? entry.primary).priority,
+        priorityMod: isEntryPriority(entry),
         safetyTarget,
         crashModIds: entry.variants.map(variant => variant.id),
         outdatedVdata: outdatedVariant?.outdatedVdata,
@@ -526,6 +531,7 @@ export const InstalledEntryCard = memo(function InstalledEntryCard({
           : undefined
       }
       onSetTags={tags => onSetTags(entry, tags)}
+      onSetPriority={onSetPriority ? (priority) => onSetPriority(entry, priority) : undefined}
       loadPosition={loadPosition}
       loadCount={loadCount}
       onCommitPriority={onCommitPriority ? (p) => onCommitPriority((entry.active ?? entry.primary).id, p) : undefined}
@@ -653,6 +659,8 @@ function InstalledPage({ viewportRef, toolbarRef }: {
     toggleMod,
     deleteMod,
     reorderMods,
+    reorderPriorityMods,
+    setModPriorityFolder,
     editLocalMod,
     setLocalVariantGroup,
     setVariantLabel,
@@ -676,6 +684,8 @@ function InstalledPage({ viewportRef, toolbarRef }: {
     toggleMod: state.toggleMod,
     deleteMod: state.deleteMod,
     reorderMods: state.reorderMods,
+    reorderPriorityMods: state.reorderPriorityMods,
+    setModPriorityFolder: state.setModPriorityFolder,
     editLocalMod: state.editLocalMod,
     setLocalVariantGroup: state.setLocalVariantGroup,
     setModLockerHero: state.setModLockerHero,
@@ -2221,8 +2231,27 @@ function InstalledPage({ viewportRef, toolbarRef }: {
     if (source.enabled !== neighbor.enabled) return;
 
     // Use `visibleMods` so absorbed merge sources aren't passed to
-    // reorderMods — their fileNames are recorded in the merged mod's
+    // reorderMods: their fileNames are recorded in the merged mod's
     // manifest, and a rename would silently break unmerge recovery.
+    const isPriority = (mod: Mod) => !!mod.priorityMod || mod.metaKey.startsWith('grimoire/');
+    if (source.enabled && isPriority(source) !== isPriority(neighbor)) return;
+    if (source.enabled && isPriority(source)) {
+      const priorityMods = visibleMods
+        .filter((m) => m.enabled && isPriority(m))
+        .sort((a, b) => modLoadOrder(a) - modLoadOrder(b));
+      const next = priorityMods.slice();
+      const srcIdx = next.findIndex((m) => m.id === source.id);
+      if (srcIdx === -1) return;
+      next.splice(srcIdx, 1);
+      const neighborIdx = next.findIndex((m) => m.id === neighbor.id);
+      if (neighborIdx === -1) return;
+      const insertAt = position === 'before' ? neighborIdx : neighborIdx + 1;
+      next.splice(insertAt, 0, source);
+      if (next.every((m, i) => m.id === priorityMods[i]?.id)) return;
+      await reorderPriorityMods(next.map((m) => m.id));
+      return;
+    }
+
     const enabledMods = visibleMods.filter((m) => m.enabled).sort((a, b) => modLoadOrder(a) - modLoadOrder(b));
     const disabledMods = visibleMods.filter((m) => !m.enabled).sort((a, b) => a.priority - b.priority);
     const section = source.enabled ? enabledMods : disabledMods;
@@ -2712,6 +2741,13 @@ function InstalledPage({ viewportRef, toolbarRef }: {
       await useAppStore.getState().setModTags(change.mod.id, change.tags);
     }
   });
+  const setEntryPriority = useStableCallback(async (entry: ModEntry, priority: boolean) => {
+    if (entry.kind === 'group') {
+      for (const variant of entry.variants) await setModPriorityFolder(variant.id, priority);
+    } else {
+      await setModPriorityFolder(entry.mod.id, priority);
+    }
+  });
   const fixUnknownEntry = useStableCallback((mod: Mod) => openUnknownModFix(mod, 'single'));
   // Bridge the later load-order handler through a stable callback.
   const commitLoadPositionRef = useRef<(modId: string, newPosition: number) => Promise<void>>(
@@ -2810,12 +2846,16 @@ function InstalledPage({ viewportRef, toolbarRef }: {
   const enabledByLoadOrder = visibleMods
     .filter((m) => m.enabled)
     .sort((a, b) => modLoadOrder(a) - modLoadOrder(b));
-  // Priority-root (Global) mods sit outside the pakNN ordering: they win by
-  // search-path position and reorderMods filters them out. Numbering only the
-  // rest keeps positions 1..N meaningful and editable, while Global cards get
-  // their own badge.
-  const numberedByLoadOrder = enabledByLoadOrder.filter((m) => !m.priorityMod);
+  // Priority-root (Global) mods form their own precedence band ahead of normal
+  // addons: they load in pak05..pak99 inside citadel/grimoire, while normal
+  // mods number 1..N across citadel/addons*. Keeping the two bands numbered
+  // independently lets both Global and normal cards edit their load order.
+  const isPriorityMod = (m: Mod) => !!m.priorityMod || m.metaKey.startsWith('grimoire/');
+  const priorityByLoadOrder = enabledByLoadOrder.filter(isPriorityMod);
+  const numberedByLoadOrder = enabledByLoadOrder.filter((m) => !isPriorityMod(m));
+  const priorityModCount = priorityByLoadOrder.length;
   const enabledModCount = numberedByLoadOrder.length;
+  const priorityPositionById = new Map(priorityByLoadOrder.map((m, i) => [m.id, i + 1] as const));
   const loadPositionById = new Map(numberedByLoadOrder.map((m, i) => [m.id, i + 1] as const));
 
   const handleCopyEnabledMods = async () => {
@@ -3080,8 +3120,15 @@ function InstalledPage({ viewportRef, toolbarRef }: {
 
     const entries = visibleEntriesForSection(section);
     const oldIndex = entries.findIndex((entry) => entry.key === activeKey);
-    const newIndex = entries.findIndex((entry) => entry.key === overKey);
-    if (oldIndex === -1 || newIndex === -1) {
+    const rawNewIndex = entries.findIndex((entry) => entry.key === overKey);
+    if (oldIndex === -1 || rawNewIndex === -1) {
+      resetDragState();
+      return;
+    }
+    const newIndex = section === 'enabled'
+      ? clampPriorityBandIndex(entries, oldIndex, rawNewIndex)
+      : rawNewIndex;
+    if (newIndex === oldIndex) {
       resetDragState();
       return;
     }
@@ -3136,6 +3183,15 @@ function InstalledPage({ viewportRef, toolbarRef }: {
     const unchanged = next.every((m, i) => m.id === prev[i]?.id);
     if (unchanged) return false;
 
+    if (isEntryPriority(sourceEntry)) {
+      const nextPriority = next.filter((m) => m.enabled && isPriorityMod(m));
+      const prevPriority = prev.filter((m) => m.enabled && isPriorityMod(m));
+      if (nextPriority.length !== prevPriority.length) return false;
+      if (nextPriority.every((m, i) => m.id === prevPriority[i]?.id)) return false;
+      await reorderPriorityMods(nextPriority.map((m) => m.id));
+      return true;
+    }
+
     await reorderMods(next.map((m) => m.id));
     return true;
   };
@@ -3158,6 +3214,17 @@ function InstalledPage({ viewportRef, toolbarRef }: {
    * modsError.
    */
   const commitLoadPosition = async (modId: string, newPosition: number): Promise<void> => {
+    const priorityIdx = priorityByLoadOrder.findIndex((m) => m.id === modId);
+    if (priorityIdx !== -1) {
+      const ordered = priorityByLoadOrder.slice();
+      const toIdx = Math.min(Math.max(newPosition - 1, 0), ordered.length - 1);
+      if (toIdx === priorityIdx) return;
+      const [moved] = ordered.splice(priorityIdx, 1);
+      ordered.splice(toIdx, 0, moved);
+      await apiReorderPriorityMods(ordered.map((m) => m.id));
+      await loadMods();
+      return;
+    }
     const ordered = numberedByLoadOrder.slice();
     const fromIdx = ordered.findIndex((m) => m.id === modId);
     if (fromIdx === -1) throw new Error(t('installed.priorityEditor.modNotFound'));
@@ -3202,8 +3269,14 @@ function InstalledPage({ viewportRef, toolbarRef }: {
     updatableSourceCount:
       entry.kind === 'single' ? (updatableMergeSources.get(entry.mod.id)?.size ?? 0) : 0,
     fixingUnknown: entry.kind === 'single' && unknownFilterPendingIds.has(entry.mod.id),
-    loadPosition: loadPositionById.get(entryRepresentativeId(entry)),
-    loadCount: isEntryEnabled(entry) ? enabledModCount : 0,
+    loadPosition: isEntryPriority(entry)
+      ? priorityPositionById.get(entryRepresentativeId(entry))
+      : loadPositionById.get(entryRepresentativeId(entry)),
+    loadCount: isEntryEnabled(entry)
+      ? isEntryPriority(entry)
+        ? priorityModCount
+        : enabledModCount
+      : 0,
     selectMode,
     shiftHeld,
     selected: isEntrySelected(entry),
@@ -3221,6 +3294,7 @@ function InstalledPage({ viewportRef, toolbarRef }: {
     onAddVariant: openAddVariant,
     onViewImprint: viewEntryImprint,
     onSetTags: setEntryTags,
+    onSetPriority: setEntryPriority,
     onFixUnknown: fixUnknownEntry,
     onCommitPriority: listsView || isEntryOrderLocked(entry) ? undefined : commitEntryPriority,
     onUnmerge: unmergeEntry,

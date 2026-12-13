@@ -613,4 +613,27 @@ describe('installed card menu mounting', () => {
     await act(async () => choices[1].click());
     expect(input.onSetTags).toHaveBeenCalledExactlyOnceWith({ heroes: ['Solomon'] });
   });
+
+  it('offers Make Global / Remove from Global in the card menu and shows the Global load-order badge', async () => {
+    const onSetPriority = vi.fn(async () => {});
+    input = { ...input, onSetPriority, loadPosition: 1, loadCount: 2 };
+    await act(async () => root.render(<ModCard {...input} />));
+    await openMenu('dropdown');
+    const makeItem = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')]
+      .find(item => item.textContent === 'installed.priority.make');
+    expect(makeItem).toBeDefined();
+    await act(async () => makeItem!.click());
+    expect(onSetPriority).toHaveBeenCalledExactlyOnceWith(true);
+
+    onSetPriority.mockClear();
+    input = { ...input, mod: { ...input.mod, priorityMod: true }, onSetPriority, loadPosition: 2, loadCount: 3 };
+    await act(async () => root.render(<ModCard {...input} />));
+    expect(host.textContent).toContain('installed.priority.chip #2');
+    await openMenu('dropdown');
+    const clearItem = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')]
+      .find(item => item.textContent === 'installed.priority.clear');
+    expect(clearItem).toBeDefined();
+    await act(async () => clearItem!.click());
+    expect(onSetPriority).toHaveBeenCalledExactlyOnceWith(false);
+  });
 });

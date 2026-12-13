@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { ArrowUpToLine } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { Input } from './common/forms';
 import { Tag } from './common/ui';
@@ -13,6 +14,9 @@ interface Props {
    *  rejects anything outside 1..max. */
   max: number;
   variant?: 'overlay' | 'inline';
+  /** Priority-root (Global) mod: accent-tinted badge, editable among Global
+   *  mods when 2+ are enabled. */
+  global?: boolean;
   /** Commit a new load-order position. Installed.tsx repositions the mod in the
    *  global enabled order and reorders the pakNN slots on disk to match. */
   onCommit?: (newPosition: number) => Promise<void>;
@@ -33,9 +37,11 @@ export default function PriorityEditor({
   value,
   max,
   variant = 'inline',
+  global = false,
   onCommit,
 }: Props) {
   const { t } = useTranslation();
+  const editableCommit = global && max <= 1 ? undefined : onCommit;
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState('');
   const [error, setError] = useState<string | null>(null);
@@ -51,7 +57,7 @@ export default function PriorityEditor({
   const startEdit = (e: React.MouseEvent | React.KeyboardEvent) => {
     e.stopPropagation();
     if ('preventDefault' in e) e.preventDefault();
-    if (!onCommit) return;
+    if (!editableCommit) return;
     setDraft(String(value));
     setEditing(true);
     setError(null);
@@ -79,10 +85,10 @@ export default function PriorityEditor({
       return;
     }
     if (n === value) return cancel();
-    if (!onCommit) return cancel();
+    if (!editableCommit) return cancel();
     setBusy(true);
     try {
-      await onCommit(n);
+      await editableCommit(n);
       setEditing(false);
       setError(null);
       setPopoverPos(null);
@@ -97,37 +103,64 @@ export default function PriorityEditor({
     // Fall through so the chip stays stable while the popover is open.
   }
 
+  const chipLabel = global
+    ? max > 1
+      ? `${t('installed.priority.chip')} #${value}`
+      : t('installed.priority.chip')
+    : `#${value}`;
+  const chipAriaLabel = global
+    ? editableCommit
+      ? t('installed.priority.orderAriaLabel', { value })
+      : t('installed.priority.chip')
+    : editableCommit
+      ? t('installed.priorityEditor.chipAriaLabel', { value })
+      : t('installed.lists.loadOrder', { value });
+  const tooltipText = global
+    ? max > 1
+      ? t('installed.priority.orderHint')
+      : t('installed.priority.hint')
+    : t('installed.priorityEditor.loadOrder');
+  const popoverHeading = global
+    ? t('installed.priority.orderHeading')
+    : t('installed.priorityEditor.loadOrder');
+
   // Rendered as a span+role=button rather than a <button> because this widget
   // sits inside the ModCard's outer "view details" <button>; nesting buttons
   // is invalid HTML and React 19 surfaces it as a hydration warning.
   return (
     <span
-      role={onCommit ? 'button' : undefined}
+      role={editableCommit ? 'button' : undefined}
       ref={chipRef}
-      tabIndex={onCommit ? 0 : undefined}
-      onClick={onCommit ? startEdit : undefined}
-      onContextMenu={onCommit ? startEdit : undefined}
+      tabIndex={editableCommit ? 0 : undefined}
+      onClick={editableCommit ? startEdit : undefined}
+      onContextMenu={editableCommit ? startEdit : undefined}
       onKeyDown={(e) => {
         if (e.key === 'Enter' || e.key === ' ') {
           startEdit(e);
         }
       }}
-      className={`group/order-chip relative inline-flex items-center justify-center rounded-sm focus:outline-none before:absolute before:-inset-1 ${onCommit ? 'cursor-pointer' : 'cursor-default'}`}
-      aria-label={onCommit ? t('installed.priorityEditor.chipAriaLabel', { value }) : t('installed.lists.loadOrder', { value })}
+      className={`group/order-chip relative inline-flex items-center justify-center rounded-sm focus:outline-none before:absolute before:-inset-1 ${editableCommit ? 'cursor-pointer' : 'cursor-default'}`}
+      aria-label={chipAriaLabel}
     >
       <Tag
         // The visible chip deliberately uses the same geometry, neutral tone,
         // and image-safe overlay surface as the card's 18+ and state tags. The
         // parent's pseudo-element keeps the larger click target without adding
         // layout height (the old 28px wrapper pushed this tag below its peers).
+        tone={global ? 'accent' : 'neutral'}
+        icon={global ? ArrowUpToLine : undefined}
         variant={variant}
-        className="min-w-[28px] justify-center tabular-nums transition-colors duration-150 group-hover/order-chip:border-hl/35 group-hover/order-chip:text-text-primary group-focus-visible/order-chip:outline group-focus-visible/order-chip:outline-2 group-focus-visible/order-chip:outline-hl/40"
+        className={`min-w-[28px] justify-center tabular-nums transition-colors duration-150 ${
+          global
+            ? 'group-hover/order-chip:border-accent group-focus-visible/order-chip:outline group-focus-visible/order-chip:outline-2 group-focus-visible/order-chip:outline-accent/50'
+            : 'group-hover/order-chip:border-hl/35 group-hover/order-chip:text-text-primary group-focus-visible/order-chip:outline group-focus-visible/order-chip:outline-2 group-focus-visible/order-chip:outline-hl/40'
+        }`}
       >
-        #{value}
+        {chipLabel}
       </Tag>
       {!editing && (
         <span className="pointer-events-none absolute left-full top-1/2 z-50 ml-1.5 -translate-y-1/2 whitespace-nowrap rounded-md border border-hl/10 bg-bg-primary/95 px-2 py-1 text-2xs font-medium text-text-secondary opacity-0 shadow-lg transition-opacity duration-150 group-hover/order-chip:opacity-100 group-focus-visible/order-chip:opacity-100">
-          {t('installed.priorityEditor.loadOrder')}
+          {tooltipText}
         </span>
       )}
       {editing && popoverPos && createPortal(
@@ -137,7 +170,7 @@ export default function PriorityEditor({
           onClick={(e) => e.stopPropagation()}
           onMouseDown={(e) => e.stopPropagation()}
         >
-          <span className="mb-2 block text-xs font-semibold text-text-primary">{t('installed.priorityEditor.loadOrder')}</span>
+          <span className="mb-2 block text-xs font-semibold text-text-primary">{popoverHeading}</span>
           <span className="inline-flex h-9 w-full items-center rounded-md border border-border bg-bg-tertiary px-2.5 text-sm text-text-primary transition-colors focus-within:border-accent focus-within:ring-2 focus-within:ring-accent/30">
             <span className="mr-1 text-text-secondary">#</span>
             <Input

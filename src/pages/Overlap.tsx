@@ -20,6 +20,7 @@ import {
   unignoreConflictMod,
   conflictPairKey,
   reorderMods,
+  reorderPriorityMods,
 } from '../lib/api';
 import type { ModConflict } from '../lib/api';
 import type { Mod } from '../types/mod';
@@ -250,6 +251,19 @@ export default function Overlap() {
 
   const handleSetWinner = (conflict: ModConflict, winner: OverlapMod, loser: OverlapMod): Promise<void> =>
     run(ignoreKeyOf(conflict), async () => {
+      if (winner.global && loser.global) {
+        const priorityIds = orderedEnabledIds.filter((id) => modsMap.get(id)?.global);
+        const order = priorityIds.filter((id) => id !== winner.id);
+        const loserIdx = order.indexOf(loser.id);
+        if (loserIdx === -1 || !priorityIds.includes(winner.id)) {
+          throw new Error(t('overlap.errors.bothEnabled'));
+        }
+        order.splice(loserIdx, 0, winner.id);
+        await reorderPriorityMods(order);
+        await loadMods();
+        await load();
+        return;
+      }
       const order = orderedEnabledIds.filter((id) => id !== winner.id);
       const loserIdx = order.indexOf(loser.id);
       if (loserIdx === -1 || !orderedEnabledIds.includes(winner.id)) {

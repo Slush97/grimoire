@@ -1,7 +1,7 @@
 import { create } from 'zustand';
 import type { Mod } from '../types/mod';
-import { getMods, listUnknownModFiles, reorderMods } from '../lib/api';
-import { moveRequirementAboveBase, requirementFileKey, requirementOrderIssues, type RequirementFileLists, type RequirementOrderIssue } from '../lib/requirementLoadOrder';
+import { getMods, listUnknownModFiles, reorderMods, reorderPriorityMods } from '../lib/api';
+import { isPriorityRequirementMod, moveRequirementAboveBase, requirementFileKey, requirementOrderIssues, type RequirementFileLists, type RequirementOrderIssue } from '../lib/requirementLoadOrder';
 import { requirementSnapshot } from '../lib/modRequirements';
 import { useRequirementsStore } from './requirementsStore';
 import { invalidateModsReads, useAppStore } from './appStore';
@@ -48,7 +48,9 @@ export const useRequirementOrderStore = create<RequirementOrderStore>((set, get)
       if (!current) return 'changed';
       const order = moveRequirementAboveBase(latest, overlay.id, base.id);
       if (!order) return 'changed';
-      const updated = await reorderMods(order);
+      const updated = isPriorityRequirementMod(base) && isPriorityRequirementMod(overlay)
+        ? await reorderPriorityMods(order)
+        : await reorderMods(order);
       invalidateModsReads();
       useAppStore.setState({ mods: reconcileMods(useAppStore.getState().mods, updated) });
       return 'fixed';
