@@ -542,6 +542,13 @@ export async function setModPriorityFolder(
   return withGameRunningWarning(() => window.electronAPI.setModPriorityFolder(modId, priority));
 }
 
+export async function setModsPriorityFolder(
+  modIds: string[],
+  priority: boolean
+): Promise<Mod[]> {
+  return withGameRunningWarning(() => window.electronAPI.setModsPriorityFolder(modIds, priority));
+}
+
 export async function backfillGameBananaFileId(
   modId: string,
   payload: { gameBananaFileId: number; fileDescription?: string; sourceFileName?: string }

@@ -1922,7 +1922,7 @@
       "make": "Make Global",
       "clear": "Remove from Global",
       "chip": "Global",
-      "hint": "Global mods load before every other mod, so they always win when two mods change the same file. Shuffling skins never turns them off.",
+      "hint": "Global mods load before normal mods and follow their own order when two Global mods overlap. Shuffling skins never turns them off.",
       "orderHeading": "Global load order",
       "orderHint": "Global load order. Click to change order among Global mods.",
       "orderAriaLabel": "Global load order {{value}}. Click to change."
@@ -2208,7 +2208,7 @@
     },
     "globalPicker": {
       "title": "Add mods to Global",
-      "description": "Global mods load before everything else, so they always win when two mods change the same file. Shuffling skins never turns them off.",
+      "description": "Global mods load before normal mods and follow their own order when two Global mods overlap. Shuffling skins never turns them off.",
       "trigger": "Add mods",
       "searchPlaceholder": "Search installed mods...",
       "selectedCount_one": "{{count}} selected",

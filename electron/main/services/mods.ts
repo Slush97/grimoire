@@ -887,7 +887,12 @@ async function moveModToFolderAs(
     const destMetaKey = metaKeyFor(destinationPath);
 
     if (destMetaKey !== targetMod.metaKey) {
-        migrateModMetadata([{ from: targetMod.metaKey, to: destMetaKey }]);
+        try {
+            migrateModMetadata([{ from: targetMod.metaKey, to: destMetaKey }]);
+        } catch (err) {
+            await renameVpkSet(destinationPath, targetMod.path).catch(() => {});
+            throw err;
+        }
     }
 
     return {
@@ -1048,6 +1053,131 @@ async function allocatePrioritySlot(deadlockPath: string): Promise<AllocatedSlot
         }
     }
     throw new Error(PRIORITY_LIMIT_MESSAGE);
+}
+
+/**
+ * Move a batch of mods into or out of the priority root atomically under one
+ * mutation lock. Preflights existence, running-game locks, VPK safety, and
+ * priority-root capacity before touching disk, and rolls back any completed
+ * file moves and metadata edits if a later step fails.
+ */
+export function setModsPriorityFolder(deadlockPath: string, modIds: string[], priority: boolean): Promise<Mod[]> {
+    return withModMutationLock(async (inventory) => {
+        const uniqueIds = [...new Set(modIds)];
+        const mods = inventory ?? await scanMods(deadlockPath);
+        if (uniqueIds.length === 0) return mods;
+        await syncRunningGameModSnapshotFromMods(mods);
+
+        const byId = new Map(mods.map((mod) => [mod.id, mod]));
+        const targets = uniqueIds.map((id) => {
+            const mod = byId.get(id);
+            if (!mod) throw new Error(`Mod not found: ${id}`);
+            return mod;
+        });
+
+        const movingTargets = targets.filter((mod) => mod.enabled && isPriorityFolderPath(mod.path) !== priority);
+        const metaOnlyTargets = targets.filter((mod) => !mod.enabled || isPriorityFolderPath(mod.path) === priority);
+
+        // Preflight every moving target before mutating any file or metadata row.
+        if (movingTargets.length > 0) {
+            assertCanMoveLoadedGameMods(movingTargets);
+            for (const target of movingTargets) {
+                await assertVpkSafety(target.path, {
+                    name: getModMetadata(target.metaKey)?.modName ?? target.name,
+                });
+            }
+        }
+
+        let priorityDestinations: AllocatedSlot[] | null = null;
+        if (priority && movingTargets.length > 0) {
+            const folder = getGrimoirePath(deadlockPath);
+            const used = await folderPakNumbers(folder);
+            const freeSlots: AllocatedSlot[] = [];
+            for (let slot = PRIORITY_FIRST_SLOT; slot <= MAX_VPK_PRIORITY && freeSlots.length < movingTargets.length; slot++) {
+                if (!used.has(slot)) {
+                    freeSlots.push({ folder, fileName: `pak${String(slot).padStart(2, '0')}_dir.vpk` });
+                }
+            }
+            if (freeSlots.length < movingTargets.length) {
+                throw new Error(PRIORITY_LIMIT_MESSAGE);
+            }
+            ensurePriorityMountConfigured(deadlockPath);
+            priorityDestinations = freeSlots;
+        }
+
+        const completedMoves: Array<{ original: Mod; moved: Mod; prevPriorityMod: boolean | undefined }> = [];
+        const updatedMetaOnly: Array<{ metaKey: string; prevPriorityMod: boolean | undefined }> = [];
+        const rollbackAll = async () => {
+            for (const entry of updatedMetaOnly.reverse()) {
+                try {
+                    setModMetadata(entry.metaKey, { priorityMod: entry.prevPriorityMod });
+                } catch {
+                    // Best-effort rollback; preserve original error.
+                }
+            }
+            for (const { original, moved, prevPriorityMod } of completedMoves.reverse()) {
+                try {
+                    await renameVpkSet(moved.path, original.path);
+                    if (moved.metaKey !== original.metaKey) {
+                        migrateModMetadata([{ from: moved.metaKey, to: original.metaKey }]);
+                    }
+                    setModMetadata(original.metaKey, { priorityMod: prevPriorityMod });
+                } catch {
+                    // Best-effort rollback; healModFolders repairs any crash/rollback residue.
+                }
+            }
+        };
+
+        try {
+            const disabledForbidden = !priority && movingTargets.length > 0
+                ? await folderPakNumbers(getDisabledPath(deadlockPath))
+                : null;
+            for (let i = 0; i < movingTargets.length; i++) {
+                const target = movingTargets[i];
+                const prevPriorityMod = getModMetadata(target.metaKey)?.priorityMod;
+                const destination = priority
+                    ? priorityDestinations![i]
+                    : await allocateSlot(deadlockPath, {
+                        disabledForbidden: disabledForbidden!,
+                        preferred: [getModMetadata(target.metaKey)?.lastPriority],
+                    });
+                if (!priority) {
+                    setModMetadata(target.metaKey, { priorityMod: undefined });
+                }
+                let moved: Mod;
+                try {
+                    moved = await moveModToFolderAs(target, destination.folder, destination.fileName, true);
+                } catch (err) {
+                    if (!priority) {
+                        try {
+                            setModMetadata(target.metaKey, { priorityMod: prevPriorityMod });
+                        } catch {
+                            // Preserve original error.
+                        }
+                    }
+                    throw err;
+                }
+                completedMoves.push({ original: target, moved, prevPriorityMod });
+                if (priority) {
+                    setModMetadata(moved.metaKey, { priorityMod: true });
+                }
+                modTrace(
+                    `priority: "${target.name}" ${target.metaKey} -> ${moved.metaKey} (global=${priority})`
+                );
+            }
+
+            for (const target of metaOnlyTargets) {
+                const prevPriorityMod = getModMetadata(target.metaKey)?.priorityMod;
+                setModMetadata(target.metaKey, { priorityMod: priority ? true : undefined });
+                updatedMetaOnly.push({ metaKey: target.metaKey, prevPriorityMod });
+            }
+        } catch (err) {
+            await rollbackAll();
+            throw err;
+        }
+
+        return scanMods(deadlockPath);
+    }, { healPath: deadlockPath });
 }
 
 /**
@@ -1770,7 +1900,7 @@ async function reorderModsImpl(deadlockPath: string, orderedIds: string[], inven
     return new Map(migrations.map(({ from, to }) => [from, to]));
 }
 
-/** Reorder enabled Global mods within their existing priority-root slots. */
+/** Reorder enabled Global mods within their priority-root slots. */
 export function reorderPriorityMods(deadlockPath: string, orderedIds: string[]): Promise<void> {
     return withModMutationLock(async (inventory) => {
         const mods = inventory ?? await scanMods(deadlockPath);
@@ -1784,15 +1914,61 @@ export function reorderPriorityMods(deadlockPath: string, orderedIds: string[]):
             }
             return mod;
         });
-        const slots = [...targets].sort((a, b) => a.priority - b.priority).map((mod) => mod.path);
+        if (targets.length === 0) return;
+
+        const folder = dirname(targets[0].path);
+        const folderEntries = await fs.readdir(folder);
+        const listings = new Map<string, string[]>([[folder, folderEntries]]);
+
+        let slots: string[];
+        const hasEqualPriorityCollision = new Set(targets.map((mod) => mod.priority)).size !== targets.length;
+        if (!hasEqualPriorityCollision) {
+            slots = [...targets].sort((a, b) => a.priority - b.priority).map((mod) => mod.path);
+        } else {
+            // Equal parsed priorities (e.g. hand-placed files) cannot be ordered
+            // by reusing their existing paths; allocate distinct pak05..pak99 slots
+            // while preserving slots held by non-target files and chunks.
+            const movingNames = new Set<string>();
+            for (const mod of targets) {
+                movingNames.add(mod.fileName);
+                for (const chunk of findChunkSiblingNames(mod.fileName, folderEntries)) {
+                    movingNames.add(chunk);
+                }
+            }
+            const reservedSlots = new Set<number>();
+            for (const entry of folderEntries) {
+                if (movingNames.has(entry)) continue;
+                const slot = parseVpkPriority(entry);
+                if (slot !== null) reservedSlots.add(slot);
+            }
+            const allocated: string[] = [];
+            for (let slot = PRIORITY_FIRST_SLOT; slot <= MAX_VPK_PRIORITY && allocated.length < targets.length; slot++) {
+                if (!reservedSlots.has(slot)) {
+                    allocated.push(join(folder, `pak${String(slot).padStart(2, '0')}_dir.vpk`));
+                }
+            }
+            if (allocated.length < targets.length) {
+                throw new Error(PRIORITY_LIMIT_MESSAGE);
+            }
+            slots = allocated;
+        }
+
         const assignments = targets.map((mod, i) => ({ mod, toPath: slots[i] }))
             .filter(({ mod, toPath }) => mod.path !== toPath);
         if (!assignments.length) return;
         assertCanMoveLoadedGameMods(assignments.map(({ mod }) => mod));
-        const folder = dirname(assignments[0].mod.path);
-        const listings = new Map<string, string[]>([[folder, await fs.readdir(folder)]]);
-        await renameVpkSetsViaTemp(assignments.map(({ mod, toPath }) => ({ from: mod.path, to: toPath })), listings);
-        migrateModMetadata(assignments.map(({ mod, toPath }) => ({ from: mod.metaKey, to: metaKeyFor(toPath) })));
+
+        const moves = assignments.map(({ mod, toPath }) => ({ from: mod.path, to: toPath }));
+        await renameVpkSetsViaTemp(moves, listings);
+        try {
+            migrateModMetadata(assignments.map(({ mod, toPath }) => ({ from: mod.metaKey, to: metaKeyFor(toPath) })));
+        } catch (err) {
+            const rollbackMoves = moves.map(({ from, to }) => ({ from: to, to: from }));
+            const afterEntries = await fs.readdir(folder).catch(() => undefined);
+            const rollbackListings = afterEntries ? new Map<string, string[]>([[folder, afterEntries]]) : new Map<string, string[]>();
+            await renameVpkSetsViaTemp(rollbackMoves, rollbackListings).catch(() => {});
+            throw err;
+        }
     }, { healPath: deadlockPath });
 }
 

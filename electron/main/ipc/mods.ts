@@ -27,6 +27,7 @@ import {
     setModsEnabledBatch,
     swapEnabledMods,
     setModPriorityFolder,
+    setModsPriorityFolder,
     installEnabledVpk,
     runExclusiveModMutation,
     type Mod,
@@ -963,6 +964,19 @@ ipcMain.handle(
         await migrateIgnoredConflictKeysBeforeRenames(deadlockPath);
         const mod = await setModPriorityFolder(deadlockPath, modId, priority);
         return enrichMod(mod);
+    }
+);
+
+ipcMain.handle(
+    'set-mods-priority-folder',
+    async (_, modIds: string[], priority: boolean): Promise<Mod[]> => {
+        const deadlockPath = getActiveDeadlockPath();
+        if (!deadlockPath) {
+            throw new Error('No Deadlock path configured');
+        }
+        await migrateIgnoredConflictKeysBeforeRenames(deadlockPath);
+        const mods = await setModsPriorityFolder(deadlockPath, modIds, priority);
+        return enrichMods(mods);
     }
 );
 

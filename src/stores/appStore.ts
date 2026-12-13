@@ -514,6 +514,8 @@ interface AppState {
   setModGlobalType: (modId: string, globalType: GlobalModType | null) => Promise<void>;
   setModTags: (modId: string, tags: Mod['tagOverrides'] | null) => Promise<void>;
   setModPriorityFolder: (modId: string, priority: boolean) => Promise<void>;
+  /** Atomically move a group of mods into or out of the citadel/grimoire priority root. */
+  setModsPriorityFolder: (modIds: string[], priority: boolean) => Promise<void>;
   setVariantLabel: (modId: string, label: string) => Promise<void>;
   /** Batch local import. Resolves with one result per source, in request order. */
   importCustomMods: (items: ImportCustomModArgs[]) => Promise<ImportCustomModResult[]>;
@@ -1113,34 +1115,85 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   // Reorder mods via drag-and-drop. Accepts the target enabled-list order as mod ids.
-  // Rolls back to a fresh scan on error so the UI can't desync from disk.
+  // Queued with toggles and priority moves so slot renames cannot race; snapshots
+  // stable identities before entering the queue and rejects stale snapshots.
   reorderMods: async (orderedIds: string[]) => {
-    try {
-      const updated = await api.reorderMods(orderedIds);
-      invalidateModsReads();
-      set((state) => {
-        const mods = reconcileMods(state.mods, updated);
-        return mods === state.mods ? state : { mods };
-      });
-    } catch (err) {
-      if (isEnableCapError(err)) { set({ modsNotice: enableCapNotice() }); }
-      else if (!isGameRunningModLockError(err)) { set({ modsError: String(err) }); }
-      get().loadMods({ force: true });
-    }
+    const initialMods = get().mods;
+    const byId = new Map(initialMods.map((mod) => [mod.id, mod]));
+    const snapshot = orderedIds.map((id) => {
+      const mod = byId.get(id);
+      return { id, key: mod ? modRestoreKey(mod) : null, enabled: mod?.enabled ?? null };
+    });
+    await enqueueToggle(async () => {
+      const liveMods = get().mods;
+      const used = new Set<string>();
+      const resolvedIds: string[] = [];
+      for (const entry of snapshot) {
+        if (!entry.key) {
+          resolvedIds.push(entry.id);
+          continue;
+        }
+        const exact = liveMods.find((m) => !used.has(m.id) && m.id === entry.id && modRestoreKey(m) === entry.key);
+        const match = exact ?? liveMods.find((m) => !used.has(m.id) && modRestoreKey(m) === entry.key);
+        if (!match || (entry.enabled !== null && match.enabled !== entry.enabled)) {
+          await get().loadMods({ silent: true, force: true });
+          return;
+        }
+        used.add(match.id);
+        resolvedIds.push(match.id);
+      }
+      try {
+        const updated = await api.reorderMods(resolvedIds);
+        invalidateModsReads();
+        set((state) => {
+          const mods = reconcileMods(state.mods, updated);
+          return mods === state.mods ? state : { mods };
+        });
+      } catch (err) {
+        if (isEnableCapError(err)) { set({ modsNotice: enableCapNotice() }); }
+        else if (!isGameRunningModLockError(err)) { set({ modsError: String(err) }); }
+        await get().loadMods({ force: true });
+      }
+    });
   },
 
   reorderPriorityMods: async (orderedIds: string[]) => {
-    try {
-      const updated = await api.reorderPriorityMods(orderedIds);
-      invalidateModsReads();
-      set((state) => {
-        const mods = reconcileMods(state.mods, updated);
-        return mods === state.mods ? state : { mods };
-      });
-    } catch (err) {
-      if (!isGameRunningModLockError(err)) set({ modsError: String(err) });
-      get().loadMods({ force: true });
-    }
+    const initialMods = get().mods;
+    const byId = new Map(initialMods.map((mod) => [mod.id, mod]));
+    const snapshot = orderedIds.map((id) => {
+      const mod = byId.get(id);
+      return { id, key: mod ? modRestoreKey(mod) : null };
+    });
+    await enqueueToggle(async () => {
+      const liveMods = get().mods;
+      const used = new Set<string>();
+      const resolvedIds: string[] = [];
+      for (const entry of snapshot) {
+        if (!entry.key) {
+          await get().loadMods({ silent: true, force: true });
+          return;
+        }
+        const exact = liveMods.find((m) => !used.has(m.id) && m.id === entry.id && modRestoreKey(m) === entry.key);
+        const match = exact ?? liveMods.find((m) => !used.has(m.id) && modRestoreKey(m) === entry.key);
+        if (!match || !match.enabled || (!match.priorityMod && !match.metaKey.startsWith('grimoire/'))) {
+          await get().loadMods({ silent: true, force: true });
+          return;
+        }
+        used.add(match.id);
+        resolvedIds.push(match.id);
+      }
+      try {
+        const updated = await api.reorderPriorityMods(resolvedIds);
+        invalidateModsReads();
+        set((state) => {
+          const mods = reconcileMods(state.mods, updated);
+          return mods === state.mods ? state : { mods };
+        });
+      } catch (err) {
+        if (!isGameRunningModLockError(err)) set({ modsError: String(err) });
+        await get().loadMods({ force: true });
+      }
+    });
   },
 
   // An empty pool with shuffle off is "never used shuffle", not a choice worth
@@ -1450,36 +1503,68 @@ export const useAppStore = create<AppState>((set, get) => ({
     });
   },
 
-  // Marking a mod Global renames its VPK into citadel/grimoire, which changes
-  // its id (ids derive from the filename). Route through enqueueToggle so the
-  // move can't interleave with a Locker/Installed toggle and work off a stale
-  // id, the same hazard documented on the mutation queue in mods.ts.
-  setModPriorityFolder: async (modId: string, priority: boolean) => {
+  // Marking mods Global renames their VPKs into citadel/grimoire, which changes
+  // their ids (ids derive from the filename). Snapshot stable identities before
+  // entering enqueueToggle so an earlier queued reorder or toggle cannot cause
+  // a reused slot id to target the wrong mod.
+  setModsPriorityFolder: async (modIds: string[], priority: boolean) => {
+    const uniqueIds = [...new Set(modIds)];
+    if (uniqueIds.length === 0) return;
+    const initialById = new Map(get().mods.map((mod) => [mod.id, mod]));
+    const snapshot = uniqueIds.map((id) => {
+      const mod = initialById.get(id);
+      return { id, key: mod ? modRestoreKey(mod) : null };
+    });
+    if (snapshot.some((entry) => !entry.key)) {
+      await get().loadMods({ silent: true, force: true });
+      throw new Error('Mod list changed. Try again.');
+    }
     await enqueueToggle(async () => {
+      const liveMods = get().mods;
+      const used = new Set<string>();
+      const liveIds: string[] = [];
+      for (const entry of snapshot) {
+        const exact = liveMods.find((m) => !used.has(m.id) && m.id === entry.id && modRestoreKey(m) === entry.key);
+        const match = exact ?? liveMods.find((m) => !used.has(m.id) && modRestoreKey(m) === entry.key);
+        if (!match) {
+          await get().loadMods({ silent: true, force: true });
+          throw new Error('Mod list changed. Try again.');
+        }
+        used.add(match.id);
+        liveIds.push(match.id);
+      }
       try {
-        const updated = await api.setModPriorityFolder(modId, priority);
-        const mods = get().mods.map((m) => (m.id === modId ? updated : m));
+        const updated = await api.setModsPriorityFolder(liveIds, priority);
+        const mods = reconcileMods(get().mods, updated);
         invalidateModsReads();
-        // Pinning retires the mod's shuffle opt-in. Its card swaps the toggle
-        // for the always-on pin, so a key left behind would be invisible yet
-        // still counted, and unpinning would put the mod back in the shuffle
-        // without the user asking.
-        const prunedPool = priority
-          ? prunePoolKeysForMod(get().shuffleIncluded, updated, mods)
-          : null;
-        if (prunedPool) {
-          writeStoredShuffleIncluded(prunedPool);
-          set({ mods, shuffleIncluded: prunedPool });
+        let nextIncluded = get().shuffleIncluded;
+        let pruned = false;
+        if (priority) {
+          for (const entry of snapshot) {
+            const moved = mods.find((m) => modRestoreKey(m) === entry.key);
+            if (!moved) continue;
+            const candidate = prunePoolKeysForMod(nextIncluded, moved, mods);
+            if (candidate) {
+              nextIncluded = candidate;
+              pruned = true;
+            }
+          }
+        }
+        if (pruned) {
+          writeStoredShuffleIncluded(nextIncluded);
+          set({ mods, shuffleIncluded: nextIncluded });
         } else {
           set({ mods });
         }
       } catch (err) {
-        // Reconcile any partial batch progress, then preserve the rejection for
-        // the initiating surface.
         await get().loadMods({ silent: true, force: true });
         throw err;
       }
     });
+  },
+
+  setModPriorityFolder: async (modId: string, priority: boolean) => {
+    await get().setModsPriorityFolder([modId], priority);
   },
 
   setVariantLabel: async (modId: string, label: string) => {

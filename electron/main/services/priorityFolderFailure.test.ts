@@ -1,23 +1,38 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { promises as fs } from 'fs';
-import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 
-const harness = vi.hoisted(() => ({ userData: '' }));
+const harness = vi.hoisted(() => ({ userData: '', failNextMigrate: false }));
 vi.mock('electron', () => ({ app: { getPath: () => harness.userData } }));
 vi.mock('./launch', () => ({
     isDeadlockRunning: async () => false,
     readStash: async () => null,
 }));
+vi.mock('./metadata', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('./metadata')>();
+    return {
+        ...actual,
+        migrateModMetadata: (...args: Parameters<typeof actual.migrateModMetadata>) => {
+            if (harness.failNextMigrate) {
+                harness.failNextMigrate = false;
+                throw Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' });
+            }
+            return actual.migrateModMetadata(...args);
+        },
+    };
+});
 
 import {
     PRIORITY_LIMIT_MESSAGE,
     healModFolders,
+    reorderPriorityMods,
     scanMods,
     setModPriorityFolder,
+    setModsPriorityFolder,
 } from './mods';
-import { getModMetadata, saveMetadata } from './metadata';
+import { getModMetadata, saveMetadata, setModMetadata } from './metadata';
 
 function writeVpk(path: string): void {
     const header = Buffer.alloc(64);
@@ -38,6 +53,7 @@ function createGame(): { root: string; addons: string; grimoire: string } {
 describe('setModPriorityFolder failure atomicity', () => {
     beforeEach(() => {
         harness.userData = mkdtempSync(join(tmpdir(), 'priority-failure-userdata-'));
+        harness.failNextMigrate = false;
         saveMetadata({});
         vi.restoreAllMocks();
     });
@@ -101,6 +117,83 @@ describe('setModPriorityFolder failure atomicity', () => {
 
         expect(existsSync(source)).toBe(true);
         expect(getModMetadata(target.metaKey)?.priorityMod).toBe(true);
+    });
+
+    it('rolls back VPKs and chunks when reorderPriorityMods metadata migration fails', async () => {
+        const { root, grimoire } = createGame();
+        writeFileSync(join(root, 'game', 'citadel', 'gameinfo.gi'), 'GameInfo {}');
+        writeVpk(join(grimoire, 'pak05_dir.vpk'));
+        writeFileSync(join(grimoire, 'pak05_000.vpk'), 'chunk-a');
+        writeVpk(join(grimoire, 'pak06_dir.vpk'));
+        writeFileSync(join(grimoire, 'pak06_000.vpk'), 'chunk-b');
+        setModMetadata('grimoire/pak05_dir.vpk', { modName: 'Mod A', priorityMod: true });
+        setModMetadata('grimoire/pak06_dir.vpk', { modName: 'Mod B', priorityMod: true });
+        const mods = await scanMods(root);
+        const modA = mods.find((m) => m.metaKey === 'grimoire/pak05_dir.vpk')!;
+        const modB = mods.find((m) => m.metaKey === 'grimoire/pak06_dir.vpk')!;
+
+        harness.failNextMigrate = true;
+        await expect(reorderPriorityMods(root, [modB.id, modA.id])).rejects.toThrow('ENOSPC');
+
+        expect(readFileSync(join(grimoire, 'pak05_000.vpk'), 'utf8')).toBe('chunk-a');
+        expect(readFileSync(join(grimoire, 'pak06_000.vpk'), 'utf8')).toBe('chunk-b');
+        expect(getModMetadata('grimoire/pak05_dir.vpk')?.modName).toBe('Mod A');
+        expect(getModMetadata('grimoire/pak06_dir.vpk')?.modName).toBe('Mod B');
+    });
+
+    it('rejects a batch promotion atomically when Global capacity is insufficient', async () => {
+        const { root, addons, grimoire } = createGame();
+        writeFileSync(join(root, 'game', 'citadel', 'gameinfo.gi'), 'GameInfo {}');
+        const first = join(addons, 'pak01_dir.vpk');
+        const second = join(addons, 'pak02_dir.vpk');
+        writeVpk(first);
+        writeVpk(second);
+        // Leave only 1 free Global slot (pak99) while requesting 2 promotions.
+        for (let slot = 5; slot <= 98; slot++) {
+            writeVpk(join(grimoire, `pak${String(slot).padStart(2, '0')}_dir.vpk`));
+        }
+        const mods = await scanMods(root);
+        const a = mods.find((m) => m.path === first)!;
+        const b = mods.find((m) => m.path === second)!;
+
+        await expect(setModsPriorityFolder(root, [a.id, b.id], true)).rejects.toThrow(PRIORITY_LIMIT_MESSAGE);
+
+        expect(existsSync(first)).toBe(true);
+        expect(existsSync(second)).toBe(true);
+        expect(existsSync(join(grimoire, 'pak99_dir.vpk'))).toBe(false);
+        expect(getModMetadata(a.metaKey)?.priorityMod).toBeUndefined();
+        expect(getModMetadata(b.metaKey)?.priorityMod).toBeUndefined();
+    });
+
+    it('rolls back an earlier batch move if a later sibling fails to rename', async () => {
+        const { root, addons, grimoire } = createGame();
+        writeFileSync(join(root, 'game', 'citadel', 'gameinfo.gi'), 'GameInfo {}');
+        const first = join(addons, 'pak01_dir.vpk');
+        const second = join(addons, 'pak02_dir.vpk');
+        writeVpk(first);
+        writeVpk(second);
+        setModMetadata('pak01_dir.vpk', { modName: 'First' });
+        setModMetadata('pak02_dir.vpk', { modName: 'Second' });
+        const mods = await scanMods(root);
+        const a = mods.find((m) => m.path === first)!;
+        const b = mods.find((m) => m.path === second)!;
+
+        const origRename = fs.rename.bind(fs);
+        let calls = 0;
+        vi.spyOn(fs, 'rename').mockImplementation(async (from, to) => {
+            calls += 1;
+            if (calls === 2) throw Object.assign(new Error('second rename failed'), { code: 'EIO' });
+            return origRename(from, to);
+        });
+
+        await expect(setModsPriorityFolder(root, [a.id, b.id], true)).rejects.toThrow('second rename failed');
+
+        expect(existsSync(first)).toBe(true);
+        expect(existsSync(second)).toBe(true);
+        expect(existsSync(join(grimoire, 'pak05_dir.vpk'))).toBe(false);
+        expect(getModMetadata('pak01_dir.vpk')?.modName).toBe('First');
+        expect(getModMetadata('pak01_dir.vpk')?.priorityMod).toBeUndefined();
+        expect(getModMetadata('pak02_dir.vpk')?.priorityMod).toBeUndefined();
     });
 });
 // These tests use inert file placeholders; scanner behavior has its own fixtures.

@@ -635,5 +635,11 @@ describe('installed card menu mounting', () => {
     expect(clearItem).toBeDefined();
     await act(async () => clearItem!.click());
     expect(onSetPriority).toHaveBeenCalledExactlyOnceWith(false);
+
+    // When read-only (no onCommitPriority), tooltip must not advertise click-to-edit.
+    input = { ...input, mod: { ...input.mod, priorityMod: true }, onSetPriority, loadPosition: 1, loadCount: 3, onCommitPriority: undefined };
+    await act(async () => root.render(<ModCard {...input} />));
+    expect(host.textContent).toContain('installed.priority.hint');
+    expect(host.textContent).not.toContain('installed.priority.orderHint');
   });
 });

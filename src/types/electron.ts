@@ -1140,6 +1140,8 @@ export interface ElectronAPI {
      *  clear it. See Mod.priorityMod. Distinct from setModPriority, which sets
      *  a mod's pakNN slot within citadel/addons. */
     setModPriorityFolder: (modId: string, priority: boolean) => Promise<Mod>;
+    /** Atomically mark a batch of mods Global (or clear it) under one mutation lock. */
+    setModsPriorityFolder: (modIds: string[], priority: boolean) => Promise<Mod[]>;
     backfillGameBananaFileId: (
       modId: string,
       payload: { gameBananaFileId: number; fileDescription?: string; sourceFileName?: string }

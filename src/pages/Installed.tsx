@@ -157,7 +157,7 @@ import { UnknownFilterGuessModal, BulkUnknownFixModal } from '../components/inst
 import { type ImprintModalState, ImprintModal } from '../components/installed/imprint/ImprintModal';
 import { ImprintDetailsModal } from '../components/installed/imprint/ImprintDetailsModal';
 import { InstalledSkeleton } from '../components/installed/InstalledSkeleton';
-import { type ModEntry, type InstalledTag, type EntrySwapTarget, buildModEntries, isEntryEnabled, isEntryPriority, clampPriorityBandIndex, entrySortPriority, entryName, entrySearchText, entryPrimaryMod, entryDetailsAnchor, entryIsLocal, entryRemoval, entryHeroNames, entryTags, flattenEntries, entryRepresentativeId, entryDisabledPreferenceKey, buildCompactPriorityOrder } from '../lib/modEntries';
+import { type ModEntry, type InstalledTag, type EntrySwapTarget, buildModEntries, isEntryEnabled, isEntryPriority, clampPriorityBandIndex, spliceDraggedGroupOrder, entrySortPriority, entryName, entrySearchText, entryPrimaryMod, entryDetailsAnchor, entryIsLocal, entryRemoval, entryHeroNames, entryTags, flattenEntries, entryRepresentativeId, entryDisabledPreferenceKey, buildCompactPriorityOrder } from '../lib/modEntries';
 
 const installedToolbarIconClass = 'inline-flex h-[38px] w-[38px] shrink-0 cursor-pointer items-center justify-center rounded-lg border border-border bg-bg-secondary text-text-primary transition-colors hover:bg-bg-tertiary focus:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-50';
 
@@ -660,7 +660,7 @@ function InstalledPage({ viewportRef, toolbarRef }: {
     deleteMod,
     reorderMods,
     reorderPriorityMods,
-    setModPriorityFolder,
+    setModsPriorityFolder,
     editLocalMod,
     setLocalVariantGroup,
     setVariantLabel,
@@ -685,7 +685,7 @@ function InstalledPage({ viewportRef, toolbarRef }: {
     deleteMod: state.deleteMod,
     reorderMods: state.reorderMods,
     reorderPriorityMods: state.reorderPriorityMods,
-    setModPriorityFolder: state.setModPriorityFolder,
+    setModsPriorityFolder: state.setModsPriorityFolder,
     editLocalMod: state.editLocalMod,
     setLocalVariantGroup: state.setLocalVariantGroup,
     setModLockerHero: state.setModLockerHero,
@@ -2742,11 +2742,8 @@ function InstalledPage({ viewportRef, toolbarRef }: {
     }
   });
   const setEntryPriority = useStableCallback(async (entry: ModEntry, priority: boolean) => {
-    if (entry.kind === 'group') {
-      for (const variant of entry.variants) await setModPriorityFolder(variant.id, priority);
-    } else {
-      await setModPriorityFolder(entry.mod.id, priority);
-    }
+    const ids = entry.kind === 'group' ? entry.variants.map((variant) => variant.id) : [entry.mod.id];
+    await setModsPriorityFolder(ids, priority);
   });
   const fixUnknownEntry = useStableCallback((mod: Mod) => openUnknownModFix(mod, 'single'));
   // Bridge the later load-order handler through a stable callback.
@@ -3147,21 +3144,22 @@ function InstalledPage({ viewportRef, toolbarRef }: {
       entryRepresentativeId(sourceEntry),
       entryRepresentativeId(targetEntry),
       section,
-      draftKeys
+      draftKeys,
+      newIndex > oldIndex
     ).then(resetDragStateAfterDrop, resetDragStateAfterDrop);
   };
 
   /**
-   * Entry-aware drag reorder. Singles move one mod; groups move all their
-   * files as a block, keeping internal priority order. After the reshuffle
-   * we flatten back to a filename list and hand it to reorderMods, which
-   * renames pak##_ prefixes to lock in new priorities.
+   * Entry-aware drag reorder. Preserves the physical order of all untouched
+   * mods (including interleaved multi-variant groups) and splices only the
+   * dragged entry's enabled files to the target position.
    */
   const applyReorder = async (
     sourceId: string,
     targetId: string,
     section: DragSection,
-    draftKeys: string[]
+    draftKeys: string[],
+    placeAfter: boolean
   ): Promise<boolean> => {
     if (sourceId === targetId) return false;
     const entries = section === 'enabled' ? enabledEntries : disabledEntries;
@@ -3169,26 +3167,33 @@ function InstalledPage({ viewportRef, toolbarRef }: {
     const targetEntry = findEntryForModId(entries, targetId);
     if (!sourceEntry || !targetEntry || sourceEntry.key === targetEntry.key) return false;
 
-    const orderedEntries = orderEntriesByKeys(entries, draftKeys);
     if (section === 'disabled') {
+      const orderedEntries = orderEntriesByKeys(entries, draftKeys);
       const nextOrder = orderedEntries.map(entryDisabledPreferenceKey);
       writeStoredDisabledOrder(nextOrder);
       setDisabledOrder(nextOrder);
       return true;
     }
 
-    const next = flattenEntries(orderedEntries);
-    const prev = flattenEntries(entries);
-    if (next.length !== prev.length) return false;
-    const unchanged = next.every((m, i) => m.id === prev[i]?.id);
-    if (unchanged) return false;
+    const sourcePriority = isEntryPriority(sourceEntry);
+    const band = sourcePriority ? priorityByLoadOrder : numberedByLoadOrder;
+    const movedIds = new Set(
+      flattenEntries([sourceEntry])
+        .filter((mod) => mod.enabled && isPriorityMod(mod) === sourcePriority)
+        .map((mod) => mod.id)
+    );
+    const targetIds = new Set(
+      flattenEntries([targetEntry])
+        .filter((mod) => mod.enabled && isPriorityMod(mod) === sourcePriority)
+        .map((mod) => mod.id)
+    );
+    const next = spliceDraggedGroupOrder(band, movedIds, targetIds, placeAfter);
+    if (next.length !== band.length || next.every((m, i) => m.id === band[i]?.id)) {
+      return false;
+    }
 
-    if (isEntryPriority(sourceEntry)) {
-      const nextPriority = next.filter((m) => m.enabled && isPriorityMod(m));
-      const prevPriority = prev.filter((m) => m.enabled && isPriorityMod(m));
-      if (nextPriority.length !== prevPriority.length) return false;
-      if (nextPriority.every((m, i) => m.id === prevPriority[i]?.id)) return false;
-      await reorderPriorityMods(nextPriority.map((m) => m.id));
+    if (sourcePriority) {
+      await reorderPriorityMods(next.map((m) => m.id));
       return true;
     }
 

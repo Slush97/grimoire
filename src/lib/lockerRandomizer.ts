@@ -382,9 +382,11 @@ function planShuffleGroup(
   const poolKeyOf = scope === 'bucket' ? shufflePoolKey : shuffleSkinKey;
   // A random pick must not stop the launch on a safety prompt, so a disabled
   // file the gate is known to refuse is never a candidate. Unchecked files
-  // stay in: the gate decides those.
+  // stay in: the gate decides those. Global (priority-root) files are also
+  // excluded before grouping so a disabled Global variant in a legacy mixed
+  // submission can never be selected or enabled by a saved variant preference.
   const skins = groupLockerSkins(
-    mods.filter((mod) => mod.enabled || !mod.safety || mod.safety.trusted)
+    mods.filter((mod) => !mod.priorityMod && (mod.enabled || !mod.safety || mod.safety.trusted))
   );
   // A Global mod is pinned by construction: it lives in the priority root and
   // outranks everything, so offering it as a shuffle candidate is

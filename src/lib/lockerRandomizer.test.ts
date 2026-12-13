@@ -717,6 +717,21 @@ describe('planRandomization', () => {
       expect(plan.disableIds).not.toContain('glob');
     });
 
+    it('never enables a disabled Global variant through a saved file-specific variant preference', () => {
+      const normalVariant = mod({ id: 'norm', gameBananaId: 50, gameBananaFileId: 101, enabled: false, priority: 2 });
+      const globalVariant = mod({ id: 'glob-var', gameBananaId: 50, gameBananaFileId: 102, enabled: false, priority: 0, priorityMod: true });
+      const activeOther = mod({ id: 'other', gameBananaId: 51, gameBananaFileId: 201, enabled: true, priority: 1 });
+      const plan = planRandomization({
+        heroSkins: new Map([[1, [normalVariant, globalVariant, activeOther]]]),
+        heroIds: [1],
+        included: new Set(['gamebanana:50', 'gamebanana:51']),
+        variants: new Map([['gamebanana:50', { fileId: 102 }]]),
+        rng: fixedRng(0),
+      });
+      expect(plan.enableIds).toEqual(['norm']);
+      expect(plan.enableIds).not.toContain('glob-var');
+    });
+
     it('skips a bucket whose only opted-in mod is Global', () => {
       const globalBuckets = new Map<GlobalModType, Mod[]>([
         [

@@ -229,4 +229,35 @@ describe('reorderPriorityMods', () => {
       h.gameRunning = false;
     }
   });
+
+  it('allocates distinct slots when equal-priority Global files are reordered', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'priority-tie-'));
+    const dl = join(root, 'dl');
+    const folder = join(dl, ...GRIMOIRE);
+    const addons = join(dl, ...ADDONS);
+    h.userData = join(root, 'userdata');
+    for (const dir of [folder, addons, join(addons, '.disabled'), h.userData]) mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dl, 'game', 'citadel', 'gameinfo.gi'), 'GameInfo {}');
+    writeVpk(join(folder, 'pak05_dir.vpk'));
+    writeVpk(join(folder, 'pak05_alt_dir.vpk'));
+    writeVpk(join(folder, 'pak06_dir.vpk'));
+    setModMetadata('grimoire/pak05_dir.vpk', { modName: 'Base Five', priorityMod: true });
+    setModMetadata('grimoire/pak05_alt_dir.vpk', { modName: 'Alt Five', priorityMod: true });
+    setModMetadata('grimoire/pak06_dir.vpk', { modName: 'Untouched Six', priorityMod: true });
+
+    const before = await scanMods(dl);
+    const baseFive = before.find((m) => m.metaKey === 'grimoire/pak05_dir.vpk')!;
+    const altFive = before.find((m) => m.metaKey === 'grimoire/pak05_alt_dir.vpk')!;
+    await reorderPriorityMods(dl, [altFive.id, baseFive.id]);
+
+    const after = await scanMods(dl);
+    const first = after.find((m) => m.metaKey === 'grimoire/pak05_dir.vpk')!;
+    const sixth = after.find((m) => m.metaKey === 'grimoire/pak06_dir.vpk')!;
+    const seventh = after.find((m) => m.metaKey === 'grimoire/pak07_dir.vpk')!;
+    expect(first.priority).toBe(5);
+    expect(seventh.priority).toBe(7);
+    expect(getModMetadata(first.metaKey)?.modName).toBe('Alt Five');
+    expect(getModMetadata(sixth.metaKey)?.modName).toBe('Untouched Six');
+    expect(getModMetadata(seventh.metaKey)?.modName).toBe('Base Five');
+  });
 });

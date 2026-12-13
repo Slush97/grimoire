@@ -116,7 +116,7 @@ export default function PriorityEditor({
       ? t('installed.priorityEditor.chipAriaLabel', { value })
       : t('installed.lists.loadOrder', { value });
   const tooltipText = global
-    ? max > 1
+    ? editableCommit
       ? t('installed.priority.orderHint')
       : t('installed.priority.hint')
     : t('installed.priorityEditor.loadOrder');

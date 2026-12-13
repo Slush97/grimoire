@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Mod } from '../types/mod';
-import { buildEntrySwapTargets, buildModEntries, clampPriorityBandIndex, entryIsLocal, entrySortPriority, entryHeroNames, entryTags, entrySize, isEntryPriority, type ModEntry } from './modEntries';
+import { buildEntrySwapTargets, buildModEntries, clampPriorityBandIndex, entryIsLocal, entrySortPriority, entryHeroNames, entryTags, entrySize, isEntryPriority, spliceDraggedGroupOrder, type ModEntry } from './modEntries';
 import { buildCategoryPaths } from './categoryPaths';
 import type { InstalledTaxonomyContext } from './installedCardTaxonomy';
 
@@ -187,5 +187,22 @@ describe('priority band drag clamping', () => {
     const entries = [entry('g1', true), entry('n1'), entry('n2')];
     expect(clampPriorityBandIndex(entries, 0, 2)).toBe(0);
     expect(clampPriorityBandIndex(entries, 2, 0)).toBe(1);
+  });
+
+  it('follows the active representative for legacy mixed-placement groups', () => {
+    const activeNormal = { id: 'a', name: 'Mixed', fileName: 'pak01_dir.vpk', metaKey: 'pak01_dir.vpk', size: 10, priority: 1, enabled: true, installedAt: '', gameBananaId: 99 } as Mod;
+    const disabledGlobal = { id: 'b', name: 'Mixed', fileName: 'alt_dir.vpk', metaKey: 'alt_dir.vpk', size: 10, priority: 0, enabled: false, installedAt: '', gameBananaId: 99, priorityMod: true } as Mod;
+    const [grouped] = buildModEntries([activeNormal, disabledGlobal]);
+    expect(isEntryPriority(grouped)).toBe(false);
+  });
+
+  it('preserves untouched interleaved variants when dragging an unrelated card', () => {
+    const m = (id: string, priority: number) => ({ id, name: id, fileName: `${id}.vpk`, metaKey: `${id}.vpk`, size: 10, priority, enabled: true, installedAt: '' }) as Mod;
+    const physical = [m('A1', 1), m('B', 2), m('A2', 3), m('C', 4), m('D', 5)];
+    const movedD = spliceDraggedGroupOrder(physical, new Set(['D']), new Set(['C']), false);
+    expect(movedD.map((x) => x.id)).toEqual(['A1', 'B', 'A2', 'D', 'C']);
+
+    const movedA = spliceDraggedGroupOrder(physical, new Set(['A1', 'A2']), new Set(['C']), true);
+    expect(movedA.map((x) => x.id)).toEqual(['B', 'C', 'A1', 'A2', 'D']);
   });
 });

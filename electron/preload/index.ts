@@ -354,6 +354,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
         ipcRenderer.invoke('set-mod-ignore-updates', modId, ignore),
     setModPriorityFolder: (modId: string, priority: boolean) =>
         ipcRenderer.invoke('set-mod-priority-folder', modId, priority),
+    setModsPriorityFolder: (modIds: string[], priority: boolean) =>
+        ipcRenderer.invoke('set-mods-priority-folder', modIds, priority),
     backfillGameBananaFileId: (
         modId: string,
         payload: { gameBananaFileId: number; fileDescription?: string; sourceFileName?: string }

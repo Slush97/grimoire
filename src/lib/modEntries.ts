@@ -247,9 +247,54 @@ export function entryTags(entry: ModEntry, context?: InstalledTaxonomyContext): 
 }
 
 export function isEntryPriority(entry: ModEntry): boolean {
-  return entry.kind === 'single'
-    ? !!entry.mod.priorityMod
-    : !!(entry.active ?? entry.primary).priorityMod || entry.variants.some((variant) => !!variant.priorityMod);
+  if (entry.kind === 'single') {
+    return !!entry.mod.priorityMod || entry.mod.metaKey.startsWith('grimoire/');
+  }
+  // For enabled groups, follow the active representative so priority classification
+  // always agrees with entrySortPriority and load-order numbering even for legacy
+  // mixed-placement submissions.
+  if (entry.active) {
+    return !!entry.active.priorityMod || entry.active.metaKey.startsWith('grimoire/');
+  }
+  return entry.variants.some((variant) => !!variant.priorityMod || variant.metaKey.startsWith('grimoire/'));
+}
+
+/**
+ * Reorder one dragged group within a physical list of enabled mods without
+ * disturbing the relative order of untouched mods (including interleaved
+ * multi-variant groups). Moves only the dragged group's enabled files before
+ * the target group's first enabled file (moving earlier) or after its last
+ * enabled file (moving later).
+ */
+export function spliceDraggedGroupOrder(
+  physicalOrder: readonly Mod[],
+  movedIds: ReadonlySet<string>,
+  targetIds: ReadonlySet<string>,
+  placeAfter: boolean
+): Mod[] {
+  const moved = physicalOrder.filter((mod) => movedIds.has(mod.id));
+  if (moved.length === 0) return [...physicalOrder];
+  const remaining = physicalOrder.filter((mod) => !movedIds.has(mod.id));
+  let insertIndex = -1;
+  if (placeAfter) {
+    for (let i = remaining.length - 1; i >= 0; i--) {
+      if (targetIds.has(remaining[i].id)) {
+        insertIndex = i + 1;
+        break;
+      }
+    }
+  } else {
+    for (let i = 0; i < remaining.length; i++) {
+      if (targetIds.has(remaining[i].id)) {
+        insertIndex = i;
+        break;
+      }
+    }
+  }
+  if (insertIndex === -1) return [...physicalOrder];
+  const next = remaining.slice();
+  next.splice(insertIndex, 0, ...moved);
+  return next;
 }
 
 /**

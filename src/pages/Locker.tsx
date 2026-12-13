@@ -15,6 +15,8 @@ import {
 import { getActiveDeadlockPath, shouldBlurNsfw } from '../lib/appSettings';
 import { generalPropModel } from '../lib/categoryPaths';
 import { modRestoreKey } from '../lib/soloRestore';
+import { installedVariantGroupKey } from '../lib/localVariantEligibility';
+import { visibleInstalledMods } from '../lib/visibleMods';
 import { getAssetPath } from '../lib/assetPath';
 import { shakeElement } from '../lib/shakeElement';
 import HeroSkinsPanel, { SkinLoadOrderStrip } from '../components/locker/HeroSkinsPanel';
@@ -246,7 +248,7 @@ function FacetSheenDefs() {
 export default function Locker() {
   const [heroViewport, setHeroViewport] = useState<HTMLDivElement | null>(null);
   const { t } = useTranslation();
-  const { settings, mods, modsLoading, modsError, loadSettings, loadMods, toggleMod, reorderMods, reorderPriorityMods, deleteMods, setModPriorityFolder, setBrowseUi, setLockerHeroName, lockerModImages, lockerHideHeroName, lockerModThumbnails, lockerThumbHideHeroName, loadLockerModImages, shuffleOnLaunch, setShuffleOnLaunch, shuffleIncluded, toggleShuffleIncluded, shuffleVariants, setShuffleVariant } =
+  const { settings, mods, modsLoading, modsError, loadSettings, loadMods, toggleMod, reorderMods, reorderPriorityMods, deleteMods, setModsPriorityFolder, setBrowseUi, setLockerHeroName, lockerModImages, lockerHideHeroName, lockerModThumbnails, lockerThumbHideHeroName, loadLockerModImages, shuffleOnLaunch, setShuffleOnLaunch, shuffleIncluded, toggleShuffleIncluded, shuffleVariants, setShuffleVariant } =
     useAppStore(useShallow((s) => ({
       settings: s.settings,
       mods: s.mods,
@@ -258,7 +260,7 @@ export default function Locker() {
       reorderMods: s.reorderMods,
       reorderPriorityMods: s.reorderPriorityMods,
       deleteMods: s.deleteMods,
-      setModPriorityFolder: s.setModPriorityFolder,
+      setModsPriorityFolder: s.setModsPriorityFolder,
       setBrowseUi: s.setBrowseUi,
       setLockerHeroName: s.setLockerHeroName,
       lockerModImages: s.lockerModImages,
@@ -541,24 +543,25 @@ export default function Locker() {
   const heroSounds = useMemo(() => {
     return groupModsByCategory(lockerSounds, baseHeroList);
   }, [lockerSounds, baseHeroList]);
+  const visibleMods = useMemo(() => visibleInstalledMods(mods), [mods]);
   const priorityMods = useMemo(
     () =>
-      mods
+      visibleMods
         .filter((mod) => !!mod.priorityMod)
         .sort((a, b) => {
           if (a.enabled !== b.enabled) return a.enabled ? -1 : 1;
           if (a.enabled) return modLoadOrder(a) - modLoadOrder(b);
           return a.name.localeCompare(b.name);
         }),
-    [mods]
+    [visibleMods]
   );
   const otherMods = useMemo(() => {
     const assigned = new Set([
       ...[...heroMods.map.values(), ...heroSounds.map.values()].flat().map(mod => mod.id),
       ...GLOBAL_MOD_TYPE_ORDER.flatMap(type => globalGroups[type].map(mod => mod.id)),
     ]);
-    return mods.filter(mod => !assigned.has(mod.id));
-  }, [mods, heroMods, heroSounds, globalGroups]);
+    return visibleMods.filter(mod => !assigned.has(mod.id));
+  }, [visibleMods, heroMods, heroSounds, globalGroups]);
   const globalCount = useMemo(
     () => new Set([
       ...GLOBAL_MOD_TYPE_ORDER.flatMap(type => globalGroups[type].map(mod => mod.id)),
@@ -575,8 +578,11 @@ export default function Locker() {
       + (otherMods.length > 0 ? 1 : 0),
     [globalGroups, priorityMods.length, otherMods.length, cursorPackCount]
   );
-  const expandLocalGroupIds = (modIds: readonly string[], priority: boolean): string[] => {
-    const live = useAppStore.getState().mods;
+  // Expand any selected mod to its full variant group (both GameBanana and
+  // local groups) over visible mods so Locker never splits a group's Global
+  // placement or touches absorbed merge sources.
+  const expandVariantGroupIds = (modIds: readonly string[], priority: boolean): string[] => {
+    const live = visibleInstalledMods(useAppStore.getState().mods);
     const byId = new Map(live.map((mod) => [mod.id, mod]));
     const seen = new Set<string>();
     const expanded: string[] = [];
@@ -588,9 +594,10 @@ export default function Locker() {
     for (const id of modIds) {
       const mod = byId.get(id);
       if (!mod) continue;
-      if (mod.localGroupId) {
+      const groupKey = installedVariantGroupKey(mod);
+      if (groupKey) {
         for (const sibling of live) {
-          if (sibling.localGroupId === mod.localGroupId) push(sibling);
+          if (installedVariantGroupKey(sibling) === groupKey) push(sibling);
         }
       } else {
         push(mod);
@@ -599,11 +606,13 @@ export default function Locker() {
     return expanded;
   };
   const addModsToGlobal = async (modIds: string[]) => {
-    for (const modId of expandLocalGroupIds(modIds, true)) await setModPriorityFolder(modId, true);
+    const ids = expandVariantGroupIds(modIds, true);
+    if (ids.length > 0) await setModsPriorityFolder(ids, true);
   };
   const removeModFromGlobal = async (modId: string) => {
     try {
-      for (const targetId of expandLocalGroupIds([modId], false)) await setModPriorityFolder(targetId, false);
+      const ids = expandVariantGroupIds([modId], false);
+      if (ids.length > 0) await setModsPriorityFolder(ids, false);
     } catch (err) {
       showToast(err instanceof Error ? err.message : String(err), { tone: 'error', duration: 4000 });
     }
@@ -1456,7 +1465,7 @@ export default function Locker() {
 
       {globalPickerOpen && (
         <GlobalModPicker
-          mods={mods}
+          mods={visibleMods}
           hideNsfwPreviews={shouldBlurNsfw(settings)}
           onClose={() => setGlobalPickerOpen(false)}
           onConfirm={addModsToGlobal}
