@@ -477,6 +477,98 @@ describe('overrides', () => {
 });
 
 describe('game-update wipe recovery', () => {
+    const withoutMarkers = (input: string) => input
+        .split('\n')
+        .filter(line => !line.includes('Grimoire Performance Config') && !line.includes('[grimoire-perf]'))
+        .map(line => line.replace(/\s*\/\/ grimoire-perf (?:added|was .*?)\s*$/, ''))
+        .join('\n');
+
+    it('keeps manual ConVars unmanaged after Grimoire comments are stripped', () => {
+        applyPerformanceConfig(gameRoot, { presetId: 'sqooky-default' });
+        const unmarked = withoutMarkers(read())
+            .replace(/\bConVars\b/, '"ConVars"')
+            .replace('r_ssao', '/* a brace } in a comment */ "r_ssao"');
+        write(unmarked);
+        expect(getPerformanceConfigStatus(gameRoot)).toMatchObject({
+            state: 'unmanaged', unmanagedConvarsMatch: true,
+        });
+        expect(reapplyWipedPerformanceConfig(gameRoot).state).toBe('unmanaged');
+        expect(read()).toBe(unmarked);
+    });
+
+    it('does not offer destructive recovery for a different hand-edited file', () => {
+        applyPerformanceConfig(gameRoot, { presetId: 'sqooky-default' });
+        const custom = STOCK.replace(/ConVars(\s*)\{/, 'ConVars$1{\n custom_fps_var "75"');
+        write(custom);
+        expect(getPerformanceConfigStatus(gameRoot)).toMatchObject({
+            state: 'unmanaged', unmanagedConvarsMatch: false,
+        });
+        expect(reapplyWipedPerformanceConfig(gameRoot).state).toBe('unmanaged');
+        expect(read()).toBe(custom);
+    });
+
+    it('ignores commented-out setting examples when the live values reverted', () => {
+        applyPerformanceConfig(gameRoot, { presetId: 'sqooky-default' });
+        write(STOCK.replace(/ConVars(\s*)\{/, 'ConVars$1{\n // r_ssao "0"'));
+        expect(getPerformanceConfigStatus(gameRoot).state).toBe('wiped');
+    });
+
+    it('keeps valid quoted ConVars with duplicate keys or #base unmanaged instead of offering backup restore', () => {
+        applyPerformanceConfig(gameRoot, { presetId: 'sqooky-default' });
+        const duplicated = withoutMarkers(read())
+            .replace(/\bConVars\b/, '"ConVars"')
+            .replace(/"ConVars"(\s*)\{/, '"ConVars"$1{\n\tr_ssao "0"');
+        write(duplicated);
+        expect(getPerformanceConfigStatus(gameRoot)).toMatchObject({
+            state: 'unmanaged', unmanagedConvarsMatch: false,
+        });
+        expect(getPerformanceConfigStatus(gameRoot).canRestoreBackup).toBeUndefined();
+        expect(reapplyWipedPerformanceConfig(gameRoot).state).toBe('unmanaged');
+        expect(read()).toBe(duplicated);
+
+        const withBase = `#base "gameinfo_base.gi"\n${STOCK.replace(/\bConVars\b/, '"ConVars"')}`;
+        write(withBase);
+        expect(getPerformanceConfigStatus(gameRoot)).toMatchObject({
+            state: 'unmanaged', unmanagedConvarsMatch: false,
+        });
+        expect(getPerformanceConfigStatus(gameRoot).canRestoreBackup).toBeUndefined();
+    });
+
+    it('does not offer a broken reapply when stock ConVars uses a quoted section header', () => {
+        applyPerformanceConfig(gameRoot, { presetId: 'sqooky-default' });
+        const quotedStock = STOCK.replace(/\bConVars\b/, '"ConVars"');
+        write(quotedStock);
+        expect(getPerformanceConfigStatus(gameRoot)).toMatchObject({
+            state: 'unmanaged', unmanagedConvarsMatch: false,
+        });
+        expect(reapplyWipedPerformanceConfig(gameRoot).state).toBe('unmanaged');
+    });
+
+    it('does not confirm unmanaged match when a baseline-equal preset value or custom pin changed', () => {
+        // Pre-seed backup with r_ssao "0" matching the preset value, then modify r_ssao to "1".
+        write(STOCK.replace(/ConVars(\s*)\{/, 'ConVars$1{\n\tr_ssao "0"'));
+        applyPerformanceConfig(gameRoot, { presetId: 'sqooky-default' });
+        setPerformanceConvarOverride(gameRoot, 'my_custom_pin', '42');
+
+        const edited = withoutMarkers(read()).replace(/r_ssao\s+"0"/, 'r_ssao "1"');
+        write(edited);
+        expect(getPerformanceConfigStatus(gameRoot)).toMatchObject({
+            state: 'unmanaged', unmanagedConvarsMatch: false,
+        });
+
+        // Reapply cleanly and strip only the custom pin.
+        write(STOCK.replace(/ConVars(\s*)\{/, 'ConVars$1{\n\tr_ssao "0"'));
+        applyPerformanceConfig(gameRoot, { presetId: 'sqooky-default' });
+        const pinRemoved = withoutMarkers(read())
+            .split('\n')
+            .filter(line => !line.includes('my_custom_pin'))
+            .join('\n');
+        write(pinRemoved);
+        expect(getPerformanceConfigStatus(gameRoot)).toMatchObject({
+            state: 'unmanaged', unmanagedConvarsMatch: false,
+        });
+    });
+
     it('detects a wipe and re-layers saved overrides on reapply', () => {
         applyPerformanceConfig(gameRoot, { presetId: 'sqooky-default' });
         const line = read()

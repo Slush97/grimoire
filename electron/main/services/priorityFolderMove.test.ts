@@ -16,7 +16,7 @@
  * until the first time the user toggles it off and on.
  */
 import { describe, it, expect, beforeAll, vi } from 'vitest';
-import { mkdtempSync, mkdirSync, writeFileSync, existsSync, readdirSync } from 'fs';
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, existsSync, readdirSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 
@@ -31,7 +31,9 @@ vi.mock('./launch', () => ({
 }));
 
 import { healModFolders, scanMods, setModPriorityFolder, disableMod, enableMod } from './mods';
-import { getModMetadata } from './metadata';
+import { getModMetadata, setModMetadata } from './metadata';
+import { getGameinfoStatus } from './system';
+import { findSearchPathsBlock, hasActivePath } from './gameinfoSearchPaths';
 
 /** A VPK header the scanner accepts, padded so the file has a plausible size. */
 function writeVpk(path: string): void {
@@ -165,6 +167,29 @@ describe('setModPriorityFolder', () => {
 
     await healModFolders(dl);
     expect(getModMetadata('grimoire/pak06_dir.vpk')?.priorityMod).toBe(true);
+  });
+
+  it('mounts citadel/grimoire in gameinfo.gi when re-enabling a legacy priority mod on an addons-only install', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'prio-mount-'));
+    const addonsOnlyDl = join(root, 'dl');
+    const addons = join(addonsOnlyDl, ...ADDONS);
+    const disabled = join(addons, '.disabled');
+    mkdirSync(disabled, { recursive: true });
+    const addonsOnlyGameinfo = `"GameInfo"\n{\n\t"FileSystem"\n\t{\n\t\t"SearchPaths"\n\t\t{\n\t\t\tGame\t\tcitadel/addons\n\t\t\tMod\t\tcitadel\n\t\t\tWrite\t\tcitadel\n\t\t\tGame\t\tcitadel\n\t\t\tWrite\t\tcore\n\t\t\tMod\t\tcore\n\t\t\tGame\t\tcore\n\t\t\tGame_UILanguage\tcitadel_*LANGUAGE*\n\t\t\tGame_LowViolence\tcitadel_lv\n\t\t}\n\t}\n}\n`;
+    const gameinfoPath = join(addonsOnlyDl, 'game', 'citadel', 'gameinfo.gi');
+    writeFileSync(gameinfoPath, addonsOnlyGameinfo);
+    writeVpk(join(disabled, 'legacy_hud_dir.vpk'));
+    setModMetadata('legacy_hud_dir.vpk', { priorityMod: true });
+
+    expect(getGameinfoStatus(addonsOnlyDl).configured).toBe(true);
+    expect(getGameinfoStatus(addonsOnlyDl, { requireGrimoireMount: true }).configured).toBe(false);
+
+    const [disabledMod] = await scanMods(addonsOnlyDl);
+    const enabled = await enableMod(addonsOnlyDl, disabledMod.id);
+    expect(enabled.metaKey).toBe('grimoire/pak05_dir.vpk');
+    const body = findSearchPathsBlock(readFileSync(gameinfoPath, 'utf-8'))!.body;
+    expect(hasActivePath(body, 'citadel/grimoire')).toBe(true);
+    expect(getGameinfoStatus(addonsOnlyDl, { requireGrimoireMount: true }).configured).toBe(true);
   });
 });
 // These tests use inert file placeholders; scanner behavior has its own fixtures.

@@ -248,7 +248,9 @@ export interface PerformancePresetSummary {
 /** State of the applied performance preset in gameinfo.gi.
  *  'wiped' means it was applied before but a game update reset the file. */
 export interface PerformanceConfigStatus {
-    state: 'not-applied' | 'applied' | 'wiped' | 'error';
+    state: 'not-applied' | 'applied' | 'unmanaged' | 'wiped' | 'error';
+    /** The unmarked file still contains the last preset’s expected ConVars. */
+    unmanagedConvarsMatch?: boolean;
     /** Which preset the file's marker names; null when nothing is applied. */
     appliedPresetId?: string | null;
     appliedVersion: string | null;
