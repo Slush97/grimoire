@@ -406,6 +406,15 @@ describe('PerformanceConfigCard', () => {
       expect(host.textContent).not.toContain('performance.notice.update');
     });
 
+    it('explains unmarked live settings without suggesting a restore', async () => {
+      status = { ...NOT_APPLIED, state: 'unmanaged', unmanagedConvarsMatch: true };
+      await render();
+      expect(host.textContent).toContain('performance.notice.unmanaged');
+      expect(host.textContent).not.toContain('performance.notice.wiped');
+      expect(host.textContent).not.toContain('performance.restore');
+      expect(api.reapplyWipedPerformanceConfig).not.toHaveBeenCalled();
+    });
+
     it('restores exactly what a game update removed', async () => {
       status = { ...NOT_APPLIED, state: 'wiped', appliedPresetId: 'sqooky-default' };
       await render();
