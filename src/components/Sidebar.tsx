@@ -43,6 +43,14 @@ import {
 
 import { shouldBlurNsfw } from '../lib/appSettings';
 import { getAssetPath } from '../lib/assetPath';
+import {
+  advanceDiscoverLastSeen,
+  countUnseenProfiles,
+  newestProfileCreatedAt,
+  readDiscoverLastSeen,
+  shouldCheckDiscoverBadgeOnStart,
+  writeDiscoverLastSeen,
+} from '../lib/discoverNotifications';
 import { rollMemeTooltip } from '../lib/easterEggs';
 import { DEFAULT_SIDEBAR_HERO, getSidebarHeroImageStyle, getHeroRenderPath, resolveAppearanceBg } from '../lib/lockerUtils';
 import { useAppStore } from '../stores/appStore';
@@ -56,8 +64,6 @@ import { SidebarActiveBackdrop, SurfaceBackdrop } from './sidebar/surfaceArt';
 const COLLAPSED_KEY = 'grimoire:sidebar-collapsed';
 const LAUNCH_MODE_KEY = 'grimoire:launch-mode';
 const LABEL_TRANSITION_MS = 180;
-const DISCOVER_LAST_SEEN_KEY = 'grimoire:discover:last-seen-created-at';
-const DISCOVER_BADGE_POLL_MS = 2 * 60 * 1000;
 const PREVIEW_VOLUME_HIDE_DELAY_MS = 60 * 1000;
 const GRIMOIRE_TITLE_ICON = getAssetPath('/grimoire-title-icon.svg');
 const LAUNCH_MODDED_BG = getAssetPath('/locker/launch-modded-bg.webp');
@@ -78,35 +84,12 @@ function readLaunchModePreference(): LaunchMode {
   return localStorage.getItem(LAUNCH_MODE_KEY) === 'vanilla' ? 'vanilla' : 'modded';
 }
 
-function readDiscoverLastSeen(): number | null {
-  try {
-    const raw = localStorage.getItem(DISCOVER_LAST_SEEN_KEY);
-    if (!raw) return null;
-    const value = Number(raw);
-    return Number.isFinite(value) && value > 0 ? value : null;
-  } catch {
-    return null;
-  }
-}
-
-function writeDiscoverLastSeen(createdAt: number): void {
-  try {
-    localStorage.setItem(DISCOVER_LAST_SEEN_KEY, String(createdAt));
-  } catch {
-    /* quota / private mode */
-  }
-}
-
 function writeSidebarWidthVariable(collapsed: boolean): void {
   if (typeof document === 'undefined') return;
   document.documentElement.style.setProperty(
     '--grimoire-sidebar-width',
     collapsed ? '4rem' : '14rem'
   );
-}
-
-function newestCreatedAt(profiles: Array<{ created_at: number }>): number {
-  return profiles.reduce((latest, profile) => Math.max(latest, profile.created_at), 0);
 }
 
 function formatBadgeCount(count: number): string {
@@ -358,10 +341,20 @@ export default function Sidebar() {
   // the whole `settings` object inside would make the callback churn on every
   // unrelated settings change.
   const blurNsfw = shouldBlurNsfw(settings);
+  const discoverActiveRef = useRef(discoverActive);
+  const latestDiscoverCreatedAtRef = useRef(0);
 
+  // Check for unseen Discover profiles once on startup (or when social / NSFW
+  // preference toggles), with no background polling interval. Users can
+  // refresh manually inside Discover.
   const refreshDiscoverNotifications = useCallback(async () => {
-    if (!settings?.experimentalSocial) {
+    const enabled = Boolean(settings?.experimentalSocial);
+    if (!enabled) {
       setDiscoverNotificationCount(0);
+      return;
+    }
+
+    if (!shouldCheckDiscoverBadgeOnStart({ enabled, discoverActive: discoverActiveRef.current })) {
       return;
     }
 
@@ -371,14 +364,15 @@ export default function Sidebar() {
         hideNsfw: blurNsfw,
         page: 1,
       });
-      const newest = newestCreatedAt(res.profiles);
+      const newest = newestProfileCreatedAt(res.profiles);
       if (!newest) {
         setDiscoverNotificationCount(0);
         return;
       }
+      latestDiscoverCreatedAtRef.current = Math.max(latestDiscoverCreatedAtRef.current, newest);
 
-      if (discoverActive) {
-        writeDiscoverLastSeen(newest);
+      if (discoverActiveRef.current) {
+        advanceDiscoverLastSeen(newest);
         setDiscoverNotificationCount(0);
         return;
       }
@@ -390,13 +384,11 @@ export default function Sidebar() {
         return;
       }
 
-      setDiscoverNotificationCount(
-        res.profiles.filter((profile) => profile.created_at > lastSeen).length
-      );
+      setDiscoverNotificationCount(countUnseenProfiles(res.profiles, lastSeen));
     } catch {
       // Keep the previous badge value during transient social API failures.
     }
-  }, [discoverActive, settings?.experimentalSocial, blurNsfw]);
+  }, [settings?.experimentalSocial, blurNsfw]);
 
   useEffect(() => {
     void refreshConflictCount();
@@ -409,7 +401,13 @@ export default function Sidebar() {
   }, [refreshConflictCount]);
 
   useEffect(() => {
-    if (discoverActive) setDiscoverNotificationCount(0);
+    discoverActiveRef.current = discoverActive;
+    if (discoverActive) {
+      if (latestDiscoverCreatedAtRef.current > 0) {
+        advanceDiscoverLastSeen(latestDiscoverCreatedAtRef.current);
+      }
+      setDiscoverNotificationCount(0);
+    }
   }, [discoverActive]);
 
   useEffect(() => {
@@ -419,8 +417,6 @@ export default function Sidebar() {
     }
 
     void refreshDiscoverNotifications();
-    const interval = window.setInterval(refreshDiscoverNotifications, DISCOVER_BADGE_POLL_MS);
-    return () => window.clearInterval(interval);
   }, [refreshDiscoverNotifications, settings?.experimentalSocial]);
 
   useEffect(() => {
