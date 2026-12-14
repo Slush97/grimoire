@@ -1,12 +1,13 @@
 # Stable and Nightly updates
 
 Settings > Updates selects the update channel. Stable is the default. Choosing
-Nightly saves the preference and immediately checks for the newest successful
-main build. Users still choose when to download and install it.
+Nightly saves the preference and immediately checks both official stable
+releases and main-branch nightlies, offering whichever is newer. Users still
+choose when to download and install it.
 
 To verify a fix, ask the reporter to select Nightly and install the offered
-update. The installed version includes its build time and commit hash, so it
-can be included in the follow-up report.
+update. Nightly builds include their build time and commit hash in the version,
+so it can be included in the follow-up report.
 
 Switching back to Stable checks for the current official release. An installed
 nightly can return to that release even when its version is lower. Switching
@@ -24,9 +25,12 @@ stable APT, AUR or Flatpak repositories.
 
 `nightly.yml` runs every two hours, or on demand from the Actions tab. It
 packages main's head commit on Windows, Linux and Apple Silicon macOS using
-`package.yml`, also used by stable releases. A scheduled run is skipped when
-that commit is already the published nightly or hasn't passed main CI yet. The
-manual trigger fails instead of skipping when CI hasn't passed.
+`package.yml`, also used by stable releases. A run is skipped when that commit
+is already the published nightly, has no changes outside `flatpak/` since the
+latest published stable release, or hasn't passed main CI yet. When a release's
+`flatpak-publish` commit lands on top of a checked commit, the workflow accepts
+its parent's main CI run. The manual trigger fails instead of skipping when CI
+hasn't passed.
 
 The nightly version is the next patch after package.json, followed by
 `-nightly.<UTC build time>.<workflow run number>.g<commit>`. For example,

@@ -4,6 +4,7 @@ import type { UpdateInfo } from 'electron-updater';
 import { app, BrowserWindow } from 'electron';
 import log from 'electron-log';
 import { loadSettings, saveSettings } from './settings';
+import { applyFeedConfig, checkNightlyFeeds } from './updaterChannels';
 import type { AppSettings, UpdateChannel } from '../../../src/types/mod';
 
 export type InstallSource = 'managed' | 'appimage' | 'standard' | 'manual';
@@ -99,6 +100,7 @@ const emptyStatus = (): UpdateStatus => ({
 let currentStatus = emptyStatus();
 let activeChannel: UpdateChannel = 'stable';
 let checkPromise: Promise<UpdateInfo | null> | null = null;
+let suppressCheckEvents = false;
 
 function errorCode(error: unknown): string | null {
     if (!error || typeof error !== 'object' || !('code' in error)) return null;
@@ -123,14 +125,18 @@ export function syncUpdaterWithSettings(): void {
         autoUpdater.autoInstallOnAppQuit = false;
         currentStatus = emptyStatus();
         activeChannel = channel;
+    } else if (checkPromise || currentStatus.checking) {
+        // An unrelated preference save (via set-settings) must not overwrite
+        // the temporary feed config of an in-flight nightly/stable probe.
+        return;
     }
-    autoUpdater.channel = channel === 'nightly' ? 'nightly' : 'latest';
-    autoUpdater.allowPrerelease = channel === 'nightly';
-    // The channel setter enables downgrades implicitly. Restrict them to the
-    // explicit return from an installed nightly to the current stable release.
+    // Restrict downgrades to the explicit return from an installed nightly to
+    // the current stable release.
     const installedNightly = app.getVersion().includes('-nightly.');
-    autoUpdater.allowDowngrade = channel === 'stable' && installedNightly;
-    autoUpdater.fullChangelog = channel === 'stable' && !installedNightly;
+    applyFeedConfig(autoUpdater, channel, {
+        allowDowngrade: channel === 'stable' && installedNightly,
+        fullChangelog: channel === 'stable' && !installedNightly,
+    });
     if (changed) sendStatusToRenderer();
 }
 
@@ -172,11 +178,13 @@ export function initUpdater(window: BrowserWindow) {
     }
 
     autoUpdater.on('checking-for-update', () => {
+        if (suppressCheckEvents) return;
         currentStatus = { ...currentStatus, checking: true, error: null, errorCode: null };
         sendStatusToRenderer();
     });
 
     autoUpdater.on('update-available', (info: UpdateInfo) => {
+        if (suppressCheckEvents) return;
         currentStatus = {
             ...currentStatus,
             checked: true,
@@ -189,6 +197,7 @@ export function initUpdater(window: BrowserWindow) {
     });
 
     autoUpdater.on('update-not-available', () => {
+        if (suppressCheckEvents) return;
         currentStatus = {
             ...currentStatus,
             checked: true,
@@ -223,6 +232,7 @@ export function initUpdater(window: BrowserWindow) {
     });
 
     autoUpdater.on('error', (error) => {
+        if (suppressCheckEvents) return;
         currentStatus = {
             ...currentStatus,
             checking: false,
@@ -252,6 +262,60 @@ export async function checkForUpdates(): Promise<UpdateInfo | null> {
 }
 
 async function performUpdateCheck(): Promise<UpdateInfo | null> {
+    if (activeChannel === 'nightly') {
+        currentStatus = { ...currentStatus, checking: true, error: null, errorCode: null };
+        sendStatusToRenderer();
+        suppressCheckEvents = true;
+        try {
+            const result = await checkNightlyFeeds(autoUpdater, (msg, err) => log.warn(msg, err));
+            if (result === null) {
+                currentStatus = { ...currentStatus, checking: false };
+                sendStatusToRenderer();
+                return null;
+            }
+            if (result.isUpdateAvailable) {
+                currentStatus = {
+                    ...currentStatus,
+                    checked: true,
+                    checking: false,
+                    available: true,
+                    olderStable: false,
+                    error: null,
+                    errorCode: null,
+                    updateInfo: forActiveChannel(result.updateInfo),
+                };
+            } else {
+                currentStatus = {
+                    ...currentStatus,
+                    checked: true,
+                    checking: false,
+                    available: false,
+                    olderStable: false,
+                    error: null,
+                    errorCode: null,
+                    updateInfo: null,
+                };
+            }
+            sendStatusToRenderer();
+            return result.updateInfo;
+        } catch (error) {
+            log.error('Error checking for updates:', error);
+            currentStatus = {
+                ...currentStatus,
+                checking: false,
+                available: false,
+                olderStable: false,
+                updateInfo: null,
+                error: error instanceof Error ? error.message : String(error),
+                errorCode: errorCode(error),
+            };
+            sendStatusToRenderer();
+            throw error;
+        } finally {
+            suppressCheckEvents = false;
+        }
+    }
+
     try {
         const result = await autoUpdater.checkForUpdates();
         return result?.updateInfo ?? null;

@@ -21,9 +21,13 @@ jobs:
       build: ${{ steps.meta.outputs.build }}
       sha: ${{ steps.meta.outputs.sha }}
       previous: ${{ steps.meta.outputs.previous }}
+      latest_stable: ${{ steps.meta.outputs.latest_stable }}
       version: ${{ steps.meta.outputs.version }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          fetch-tags: true
       - uses: actions/setup-node@v7
         with:
           node-version: 24
@@ -35,15 +39,45 @@ jobs:
         run: |
           set -euo pipefail
           HEAD_SHA="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)"
-          PREVIOUS="$(gh api "repos/$GITHUB_REPOSITORY/releases" --jq '[.[] | select(.prerelease and (.draft | not) and (.tag_name | test("^v[0-9]+\\.[0-9]+\\.[0-9]+-nightly\\.")))][0].target_commitish // ""')"
+          RELEASES_JSON="$(gh api "repos/$GITHUB_REPOSITORY/releases")"
+          PREVIOUS="$(printf '%s' "$RELEASES_JSON" | jq -r '[.[] | select(.prerelease and (.draft | not) and (.tag_name | test("^v[0-9]+\\.[0-9]+\\.[0-9]+-nightly\\.")))][0].target_commitish // ""')"
           if [ "$NIGHTLY_SHA" != "$HEAD_SHA" ] || [ "$NIGHTLY_SHA" = "$PREVIOUS" ]; then
             echo "build=false" >> "$GITHUB_OUTPUT"
             echo "Skipping an outdated or already published commit."
             exit 0
           fi
+          # Nightly users receive official stable releases directly, so skip
+          # building a redundant nightly when main has no changes outside
+          # flatpak/ since the latest published stable release.
+          LATEST_STABLE_TAG="$(printf '%s' "$RELEASES_JSON" | jq -r '[.[] | select((.prerelease | not) and (.draft | not))][0].tag_name // ""')"
+          LATEST_STABLE_SHA=""
+          if [ -n "$LATEST_STABLE_TAG" ]; then
+            LATEST_STABLE_SHA="$(git rev-parse --verify "refs/tags/$LATEST_STABLE_TAG^{commit}" 2>/dev/null || gh api "repos/$GITHUB_REPOSITORY/commits/$LATEST_STABLE_TAG" --jq .sha)"
+            if git merge-base --is-ancestor "$LATEST_STABLE_SHA" "$NIGHTLY_SHA" 2>/dev/null && \
+               [ -z "$(git diff --no-renames --name-only "$LATEST_STABLE_SHA" "$NIGHTLY_SHA" -- . ':!flatpak/')" ]; then
+              echo "build=false" >> "$GITHUB_OUTPUT"
+              echo "Skipping: main has no changes outside flatpak/ since $LATEST_STABLE_TAG."
+              exit 0
+            fi
+          fi
           # A scheduled run can land while main's CI is still going; it skips and
           # the next tick retries. A manual run fails so the cause is visible.
           CHECKED="$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs" -f head_sha="$NIGHTLY_SHA" -f branch=main -f status=success --jq '[.workflow_runs[] | select(.event == "push") ] | length')"
+          if [ "$CHECKED" = "0" ]; then
+            # release.yml's flatpak-publish pushes manifest bumps with
+            # GITHUB_TOKEN, which does not trigger ci.yml. If a commit lands on
+            # main during a release and flatpak-publish commits on top of it,
+            # accept the parent's CI result only when HEAD is a single-parent
+            # commit touching flatpak/ alone.
+            read -r -a PARENTS < <(git rev-list --parents -n 1 "$NIGHTLY_SHA")
+            if [ "${#PARENTS[@]}" -eq 2 ]; then
+              PARENT_SHA="${PARENTS[1]}"
+              if [ -n "$(git diff --no-renames --name-only "$PARENT_SHA" "$NIGHTLY_SHA")" ] && \
+                 [ -z "$(git diff --no-renames --name-only "$PARENT_SHA" "$NIGHTLY_SHA" -- . ':!flatpak/')" ]; then
+                CHECKED="$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs" -f head_sha="$PARENT_SHA" -f branch=main -f status=success --jq '[.workflow_runs[] | select(.event == "push") ] | length')"
+              fi
+            fi
+          fi
           if [ "$CHECKED" = "0" ]; then
             echo "This main commit has not passed CI."
             if [ "$GITHUB_EVENT_NAME" = "schedule" ]; then
@@ -56,6 +90,7 @@ jobs:
           echo "build=true" >> "$GITHUB_OUTPUT"
           echo "sha=$NIGHTLY_SHA" >> "$GITHUB_OUTPUT"
           echo "previous=$PREVIOUS" >> "$GITHUB_OUTPUT"
+          echo "latest_stable=$LATEST_STABLE_SHA" >> "$GITHUB_OUTPUT"
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
 
   build:
@@ -82,6 +117,7 @@ jobs:
         with:
           ref: ${{ needs.prepare.outputs.sha }}
           fetch-depth: 0
+          fetch-tags: true
       - uses: actions/download-artifact@v8
         with:
           path: artifacts
@@ -93,12 +129,24 @@ jobs:
           NIGHTLY_SHA: ${{ needs.prepare.outputs.sha }}
           VERSION: ${{ needs.prepare.outputs.version }}
           PREVIOUS: ${{ needs.prepare.outputs.previous }}
+          LATEST_STABLE: ${{ needs.prepare.outputs.latest_stable }}
         run: |
           set -euo pipefail
           HEAD_SHA="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)"
           if [ "$HEAD_SHA" != "$NIGHTLY_SHA" ]; then
             echo "main advanced during packaging; the next scheduled run will publish it."
             exit 0
+          fi
+          # Recheck stable coverage right before publishing in case a stable
+          # release went live while packaging was running.
+          LATEST_STABLE_TAG="$(gh api "repos/$GITHUB_REPOSITORY/releases" --jq '[.[] | select((.prerelease | not) and (.draft | not))][0].tag_name // ""')"
+          if [ -n "$LATEST_STABLE_TAG" ]; then
+            LATEST_STABLE="$(git rev-parse --verify "refs/tags/$LATEST_STABLE_TAG^{commit}" 2>/dev/null || gh api "repos/$GITHUB_REPOSITORY/commits/$LATEST_STABLE_TAG" --jq .sha)"
+            if git merge-base --is-ancestor "$LATEST_STABLE" "$NIGHTLY_SHA" 2>/dev/null && \
+               [ -z "$(git diff --no-renames --name-only "$LATEST_STABLE" "$NIGHTLY_SHA" -- . ':!flatpak/')" ]; then
+              echo "Skipping publish: $LATEST_STABLE_TAG already covers $NIGHTLY_SHA."
+              exit 0
+            fi
           fi
           # A nightly must never carry stable update metadata.
           test -f artifacts/nightly.yml
@@ -110,13 +158,19 @@ jobs:
           fi
           cat artifacts/SHA256SUMS-*.txt > artifacts/SHA256SUMS
           rm artifacts/SHA256SUMS-*.txt
+          BASE="$PREVIOUS"
+          if [ -n "$LATEST_STABLE" ] && git cat-file -e "$LATEST_STABLE^{commit}" 2>/dev/null; then
+            if [ -z "$BASE" ] || ! git cat-file -e "$BASE^{commit}" 2>/dev/null || git merge-base --is-ancestor "$BASE" "$LATEST_STABLE"; then
+              BASE="$LATEST_STABLE"
+            fi
+          fi
           {
             echo "Build of [$NIGHTLY_SHA]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/commit/$NIGHTLY_SHA) from main after CI passed."
             echo
             echo "Select Nightly in Settings > Updates to receive these builds. Nightlies may have bugs; switch to Stable to return to the current official release."
             echo
-            if [ -n "$PREVIOUS" ] && git cat-file -e "$PREVIOUS^{commit}" 2>/dev/null; then
-              git log "$PREVIOUS..$NIGHTLY_SHA" --format='- %s (%h)'
+            if [ -n "$BASE" ] && git cat-file -e "$BASE^{commit}" 2>/dev/null; then
+              git log "$BASE..$NIGHTLY_SHA" --format='- %s (%h)'
             else
               git log -15 "$NIGHTLY_SHA" --format='- %s (%h)'
             fi

@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { compareSemver } from './updaterChannels';
 
 const realPlatform = Object.getOwnPropertyDescriptor(process, 'platform')!;
 const realExecPath = Object.getOwnPropertyDescriptor(process, 'execPath')!;
@@ -26,7 +27,7 @@ const h = vi.hoisted(() => ({
 
 vi.mock('electron-updater', () => ({ default: { autoUpdater: h.updater } }));
 vi.mock('electron', () => ({ app: { getVersion: () => h.version } }));
-vi.mock('electron-log', () => ({ default: { info: vi.fn(), error: vi.fn(), transports: { file: {} } } }));
+vi.mock('electron-log', () => ({ default: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), transports: { file: {} } } }));
 vi.mock('./settings', () => ({
     loadSettings: () => ({ updateChannel: h.savedChannel, language: 'ru' }),
     saveSettings: (settings: { updateChannel: string }) => {
@@ -53,7 +54,7 @@ beforeEach(() => {
     h.updater.checkForUpdates.mockImplementation(async () => {
         emit('checking-for-update');
         emit('update-available', nightly);
-        return { updateInfo: nightly };
+        return { isUpdateAvailable: true, updateInfo: nightly };
     });
     h.updater.downloadUpdate.mockReset();
     h.updater.downloadUpdate.mockImplementation(async () => { emit('update-downloaded', nightly); });
@@ -221,6 +222,110 @@ describe.each(['win32', 'linux'] as const)('Stable / Nightly updates (%s)', plat
         expect(service.getUpdateStatus().updateInfo?.releaseNotes).toEqual([{ version: '1.32.0', note: 'official release' }]);
         emit('update-downloaded', stable);
         expect(service.getUpdateStatus().updateInfo?.releaseNotes).toEqual([{ version: '1.32.0', note: 'official release' }]);
+    });
+
+    it('offers a newer stable release on Nightly without flashing intermediate events', async () => {
+        h.version = nightly.version;
+        h.savedChannel = 'nightly';
+        const stableRelease = { ...nightly, version: '1.32.0' };
+        h.updater.checkForUpdates.mockImplementation(async () => {
+            emit('checking-for-update');
+            if (h.updater.channel === 'latest') {
+                expect(h.updater.allowPrerelease).toBe(false);
+                expect(h.updater.allowDowngrade).toBe(false);
+                emit('update-available', stableRelease);
+                return { isUpdateAvailable: true, updateInfo: stableRelease };
+            }
+            expect(h.updater.allowPrerelease).toBe(true);
+            expect(h.updater.allowDowngrade).toBe(false);
+            emit('update-not-available', nightly);
+            return { isUpdateAvailable: false, updateInfo: nightly };
+        });
+
+        const service = await init();
+        h.send.mockClear();
+        const offered = await service.checkForUpdates();
+
+        expect(offered).toEqual(stableRelease);
+        expect(service.getUpdateStatus()).toMatchObject({
+            checked: true,
+            checking: false,
+            available: true,
+            olderStable: false,
+            error: null,
+            updateInfo: stableRelease,
+        });
+        expect(h.updater.channel).toBe('nightly');
+        expect(h.updater.allowPrerelease).toBe(true);
+        expect(h.updater.allowDowngrade).toBe(false);
+        expect(h.send).toHaveBeenCalledTimes(2);
+        expect(h.send.mock.calls[0][1]).toMatchObject({ checking: true });
+        expect(h.send.mock.calls[1][1]).toMatchObject({ checking: false, available: true, updateInfo: stableRelease });
+    });
+
+    it('clears stale available state if a nightly re-check fails', async () => {
+        const service = await init();
+        service.setUpdateChannel('nightly');
+        await service.checkForUpdates();
+        expect(service.getUpdateStatus().available).toBe(true);
+
+        h.updater.checkForUpdates.mockRejectedValue(Object.assign(new Error('network down'), { code: 'ERR_NETWORK' }));
+        await expect(service.checkForUpdates()).rejects.toThrow('network down');
+        expect(service.getUpdateStatus()).toMatchObject({
+            checking: false,
+            available: false,
+            updateInfo: null,
+            errorCode: 'ERR_NETWORK',
+        });
+    });
+
+    it('resets checking state on Nightly when the updater is inactive (dev builds)', async () => {
+        const service = await init();
+        service.setUpdateChannel('nightly');
+        h.updater.checkForUpdates.mockResolvedValue(null);
+        expect(await service.checkForUpdates()).toBeNull();
+        expect(service.getUpdateStatus().checking).toBe(false);
+        expect(service.getUpdateStatus().checked).toBe(false);
+    });
+
+    it('does not clobber an in-flight stable probe when unrelated settings sync', async () => {
+        h.version = nightly.version;
+        h.savedChannel = 'nightly';
+        const stableRelease = { ...nightly, version: '1.32.0' };
+        let resumeStableProbe!: () => void;
+        let sawStableConfigAfterSync = false;
+
+        h.updater.checkForUpdates.mockImplementation(async () => {
+            if (h.updater.channel === 'latest') {
+                await new Promise<void>(resolve => { resumeStableProbe = resolve; });
+                sawStableConfigAfterSync = h.updater.channel === 'latest' && !h.updater.allowPrerelease;
+                return { isUpdateAvailable: true, updateInfo: stableRelease };
+            }
+            return { isUpdateAvailable: false, updateInfo: nightly };
+        });
+
+        const service = await init();
+        const pending = service.checkForUpdates();
+        // Simulate an unrelated set-settings IPC call while the stable probe is awaiting HTTP.
+        service.syncUpdaterWithSettings();
+        resumeStableProbe();
+
+        const offered = await pending;
+        expect(sawStableConfigAfterSync).toBe(true);
+        expect(offered).toEqual(stableRelease);
+        expect(service.getUpdateStatus()).toMatchObject({ available: true, updateInfo: stableRelease });
+        expect(h.updater.channel).toBe('nightly');
+        expect(h.updater.allowPrerelease).toBe(true);
+    });
+});
+
+describe('compareSemver', () => {
+    it('orders stable and nightly versions per SemVer 2.0.0', () => {
+        expect(compareSemver('1.36.0', '1.35.2-nightly.20261213234948.211.ga31896f')).toBe(1);
+        expect(compareSemver('1.36.0', '1.36.0-nightly.20261213234948.211.ga31896f')).toBe(1);
+        expect(compareSemver('1.36.1-nightly.20261214120000.212.gabcdef0', '1.36.0')).toBe(1);
+        expect(compareSemver('1.36.1-nightly.20261214120000.99.gabcdef0', '1.36.1-nightly.20261214120000.212.gabcdef0')).toBe(-1);
+        expect(compareSemver('v1.36.0+build.1', '1.36.0')).toBe(0);
     });
 });
 
