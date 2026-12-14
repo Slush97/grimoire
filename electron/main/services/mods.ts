@@ -589,7 +589,15 @@ async function renameVpkSetsViaTemp(
         const destFolder = dirname(step.to);
         let destEntries = listings.get(destFolder);
         if (!destEntries) {
-            destEntries = await fs.readdir(destFolder).catch(() => []);
+            try {
+                destEntries = await fs.readdir(destFolder);
+            } catch (err) {
+                if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
+                    destEntries = [];
+                } else {
+                    throw err;
+                }
+            }
             listings.set(destFolder, destEntries);
         }
         const existingLower = new Set(destEntries.map((name) => join(destFolder, name).toLowerCase()));
@@ -1471,8 +1479,9 @@ async function getCollisionMetadataOwner(
  * (enableMod picks a free pakNN slot; disableMod mints a free-form unique name),
  * so this is a straight rename - no slot-conflict healing needed here.
  *
- * `rememberPriority`, set on disable, is stashed in metadata BEFORE the rename
- * so it travels with the migrated entry and can be restored on the next enable.
+ * `rememberPriority`, set on disable, is folded into the atomic post-rename
+ * metadata batch so it travels with the migrated entry and can be restored on
+ * the next enable.
  */
 async function moveModToFolderAs(
     deadlockPath: string,
@@ -1487,13 +1496,10 @@ async function moveModToFolderAs(
     if (enabled && !opts?.skipSafetyCheck) {
         await assertVpkSafety(targetMod.path, { name: getModMetadata(targetMod.metaKey)?.modName ?? targetMod.name });
     }
-    if (rememberPriority != null && !metadataPatch) {
-        setModMetadata(targetMod.metaKey, { lastPriority: rememberPriority });
-    }
 
     await fs.mkdir(destinationFolder, { recursive: true });
     const destinationPath = join(destinationFolder, destinationFileName);
-    const destEntries = await fs.readdir(destinationFolder).catch(() => []);
+    const destEntries = await fs.readdir(destinationFolder);
     const sameFolder = resolve(dirname(targetMod.path)).toLowerCase() === resolve(destinationFolder).toLowerCase();
     const sourceOwnLower = new Set<string>();
     if (sameFolder) {
@@ -1513,8 +1519,8 @@ async function moveModToFolderAs(
     }
 
     const destMetaKey = metaKeyFor(destinationPath);
-    const patch: Partial<ModMetadata> | undefined = rememberPriority != null && metadataPatch
-        ? { ...metadataPatch, lastPriority: rememberPriority }
+    const patch: Partial<ModMetadata> | undefined = rememberPriority != null
+        ? { ...(metadataPatch ?? {}), lastPriority: rememberPriority }
         : metadataPatch;
 
     await withFilesystemTransaction(async () => {

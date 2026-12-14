@@ -61,7 +61,7 @@ describe('installed lists', () => {
     expect(groups).toHaveLength(1);
     expect(groups[0].entries).toHaveLength(2);
     expect(listSelectionEntries(groups, new Set()).flatMap((entry) => entry.ids))
-      .toEqual(['alternative', 'default', 'disabled']);
+      .toEqual(['default', 'alternative', 'disabled']);
   });
 
   it('keeps unlisted display order separate and appends new mods', () => {
