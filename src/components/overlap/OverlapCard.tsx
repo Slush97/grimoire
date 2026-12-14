@@ -148,8 +148,9 @@ export default function OverlapCard({
   const winner = shownWinner === b.id ? b : a;
   const loser = winner === a ? b : a;
   // A Global mod sits in the priority root, which always loads first; reorder
-  // can't move a numbered addon ahead of it.
-  const locked = !undecided && !!winner.global;
+  // can't move a numbered addon ahead of it. When both mods are Global, they
+  // share the priority root and can still be reordered relative to each other.
+  const locked = !undecided && !!winner.global && !loser.global;
 
   const pick = async (mod: OverlapMod) => {
     setPicked(mod.id);

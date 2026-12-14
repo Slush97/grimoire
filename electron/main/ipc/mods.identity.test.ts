@@ -31,6 +31,8 @@ vi.mock('../services/settings', () => ({
 vi.mock('../services/mods', () => ({
     scanMods: h.scan,
     scanModsAfterMutations: h.scan,
+    ensureMetadataRecoveryResolved: vi.fn(),
+    hasPendingMetadataRecovery: () => false,
     healModFolders: h.heal,
     runExclusiveModMutation: async (operation: () => Promise<unknown>) => {
         h.enterLock();

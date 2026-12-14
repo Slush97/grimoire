@@ -3,8 +3,9 @@ import { lazy, memo, Suspense, useCallback, useEffect, useId, useLayoutEffect, u
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import { useLocation, useNavigate } from 'react-router-dom';
-import { ArrowLeft, Box, ChevronDown, ChevronsDownUp, ChevronsUpDown, ExternalLink, Filter, Ghost, Images, Layers, Music, Palette, Shield, Shirt, Shuffle, Sparkles, Star, Trash2 } from 'lucide-react';
+import { ArrowDownToLine, ArrowLeft, ArrowUpToLine, Box, ChevronDown, ChevronsDownUp, ChevronsUpDown, ExternalLink, Filter, Ghost, Images, Layers, Music, Palette, Shield, Shirt, Shuffle, Sparkles, Star, Trash2 } from 'lucide-react';
 import { useAppStore } from '../stores/appStore';
+import { showToast } from '../stores/toastStore';
 import { useShallow } from 'zustand/react/shallow';
 import {
   getGamebananaCategories,
@@ -14,9 +15,12 @@ import {
 import { getActiveDeadlockPath, shouldBlurNsfw } from '../lib/appSettings';
 import { generalPropModel } from '../lib/categoryPaths';
 import { modRestoreKey } from '../lib/soloRestore';
+import { installedVariantGroupKey } from '../lib/localVariantEligibility';
+import { visibleInstalledMods } from '../lib/visibleMods';
 import { getAssetPath } from '../lib/assetPath';
 import { shakeElement } from '../lib/shakeElement';
-import HeroSkinsPanel from '../components/locker/HeroSkinsPanel';
+import HeroSkinsPanel, { SkinLoadOrderStrip } from '../components/locker/HeroSkinsPanel';
+import GlobalModPicker from '../components/locker/GlobalModPicker';
 import CursorPackPane, { CursorImportButton } from '../components/locker/CursorPackPane';
 import { ModFavoriteButton, ShuffleIncludeButton, LockerCardAction, LockerCardHeader, LockerGeneralCard, LOCKER_CARD_GRID_CLASS, LOCKER_CARD_MEDIA_CLASS, LOCKER_CARD_TITLE_CLASS } from '../components/locker/ShuffleControls';
 import { modPreferenceKey, useModFavorites } from '../lib/disabledModPrefs';
@@ -244,7 +248,7 @@ function FacetSheenDefs() {
 export default function Locker() {
   const [heroViewport, setHeroViewport] = useState<HTMLDivElement | null>(null);
   const { t } = useTranslation();
-  const { settings, mods, modsLoading, modsError, loadSettings, loadMods, toggleMod, reorderMods, deleteMods, setBrowseUi, setLockerHeroName, lockerModImages, lockerHideHeroName, lockerModThumbnails, lockerThumbHideHeroName, loadLockerModImages, shuffleOnLaunch, setShuffleOnLaunch, shuffleIncluded, toggleShuffleIncluded, shuffleVariants, setShuffleVariant } =
+  const { settings, mods, modsLoading, modsError, loadSettings, loadMods, toggleMod, reorderMods, reorderPriorityMods, deleteMods, setModsPriorityFolder, setBrowseUi, setLockerHeroName, lockerModImages, lockerHideHeroName, lockerModThumbnails, lockerThumbHideHeroName, loadLockerModImages, shuffleOnLaunch, setShuffleOnLaunch, shuffleIncluded, toggleShuffleIncluded, shuffleVariants, setShuffleVariant } =
     useAppStore(useShallow((s) => ({
       settings: s.settings,
       mods: s.mods,
@@ -254,7 +258,9 @@ export default function Locker() {
       loadMods: s.loadMods,
       toggleMod: s.toggleMod,
       reorderMods: s.reorderMods,
+      reorderPriorityMods: s.reorderPriorityMods,
       deleteMods: s.deleteMods,
+      setModsPriorityFolder: s.setModsPriorityFolder,
       setBrowseUi: s.setBrowseUi,
       setLockerHeroName: s.setLockerHeroName,
       lockerModImages: s.lockerModImages,
@@ -295,6 +301,8 @@ export default function Locker() {
   // Spirit Urn GLB import (lazy three.js modal), openable from the global Locker
   // tab. Mirrors the soul-container trigger.
   const [urnImportOpen, setUrnImportOpen] = useState(false);
+  // "Add mods to Global" picker modal, openable from Locker > General > Global.
+  const [globalPickerOpen, setGlobalPickerOpen] = useState(false);
   // Enabled soul-container imports (they override the same model), so the modal
   // can warn + offer to replace rather than silently stack two.
   const existingSoulImports = useMemo(
@@ -516,18 +524,20 @@ export default function Locker() {
   // Global-typed mods live on their own axis (the Global card / drill-in), so
   // keep them out of the hero grouping entirely. Without this a fuzzy name
   // match would file e.g. "Lowpoly Holliday Soul Container" into Holliday's
-  // pile instead of Soul Containers.
-  const excludedShuffleKeys = useMemo(() => getManualOnlyShuffleKeys(mods), [mods]);
+  // pile instead of Soul Containers. Filter absorbed merge sources up front so
+  // Locker categories, Global tab, and shuffle never see hidden merge sources.
+  const visibleMods = useMemo(() => visibleInstalledMods(mods), [mods]);
+  const excludedShuffleKeys = useMemo(() => getManualOnlyShuffleKeys(visibleMods), [visibleMods]);
   const lockerMods = useMemo(
-    () => mods.filter((m) => isLockerManagedMod(m) && !getEffectiveGlobalType(m)),
-    [mods]
+    () => visibleMods.filter((m) => isLockerManagedMod(m) && !getEffectiveGlobalType(m)),
+    [visibleMods]
   );
   // Non-hero sounds live in General; hero sounds keep their hero placement.
   const lockerSounds = useMemo(
-    () => mods.filter((m) => isLockerManagedSound(m) && !getEffectiveGlobalType(m)),
-    [mods]
+    () => visibleMods.filter((m) => isLockerManagedSound(m) && !getEffectiveGlobalType(m)),
+    [visibleMods]
   );
-  const globalGroups = useMemo(() => groupGlobalMods(mods), [mods]);
+  const globalGroups = useMemo(() => groupGlobalMods(visibleMods), [visibleMods]);
   // Calculate heroMods, passing heroList for name-based category inference
   const heroMods = useMemo(() => {
     return groupModsByCategory(lockerMods, baseHeroList);
@@ -535,21 +545,79 @@ export default function Locker() {
   const heroSounds = useMemo(() => {
     return groupModsByCategory(lockerSounds, baseHeroList);
   }, [lockerSounds, baseHeroList]);
+  const priorityMods = useMemo(
+    () =>
+      visibleMods
+        .filter((mod) => !!mod.priorityMod)
+        .sort((a, b) => {
+          if (a.enabled !== b.enabled) return a.enabled ? -1 : 1;
+          if (a.enabled) return modLoadOrder(a) - modLoadOrder(b);
+          return a.name.localeCompare(b.name);
+        }),
+    [visibleMods]
+  );
   const otherMods = useMemo(() => {
     const assigned = new Set([
       ...[...heroMods.map.values(), ...heroSounds.map.values()].flat().map(mod => mod.id),
       ...GLOBAL_MOD_TYPE_ORDER.flatMap(type => globalGroups[type].map(mod => mod.id)),
     ]);
-    return mods.filter(mod => !assigned.has(mod.id));
-  }, [mods, heroMods, heroSounds, globalGroups]);
+    return visibleMods.filter(mod => !assigned.has(mod.id));
+  }, [visibleMods, heroMods, heroSounds, globalGroups]);
   const globalCount = useMemo(
-    () => new Set(GLOBAL_MOD_TYPE_ORDER.flatMap(type => globalGroups[type].map(mod => mod.id))).size + otherMods.length + cursorPackCount,
-    [globalGroups, otherMods.length, cursorPackCount]
+    () => new Set([
+      ...GLOBAL_MOD_TYPE_ORDER.flatMap(type => globalGroups[type].map(mod => mod.id)),
+      ...priorityMods.map(mod => mod.id),
+      ...otherMods.map(mod => mod.id),
+    ]).size + cursorPackCount,
+    [globalGroups, priorityMods, otherMods, cursorPackCount]
   );
   const globalTypeCount = useMemo(
-    () => GLOBAL_MOD_TYPE_ORDER.filter(type => globalGroups[type].length > 0).length + (cursorPackCount > 0 ? 1 : 0) + (otherMods.length > 0 ? 1 : 0),
-    [globalGroups, otherMods.length, cursorPackCount]
+    () =>
+      GLOBAL_MOD_TYPE_ORDER.filter(type => globalGroups[type].length > 0).length
+      + (cursorPackCount > 0 ? 1 : 0)
+      + (priorityMods.length > 0 ? 1 : 0)
+      + (otherMods.length > 0 ? 1 : 0),
+    [globalGroups, priorityMods.length, otherMods.length, cursorPackCount]
   );
+  // Expand any selected mod to its full variant group (both GameBanana and
+  // local groups) over visible mods so Locker never splits a group's Global
+  // placement or touches absorbed merge sources.
+  const expandVariantGroupIds = (modIds: readonly string[], priority: boolean): string[] => {
+    const live = visibleInstalledMods(useAppStore.getState().mods);
+    const byId = new Map(live.map((mod) => [mod.id, mod]));
+    const seen = new Set<string>();
+    const expanded: string[] = [];
+    const push = (mod: Mod) => {
+      if (seen.has(mod.id) || !!mod.priorityMod === priority) return;
+      seen.add(mod.id);
+      expanded.push(mod.id);
+    };
+    for (const id of modIds) {
+      const mod = byId.get(id);
+      if (!mod) continue;
+      const groupKey = installedVariantGroupKey(mod);
+      if (groupKey) {
+        for (const sibling of live) {
+          if (installedVariantGroupKey(sibling) === groupKey) push(sibling);
+        }
+      } else {
+        push(mod);
+      }
+    }
+    return expanded;
+  };
+  const addModsToGlobal = async (modIds: string[]) => {
+    const ids = expandVariantGroupIds(modIds, true);
+    if (ids.length > 0) await setModsPriorityFolder(ids, true);
+  };
+  const removeModFromGlobal = async (modId: string) => {
+    try {
+      const ids = expandVariantGroupIds([modId], false);
+      if (ids.length > 0) await setModsPriorityFolder(ids, false);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err), { tone: 'error', duration: 4000 });
+    }
+  };
 
   // Issue #208: the image shown on a hero's card/backdrop is the active
   // (highest-priority enabled) skin's chosen Locker image, if the user picked
@@ -973,7 +1041,7 @@ export default function Locker() {
   // something installed: hero skins, or a General classification bucket. The
   // Global (priority root) pile deliberately does not count, since the planner
   // never re-rolls those.
-  const hasShuffleableMods = mods.some((mod) => {
+  const hasShuffleableMods = visibleMods.some((mod) => {
     const kind = shuffleGroupKind(mod, { heroList, excludedSkinKeys: excludedShuffleKeys });
     return kind === 'hero' || kind === 'bucket';
   });
@@ -1376,9 +1444,13 @@ export default function Locker() {
         >
           <LockerGlobalView
             groups={globalGroups}
+            priorityMods={priorityMods}
             hideNsfw={shouldBlurNsfw(settings)}
             onBack={() => navigate('/locker')}
             onToggle={selectGlobalMod}
+            onReorderPriorityMods={reorderPriorityMods}
+            onAddGlobal={() => setGlobalPickerOpen(true)}
+            onRemoveGlobal={removeModFromGlobal}
             otherMods={otherMods}
             onRequestDelete={requestDeleteMods}
             onImportSoul={() => setSoulImportOpen(true)}
@@ -1390,6 +1462,15 @@ export default function Locker() {
             heroList={heroList}
           />
         </div>
+      )}
+
+      {globalPickerOpen && (
+        <GlobalModPicker
+          mods={visibleMods}
+          hideNsfwPreviews={shouldBlurNsfw(settings)}
+          onClose={() => setGlobalPickerOpen(false)}
+          onConfirm={addModsToGlobal}
+        />
       )}
 
       {soulImportOpen && (
@@ -1537,17 +1618,24 @@ function GlobalGalleryCard({ count, typeCount, onNavigate, typeaheadClassName = 
 }
 
 const CURSOR_TAB = 'cursor' as const;
+const PRIORITY_TAB = 'priority' as const;
 const OTHER_TAB = 'other' as const;
-type GeneralTabId = GlobalModType | typeof CURSOR_TAB | typeof OTHER_TAB;
+type GeneralTabId = GlobalModType | typeof CURSOR_TAB | typeof PRIORITY_TAB | typeof OTHER_TAB;
 function generalTabLabel(tab: GeneralTabId, t: (key: string) => string): string {
+  if (tab === PRIORITY_TAB) return t('installed.priority.chip');
   return tab === OTHER_TAB ? t('locker.page.other') : tab === CURSOR_TAB ? t('locker.cursors.tab') : globalModTypeLabel(tab, t);
 }
 
 interface LockerGlobalViewProps {
   groups: GlobalModGroups;
+  /** Priority-root (Global) mods, sorted with enabled load order first. */
+  priorityMods: Mod[];
   hideNsfw: boolean;
   onBack: () => void;
   onToggle: (modId: string) => Promise<boolean> | void;
+  onReorderPriorityMods: (orderedIds: string[]) => Promise<void>;
+  onAddGlobal: () => void;
+  onRemoveGlobal: (modId: string) => Promise<void>;
   otherMods: Mod[];
   /** Request deletion of a global mod (its VPK). The page owns the confirm. */
   onRequestDelete: (modIds: string[], name: string) => void;
@@ -1575,7 +1663,7 @@ interface LockerGlobalViewProps {
  * frosted-glass carousel of cosmetic types (echoing the LockerHeroView shell's
  * art + blur language). Selecting a tile reveals that type's toggleable mods.
  */
-function LockerGlobalView({ groups, hideNsfw, onBack, onToggle, otherMods, onRequestDelete, onImportSoul, onImportUrn, includedShuffleKeys, excludedShuffleKeys, onToggleShuffleIncluded, heroList }: LockerGlobalViewProps) {
+function LockerGlobalView({ groups, priorityMods, hideNsfw, onBack, onToggle, onReorderPriorityMods, onAddGlobal, onRemoveGlobal, otherMods, onRequestDelete, onImportSoul, onImportUrn, includedShuffleKeys, excludedShuffleKeys, onToggleShuffleIncluded, heroList }: LockerGlobalViewProps) {
   const { t } = useTranslation();
   const { favorites, toggleFavorite } = useModFavorites();
   const soundVolume = useAppStore((s) => s.soundVolume);
@@ -1584,16 +1672,17 @@ function LockerGlobalView({ groups, hideNsfw, onBack, onToggle, otherMods, onReq
   // the first populated type (or a prop container when nothing is installed),
   // so the view opens on something meaningful rather than a blank pane.
   const [selectedType, setSelectedType] = useState<GeneralTabId>(
-    () => GLOBAL_MOD_TYPE_ORDER.find((type) => groups[type].length > 0) ?? (otherMods.length ? OTHER_TAB : 'soul-container')
+    () => GLOBAL_MOD_TYPE_ORDER.find((type) => groups[type].length > 0) ?? (priorityMods.length ? PRIORITY_TAB : otherMods.length ? OTHER_TAB : 'soul-container')
   );
   // Keep populated built-in categories above empty categories.
   const cursorPackCount = useCursorPackStore((s) => s.packs.length);
   const countForTab = (tab: GeneralTabId) => {
     if (tab === CURSOR_TAB) return cursorPackCount;
+    if (tab === PRIORITY_TAB) return priorityMods.length;
     if (tab === OTHER_TAB) return otherMods.length;
     return groups[tab].length;
   };
-  const builtinTabIds: readonly GeneralTabId[] = [...GLOBAL_MOD_TYPE_ORDER, CURSOR_TAB];
+  const builtinTabIds: readonly GeneralTabId[] = [...GLOBAL_MOD_TYPE_ORDER, CURSOR_TAB, PRIORITY_TAB];
   const fixedTabIds = [
     ...builtinTabIds.filter((tab) => countForTab(tab) > 0),
     ...builtinTabIds.filter((tab) => countForTab(tab) === 0),
@@ -1608,14 +1697,20 @@ function LockerGlobalView({ groups, hideNsfw, onBack, onToggle, otherMods, onReq
   // Any type is a valid selection now (empty tabs render their own empty
   // state), so the active tab is simply whatever the user picked.
   const activeType = selectedType;
+  const isPriorityTab = activeType === PRIORITY_TAB;
   // Memoized: the shuffle derivations below key off this array, and a fresh
   // `?? []` on every render would recompute them for nothing.
   const activeMods: Mod[] = useMemo(() => {
     if (activeType === CURSOR_TAB) return [];
+    if (activeType === PRIORITY_TAB) {
+      return sortLockerMods(priorityMods, {
+        favorites, keyOf: modPreferenceKey, isActive: mod => mod.enabled,
+      });
+    }
     return sortLockerMods(activeType === OTHER_TAB ? otherMods : groups[activeType] ?? [], {
       favorites, keyOf: modPreferenceKey, isActive: mod => mod.enabled,
     });
-  }, [activeType, groups, otherMods, favorites]);
+  }, [activeType, groups, priorityMods, otherMods, favorites]);
   // Track the active row's box so the highlight can glide to it. Measured in a
   // layout effect (pre-paint) to avoid a one-frame jump on first mount. Also
   // re-measured when a tab fills up or empties out and changes the row order.
@@ -1624,13 +1719,16 @@ function LockerGlobalView({ groups, hideNsfw, onBack, onToggle, otherMods, onReq
     if (el) setTabIndicator({ top: el.offsetTop, height: el.offsetHeight });
   }, [activeType, fixedTabOrder]);
   // Prop categories reuse the shared 3D canvas; only urns and soul containers import GLBs.
+  // Never true for the Global tab: priority mods are ordinary multi-toggle cards.
   const isPatronPreview = activeType === 'hidden-king' || activeType === 'archmother';
   const isPropPreview =
-    activeType !== CURSOR_TAB && activeType !== OTHER_TAB && !!generalPropModel(activeType);
+    activeType !== PRIORITY_TAB && activeType !== CURSOR_TAB && activeType !== OTHER_TAB && !!generalPropModel(activeType);
   const canImportProp = activeType === 'soul-container' || activeType === 'spirit-urn';
-  const total = new Set(
-    GLOBAL_MOD_TYPE_ORDER.flatMap((type) => groups[type].map((mod) => mod.id))
-  ).size + otherMods.length + cursorPackCount;
+  const total = new Set([
+    ...GLOBAL_MOD_TYPE_ORDER.flatMap((type) => groups[type].map((mod) => mod.id)),
+    ...priorityMods.map((mod) => mod.id),
+    ...otherMods.map((mod) => mod.id),
+  ]).size + cursorPackCount;
   // The scrollable card pane: the shared soul-container canvas clamps each
   // card's render rect to this element so models never bleed past the pane.
   const paneRef = useRef<HTMLDivElement>(null);
@@ -1801,6 +1899,17 @@ function LockerGlobalView({ groups, hideNsfw, onBack, onToggle, otherMods, onReq
                   {t('locker.page.modCount', { count: countForTab(activeType) })}
                 </span>
                 {activeType === CURSOR_TAB && <CursorImportButton />}
+                {isPriorityTab && (
+                  <button
+                    type="button"
+                    onClick={onAddGlobal}
+                    className="ml-auto inline-flex cursor-pointer items-center gap-1.5 self-center rounded-sm border border-accent/40 bg-accent/10 px-3 py-1.5 text-xs font-medium text-text-primary transition-colors hover:border-accent/60 hover:bg-accent/20"
+                    title={t('locker.globalPicker.description')}
+                  >
+                    <ArrowUpToLine className="h-3.5 w-3.5" />
+                    {t('locker.globalPicker.trigger')}
+                  </button>
+                )}
                 {canImportProp && (
                   <button
                     type="button"
@@ -1813,8 +1922,29 @@ function LockerGlobalView({ groups, hideNsfw, onBack, onToggle, otherMods, onReq
                   </button>
                 )}
               </div>
+              {isPriorityTab && (
+                <SkinLoadOrderStrip
+                  mods={priorityMods}
+                  onReorder={onReorderPriorityMods}
+                  hideNsfwPreviews={hideNsfw}
+                  hint={t('locker.global.loadOrderHint')}
+                />
+              )}
               {activeType === CURSOR_TAB ? (
                 <CursorPackPane />
+              ) : activeMods.length === 0 && isPriorityTab ? (
+                <div className={emptyTabClass}>
+                  <ArrowUpToLine className="h-8 w-8 text-text-secondary" />
+                  <p className="max-w-sm text-sm text-text-secondary">{t('locker.globalPicker.empty')}</p>
+                  <button
+                    type="button"
+                    onClick={onAddGlobal}
+                    className="inline-flex cursor-pointer items-center gap-1.5 rounded-sm border border-accent/40 bg-accent/10 px-3 py-1.5 text-xs font-medium text-text-primary transition-colors hover:border-accent/60 hover:bg-accent/20"
+                  >
+                    <ArrowUpToLine className="h-3.5 w-3.5" />
+                    {t('locker.globalPicker.trigger')}
+                  </button>
+                </div>
               ) : activeMods.length === 0 && canImportProp ? (
                 <div className={emptyTabClass}>
                   {activeType === 'spirit-urn' ? (
@@ -1865,6 +1995,13 @@ function LockerGlobalView({ groups, hideNsfw, onBack, onToggle, otherMods, onReq
                   };
                   const status = { active: mod.enabled, favorite: favorites.has(modPreferenceKey(mod)), shuffled: inShufflePool };
                   const cardActions = (<>
+                    {isPriorityTab && (
+                      <LockerCardAction
+                        icon={ArrowDownToLine}
+                        label={t('installed.priority.clear')}
+                        onClick={() => { void onRemoveGlobal(mod.id); }}
+                      />
+                    )}
                     <LockerCardAction icon={Trash2} label={t('locker.global.deleteMod', { name: mod.name })}
                       onClick={() => onRequestDelete([mod.id], mod.name)} />
                     <ModFavoriteButton statusInBadge favorite={status.favorite}

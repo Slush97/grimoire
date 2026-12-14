@@ -14,6 +14,8 @@ import { loadSettings, saveSettings, getActiveDeadlockPath } from '../services/s
 import {
     scanMods,
     scanModsAfterMutations,
+    ensureMetadataRecoveryResolved,
+    hasPendingMetadataRecovery,
     healModFolders,
     enableMod,
     enableModUnlocked,
@@ -22,9 +24,12 @@ import {
     deleteModsUnlocked,
     setModPriority,
     reorderMods,
+    reorderPriorityMods,
     swapModPriority,
     setModsEnabledBatch,
     swapEnabledMods,
+    setModPriorityFolder,
+    setModsPriorityFolder,
     installEnabledVpk,
     runExclusiveModMutation,
     type Mod,
@@ -231,6 +236,7 @@ async function migrateIgnoredConflictKeysBeforeRenames(deadlockPath: string): Pr
     // Most libraries have nothing to migrate. Avoid a full inventory read in
     // that case, but reload settings after the scan before saving any changes.
     if (!loadSettings().ignoredConflicts?.length) return;
+    if (hasPendingMetadataRecovery(deadlockPath)) return;
     const mods = await scanMods(deadlockPath);
     const settings = loadSettings();
     const current = settings.ignoredConflicts ?? [];
@@ -250,6 +256,12 @@ ipcMain.handle('get-mods', async (): Promise<Mod[]> => {
     if (!deadlockPath) {
         return [];
     }
+    // Wait behind any in-flight mutation and resolve pending metadata recovery
+    // inside the mutation queue before loading or publishing an enriched
+    // inventory, so reads never race ahead of queued mutations or expose
+    // mismatched mod identities.
+    let mods = await scanModsAfterMutations(deadlockPath);
+    assertActiveModInstallation(deadlockPath, devMode);
     const categoryPaths = new Map<string, CategoryPaths | undefined>();
     const categoriesByMod = new Map<string, { id: number; name: string } | undefined>();
     // Repair saved categories using existing catalog data. Unchanged entries
@@ -267,8 +279,6 @@ ipcMain.handle('get-mods', async (): Promise<Mod[]> => {
         categoriesByMod.set(key, category);
         return category;
     });
-    let mods = await scanModsAfterMutations(deadlockPath);
-    assertActiveModInstallation(deadlockPath, devMode);
     // Hide Grimoire-managed Locker VPKs (hero cards + ability sounds). They're
     // driven solely through the Locker pickers and are auto-enabled + pinned to
     // the front of the load order (services/lockerVpk.ts), so surfacing them in
@@ -302,6 +312,7 @@ ipcMain.handle('get-mods', async (): Promise<Mod[]> => {
         visible = mods.filter(isVisible);
         categoryPaths.clear();
     }
+    ensureMetadataRecoveryResolved(deadlockPath);
     const enriched = enrichMods(visible, categoryPaths);
     notifyModChanges();
     void checkOutdatedVdata(deadlockPath, visible.map((m) => m.path));
@@ -946,6 +957,37 @@ ipcMain.handle(
     }
 );
 
+// set-mod-priority-folder: mark a mod Global (or clear it). Global mods move to
+// the priority root citadel/grimoire, which gameinfo.gi lists ahead of
+// citadel/addons, so they win every file collision and the launch shuffle leaves
+// them alone. Moving a mod is a folder mutation, so setModPriorityFolder takes
+// the mutation lock.
+ipcMain.handle(
+    'set-mod-priority-folder',
+    async (_, modId: string, priority: boolean): Promise<Mod> => {
+        const deadlockPath = getActiveDeadlockPath();
+        if (!deadlockPath) {
+            throw new Error('No Deadlock path configured');
+        }
+        await migrateIgnoredConflictKeysBeforeRenames(deadlockPath);
+        const mod = await setModPriorityFolder(deadlockPath, modId, priority);
+        return enrichMod(mod);
+    }
+);
+
+ipcMain.handle(
+    'set-mods-priority-folder',
+    async (_, modIds: string[], priority: boolean): Promise<Mod[]> => {
+        const deadlockPath = getActiveDeadlockPath();
+        if (!deadlockPath) {
+            throw new Error('No Deadlock path configured');
+        }
+        await migrateIgnoredConflictKeysBeforeRenames(deadlockPath);
+        const mods = await setModsPriorityFolder(deadlockPath, modIds, priority);
+        return enrichMods(mods);
+    }
+);
+
 // backfill-gamebanana-file-id — heal legacy 1-click installs that were saved
 // before we recovered the file id from the archive URL. The renderer matches
 // a local variant to a GameBanana file row (by sourceFileName/fileName or by
@@ -1014,7 +1056,21 @@ ipcMain.handle(
         }
         await migrateIgnoredConflictKeysBeforeRenames(deadlockPath);
         await reorderMods(deadlockPath, orderedIds);
-        const mods = await scanMods(deadlockPath);
+        const mods = await scanModsAfterMutations(deadlockPath);
+        return enrichMods(mods);
+    }
+);
+
+ipcMain.handle(
+    'reorder-priority-mods',
+    async (_, orderedIds: string[]): Promise<Mod[]> => {
+        const deadlockPath = getActiveDeadlockPath();
+        if (!deadlockPath) {
+            throw new Error('No Deadlock path configured');
+        }
+        await migrateIgnoredConflictKeysBeforeRenames(deadlockPath);
+        await reorderPriorityMods(deadlockPath, orderedIds);
+        const mods = await scanModsAfterMutations(deadlockPath);
         return enrichMods(mods);
     }
 );
@@ -1035,7 +1091,7 @@ ipcMain.handle(
             throw new Error('No Deadlock path configured');
         }
         const result = await setModsEnabledBatch(deadlockPath, { enable: enableIds, disable: disableIds });
-        const mods = await scanMods(deadlockPath);
+        const mods = await scanModsAfterMutations(deadlockPath);
         return { mods: enrichMods(mods), failures: result.failures };
     }
 );
@@ -1045,7 +1101,7 @@ ipcMain.handle('swap-mods', async (_, enableIds: string[], disableIds: string[],
     const deadlockPath = getActiveDeadlockPath();
     if (!deadlockPath) throw new Error('No Deadlock path configured');
     await swapEnabledMods(deadlockPath, enableIds, disableIds, placement);
-    return enrichMods(await scanMods(deadlockPath));
+    return enrichMods(await scanModsAfterMutations(deadlockPath));
 });
 
 // swap-mod-priority
@@ -1058,7 +1114,7 @@ ipcMain.handle(
         }
         await migrateIgnoredConflictKeysBeforeRenames(deadlockPath);
         await swapModPriority(deadlockPath, modIdA, modIdB);
-        const mods = await scanMods(deadlockPath);
+        const mods = await scanModsAfterMutations(deadlockPath);
         return enrichMods(mods);
     }
 );

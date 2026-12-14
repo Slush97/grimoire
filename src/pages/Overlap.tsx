@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, CheckCircle, CircleHelp, EyeOff, RefreshCw, Search, X } from 'lucide-react';
 import { Trans, useTranslation } from 'react-i18next';
 import { Link } from 'react-router-dom';
@@ -19,7 +19,6 @@ import {
   ignoreConflictMod,
   unignoreConflictMod,
   conflictPairKey,
-  reorderMods,
 } from '../lib/api';
 import type { ModConflict } from '../lib/api';
 import type { Mod } from '../types/mod';
@@ -217,8 +216,12 @@ export default function Overlap() {
     setRefreshing(false);
   };
 
-  // Runs one row action, then re-detects so the list matches the backend.
+  // Serialize Overlap actions so concurrent clicks across cards cannot race on
+  // stale pakNN ids after a reorder.
+  const actionInFlightRef = useRef(false);
   const run = async (key: string, action: () => Promise<void>) => {
+    if (actionInFlightRef.current) return;
+    actionInFlightRef.current = true;
     setPending(key);
     try {
       await action();
@@ -227,6 +230,7 @@ export default function Overlap() {
     } catch (err) {
       showToast(String(err), { tone: 'error' });
     } finally {
+      actionInFlightRef.current = false;
       setPending(null);
     }
   };
@@ -250,14 +254,39 @@ export default function Overlap() {
 
   const handleSetWinner = (conflict: ModConflict, winner: OverlapMod, loser: OverlapMod): Promise<void> =>
     run(ignoreKeyOf(conflict), async () => {
-      const order = orderedEnabledIds.filter((id) => id !== winner.id);
-      const loserIdx = order.indexOf(loser.id);
-      if (loserIdx === -1 || !orderedEnabledIds.includes(winner.id)) {
+      // Refresh the store inventory first and route through the shared appStore
+      // mutation queue so Overlap reorders cannot race with queued toggles or
+      // Global moves, nor apply stale pakNN slot ids.
+      await loadMods({ silent: true, force: true });
+      const enabled = useAppStore.getState().mods
+        .filter((m) => m.enabled)
+        .sort((a, b) => modLoadOrder(a) - modLoadOrder(b));
+      const isGlobal = (m: Mod) => !!m.priorityMod || m.metaKey.startsWith('grimoire/');
+      const liveWinner = enabled.find((m) => m.id === winner.id && getModConflictIdentity(m) === winner.identity)
+        ?? enabled.find((m) => getModConflictIdentity(m) === winner.identity);
+      const liveLoser = enabled.find((m) => m.id === loser.id && getModConflictIdentity(m) === loser.identity)
+        ?? enabled.find((m) => getModConflictIdentity(m) === loser.identity);
+      if (!liveWinner || !liveLoser || liveWinner.id === liveLoser.id) {
         throw new Error(t('overlap.errors.bothEnabled'));
       }
-      order.splice(loserIdx, 0, winner.id);
-      await reorderMods(order);
-      await loadMods();
+      if (isGlobal(liveWinner) && isGlobal(liveLoser)) {
+        const priorityIds = enabled.filter(isGlobal).map((m) => m.id);
+        const order = priorityIds.filter((id) => id !== liveWinner.id);
+        const loserIdx = order.indexOf(liveLoser.id);
+        if (loserIdx === -1) throw new Error(t('overlap.errors.bothEnabled'));
+        order.splice(loserIdx, 0, liveWinner.id);
+        await useAppStore.getState().reorderPriorityMods(order, { throwOnError: true });
+        await load();
+        return;
+      }
+      if (isGlobal(liveLoser) && !isGlobal(liveWinner)) {
+        throw new Error(t('overlap.actions.swapLocked'));
+      }
+      const order = enabled.map((m) => m.id).filter((id) => id !== liveWinner.id);
+      const loserIdx = order.indexOf(liveLoser.id);
+      if (loserIdx === -1) throw new Error(t('overlap.errors.bothEnabled'));
+      order.splice(loserIdx, 0, liveWinner.id);
+      await useAppStore.getState().reorderMods(order, { throwOnError: true });
       await load();
     });
 
@@ -459,7 +488,7 @@ export default function Overlap() {
                   winnerId={(loadIndex.get(a.id) ?? Infinity) <= (loadIndex.get(b.id) ?? Infinity) ? a.id : b.id}
                   files={files}
                   autoOpen={fileMatch}
-                  busy={pending === key}
+                  busy={pending !== null}
                   onSetWinner={(winner, loser) => handleSetWinner(conflict, winner, loser)}
                   onIgnore={() =>
                     run(key, async () => {

@@ -89,11 +89,17 @@ Cursor packs are loose cursor images, not VPKs. Their inventory is stored in
 can appear in Locker without an Installed card. Packs come from downloads or
 imports, and no cursor packs are bundled by default.
 
-## Priority-root compatibility
+## Global mods (priority root)
 
-The Global placement controls, assignment API, and Global tab have been removed.
-The priority root still stores Locker-managed artifacts. Legacy user mods in that
-folder remain readable and protected by the existing file-handling code.
+A **Global** mod lives in `citadel/grimoire` instead of `citadel/addons`. That
+folder is the first `Game` line in the canonical SearchPaths block, so Global
+mods always load before normal addons and are never disabled by launch shuffle.
+Users can promote/demote mods from the Installed card menu or from Locker >
+General > Global (`GlobalModPicker`), and reorder enabled Global mods relative
+to each other via `reorderPriorityMods` from Locker's Global tab strip,
+Installed (drag-and-drop within the Global band, typed Global load-order badge,
+and Variant Picker), Overlap (Global-vs-Global pairs), and requirement order
+auto-fix (Global-vs-Global pairs).
 
 ```text
 citadel/grimoire/          first Game search path
@@ -101,7 +107,7 @@ citadel/grimoire/          first Game search path
   pak02_dir.vpk            reserved: Locker sounds
   pak03_dir.vpk            reserved: Locker colors
   pak04_dir.vpk            reserved: Locker trippy skins
-  pak05_dir.vpk ...        legacy priority-root user mods
+  pak05_dir.vpk ...        user Global mods (95 slots)
 citadel/addons/            normal user mods, pak01-pak99
 citadel/addons1..9/        overflow roots
 ```
@@ -110,11 +116,12 @@ The reserved slots are defined by `lockerVpk.ts`; `PRIORITY_FIRST_SLOT` and
 `isReservedPriorityVpk` in `deadlock.ts` separate them from user VPKs. Changing the
 managed range requires updating both. The priority root has no overflow.
 
-Keep these invariants when changing the remaining compatibility code:
+Keep these invariants when changing priority-root code:
 
-- `priorityMod` preserves a disabled legacy mod's placement. Re-enabling it must
+- `priorityMod` preserves a disabled Global mod's placement. Re-enabling it must
   not silently move it to addons. Replacement and update operations retain the
-  placement too; the internal priority-folder move helper remains for that use.
+  placement too; `setModPriorityFolder` / `setModPriorityFolderUnlocked` own
+  both user moves and replacement recovery.
 - `getModScanRootPaths` includes the priority root. `getAddonFolderPaths` stays
   the ordinary allocation view, so new mods never spill into the reserved root.
   `listInstalledUserVpks` in `modLibrary.ts` includes disabled files while
@@ -124,13 +131,16 @@ Keep these invariants when changing the remaining compatibility code:
 - `metaKeyFor` namespaces priority-root files as `grimoire/<file>` to prevent
   collisions with addons files of the same name.
 - `addonFolderIndex` in the main process and `modLoadOrder` in the renderer rank
-  the priority root before addons. Ordinary reordering skips these legacy files.
+  the priority root before addons. `reorderMods` skips priority-root files, and
+  `reorderPriorityMods` reorders enabled priority-root files within their
+  existing `pak05`–`pak99` slots.
 - A running-game snapshot protects loaded files from moves. Allocation and
   replacement failures must leave the original VPKs and metadata recoverable.
-- Vanilla launch stashes and restores legacy user VPKs and their chunks to their
+- Vanilla launch stashes and restores user Global VPKs and their chunks to their
   recorded roots. Reserved Locker artifacts keep their separate lifecycle.
-- Launch shuffle excludes legacy priority-root mods from its pool and disable
-  list. Supported hero and General groups continue to use the shared planner.
+- Launch shuffle excludes Global mods from its pool and disable list. Promoting
+  a mod to Global prunes its shuffle-pool keys. Supported hero and General
+  groups continue to use the shared planner.
 
 `priorityFolder.test.ts`, `priorityFolderMove.test.ts`, and
 `priorityFolderFailure.test.ts` cover legacy placement and failure recovery.

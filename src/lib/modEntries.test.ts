@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Mod } from '../types/mod';
-import { buildEntrySwapTargets, buildModEntries, entryIsLocal, entrySortPriority, entryHeroNames, entryTags, entrySize, type ModEntry } from './modEntries';
+import { buildEntrySwapTargets, buildModEntries, clampPriorityBandIndex, entryIsLocal, entrySortPriority, entryHeroNames, entryTags, entrySize, isEntryPriority, spliceDraggedGroupOrder, type ModEntry } from './modEntries';
 import { buildCategoryPaths } from './categoryPaths';
 import type { InstalledTaxonomyContext } from './installedCardTaxonomy';
 
@@ -161,5 +161,57 @@ describe('entrySize', () => {
     const entries = buildModEntries([mod('a', 100, 7), mod('b', 250, 7), mod('c', 300)]);
     const sizes = new Map(entries.map((entry) => [entry.kind === 'single' ? entry.mod.id : 'group', entrySize(entry)]));
     expect(sizes).toEqual(new Map([['c', 300], ['group', 350]]));
+  });
+});
+
+describe('priority band drag clamping', () => {
+  const entry = (id: string, priorityMod = false): ModEntry => ({
+    kind: 'single',
+    key: id,
+    mod: { id, name: id, fileName: `${id}.vpk`, metaKey: priorityMod ? `grimoire/${id}.vpk` : `${id}.vpk`, size: 10, priority: 1, enabled: true, installedAt: '', priorityMod } as Mod,
+  });
+
+  it('keeps Global and normal drags within their own precedence bands', () => {
+    const entries = [entry('g1', true), entry('g2', true), entry('n1'), entry('n2'), entry('n3')];
+    expect(isEntryPriority(entries[0])).toBe(true);
+    expect(isEntryPriority(entries[2])).toBe(false);
+    // Reordering within each band stays untouched.
+    expect(clampPriorityBandIndex(entries, 0, 1)).toBe(1);
+    expect(clampPriorityBandIndex(entries, 4, 2)).toBe(2);
+    // Dragging across the boundary pins to the edge of the dragged band.
+    expect(clampPriorityBandIndex(entries, 0, 4)).toBe(1);
+    expect(clampPriorityBandIndex(entries, 4, 0)).toBe(2);
+  });
+
+  it('pins a lone Global card to its own index when dragged over normal cards', () => {
+    const entries = [entry('g1', true), entry('n1'), entry('n2')];
+    expect(clampPriorityBandIndex(entries, 0, 2)).toBe(0);
+    expect(clampPriorityBandIndex(entries, 2, 0)).toBe(1);
+  });
+
+  it('follows the active representative for legacy mixed-placement groups', () => {
+    const activeNormal = { id: 'a', name: 'Mixed', fileName: 'pak01_dir.vpk', metaKey: 'pak01_dir.vpk', size: 10, priority: 1, enabled: true, installedAt: '', gameBananaId: 99 } as Mod;
+    const disabledGlobal = { id: 'b', name: 'Mixed', fileName: 'alt_dir.vpk', metaKey: 'alt_dir.vpk', size: 10, priority: 0, enabled: false, installedAt: '', gameBananaId: 99, priorityMod: true } as Mod;
+    const [grouped] = buildModEntries([activeNormal, disabledGlobal]);
+    expect(isEntryPriority(grouped)).toBe(false);
+
+    // When both an addons pak01 and a Global pak05 are enabled in one group,
+    // the Global pak05 loads first in-game and must be chosen as active, even
+    // when interleaved with a disabled variant whose raw priority sits between them.
+    const disabledMid = { id: 'mid', name: 'Mixed', fileName: 'mid_dir.vpk', metaKey: 'mid_dir.vpk', size: 10, priority: 50, enabled: false, installedAt: '', gameBananaId: 99 } as Mod;
+    const enabledGlobal = { id: 'g', name: 'Mixed', fileName: 'pak55_dir.vpk', metaKey: 'grimoire/pak55_dir.vpk', size: 10, priority: 55, enabled: true, installedAt: '', gameBananaId: 99, priorityMod: true } as Mod;
+    const [bothEnabled] = buildModEntries([activeNormal, disabledMid, enabledGlobal]);
+    expect(bothEnabled.kind === 'group' ? bothEnabled.active?.id : null).toBe('g');
+    expect(isEntryPriority(bothEnabled)).toBe(true);
+  });
+
+  it('preserves untouched interleaved variants when dragging an unrelated card', () => {
+    const m = (id: string, priority: number) => ({ id, name: id, fileName: `${id}.vpk`, metaKey: `${id}.vpk`, size: 10, priority, enabled: true, installedAt: '' }) as Mod;
+    const physical = [m('A1', 1), m('B', 2), m('A2', 3), m('C', 4), m('D', 5)];
+    const movedD = spliceDraggedGroupOrder(physical, new Set(['D']), new Set(['C']), false);
+    expect(movedD.map((x) => x.id)).toEqual(['A1', 'B', 'A2', 'D', 'C']);
+
+    const movedA = spliceDraggedGroupOrder(physical, new Set(['A1', 'A2']), new Set(['C']), true);
+    expect(movedA.map((x) => x.id)).toEqual(['B', 'C', 'A1', 'A2', 'D']);
   });
 });

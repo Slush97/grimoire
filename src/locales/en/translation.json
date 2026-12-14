@@ -370,7 +370,7 @@
       "saveEnable": "Save & enable",
       "enabled": "Skin saved and enabled.",
       "customName": "{{hero}} custom",
-      "globalUnsupported": "Skins in the legacy priority folder can't be edited here because they load above skins saved in this editor.",
+      "globalUnsupported": "Global skins can't be edited: they load above any skin saved here, so your changes would not show in game. Remove the skin from Global first to edit it.",
       "sourceMissing_one": "A skin this edit was made from is missing. You're editing without it, and saving replaces the earlier edit.",
       "sourceMissing_other": "{{count}} skins this edit was made from are missing. You're editing without them, and saving replaces the earlier edit.",
       "thumbnailFailed": "Skin saved, but its preview image could not be generated.",
@@ -1899,7 +1899,7 @@
       "groupVariantsLocalHint": "Select at least one local file to attach to a GameBanana mod.",
       "groupVariantsMinHint": "Select 2+ mods to group as variants",
       "groupVariantsMergedHint": "Merged mods cannot be grouped as variants. Unmerge them first.",
-      "groupVariantsPlacementHint": "Variants must use the same load folder before grouping.",
+      "groupVariantsPlacementHint": "Variants must share the same Global load setting. Toggle Global on or off to match before grouping.",
       "groupVariantsHint_one": "Show {{count}} mod as one card with switchable files",
       "groupVariantsHint_other": "Show {{count}} mods as one card with switchable files",
       "tag": "Tag",
@@ -1917,6 +1917,15 @@
       "global": "General",
       "hero": "Hero",
       "detectedInGeneral": "Detected in General"
+    },
+    "priority": {
+      "make": "Make Global",
+      "clear": "Remove from Global",
+      "chip": "Global",
+      "hint": "Global mods load before normal mods and follow their own order when two Global mods overlap. Shuffling skins never turns them off.",
+      "orderHeading": "Global load order",
+      "orderHint": "Global load order. Click to change order among Global mods.",
+      "orderAriaLabel": "Global load order {{value}}. Click to change."
     },
     "preview": {
       "previousFile": "Previous file",
@@ -2197,9 +2206,24 @@
       "hideHeroName": "Hide hero name label",
       "hideHeroNameHint": "Turn on when the image already shows the hero's name."
     },
+    "globalPicker": {
+      "title": "Add mods to Global",
+      "description": "Global mods load before normal mods and follow their own order when two Global mods overlap. Shuffling skins never turns them off.",
+      "trigger": "Add mods",
+      "searchPlaceholder": "Search installed mods...",
+      "selectedCount_one": "{{count}} selected",
+      "selectedCount_other": "{{count}} selected",
+      "add": "Add to Global",
+      "adding": "Adding...",
+      "disabled": "Off",
+      "noMatches": "No installed mods match that search.",
+      "allGlobal": "Every installed mod is already Global.",
+      "empty": "Nothing is Global yet. Add a mod here to keep it on and winning over everything else."
+    },
     "global": {
       "activeBadgeTitle": "This soul container is active and loaded in-game",
       "disabledBadge": "Disabled",
+      "loadOrderHint": "Drag to set which Global mod wins when files overlap. Top loads first.",
       "disabledBadgeTitle": "This mod is disabled and not loaded in-game",
       "deleteMod": "Delete {{name}}",
       "propEmpty": "No {{type}} installed yet. Import one from a 3D model (.glb) to get started.",
@@ -4148,7 +4172,7 @@
     "locateOrder": "Show in Installed",
     "orderWarning": "Recolor won't show",
     "orderFixHint": "The base skin is hiding it.",
-    "orderGlobalHint": "This base skin uses the legacy priority folder and can't be reordered here.",
+    "orderGlobalHint": "Turn off Global on the base skin, or make the recolor Global too, then try again.",
     "fixOrder": "Fix it",
     "orderFixed": "Fixed.",
     "orderChanged": "Mods changed. Try again.",
@@ -4237,7 +4261,7 @@
       "ignoreTitle": "Stop showing this pair",
       "ignoreAll": "Ignore all",
       "ignoreAllTitle": "Stop showing every pair listed here",
-      "swapLocked": "This mod uses the legacy priority folder and always loads first.",
+      "swapLocked": "Global mods always load first. Turn off Global to change this.",
       "more": "More actions",
       "ignoreMod": "Ignore every overlap with {{name}}",
       "disableHeading": "Disable"

@@ -30,7 +30,7 @@ vi.mock('./launch', () => ({
   readStash: async () => null,
 }));
 
-import { healModFolders, scanMods, setModPriorityFolder, disableMod, enableMod } from './mods';
+import { healModFolders, scanMods, setModPriorityFolder, disableMod, enableMod, reorderPriorityMods } from './mods';
 import { getModMetadata, setModMetadata } from './metadata';
 import { getGameinfoStatus } from './system';
 import { findSearchPathsBlock, hasActivePath } from './gameinfoSearchPaths';
@@ -194,3 +194,70 @@ describe('setModPriorityFolder', () => {
 });
 // These tests use inert file placeholders; scanner behavior has its own fixtures.
 vi.mock('./modSafety', () => ({ assertVpkSafety: vi.fn(async () => {}), moveSafetySnapshot: vi.fn() }));
+
+describe('reorderPriorityMods', () => {
+  it('reorders only selected Global slots and carries metadata and chunks', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'priority-order-'));
+    const dl = join(root, 'dl');
+    const folder = join(dl, ...GRIMOIRE);
+    const addons = join(dl, ...ADDONS);
+    h.userData = join(root, 'userdata');
+    for (const dir of [folder, addons, join(addons, '.disabled'), h.userData]) mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dl, 'game', 'citadel', 'gameinfo.gi'), 'GameInfo {}');
+    for (const slot of ['01', '05', '07', '09']) writeVpk(join(folder, `pak${slot}_dir.vpk`));
+    writeFileSync(join(folder, 'pak05_000.vpk'), 'chunk-five');
+    writeFileSync(join(folder, 'pak09_000.vpk'), 'chunk-nine');
+    const mods = await scanMods(dl);
+    const first = mods.find((mod) => mod.metaKey === 'grimoire/pak05_dir.vpk')!;
+    const last = mods.find((mod) => mod.metaKey === 'grimoire/pak09_dir.vpk')!;
+    await reorderPriorityMods(dl, [last.id, first.id]);
+    expect(readFileSync(join(folder, 'pak05_000.vpk'), 'utf8')).toBe('chunk-nine');
+    expect(readFileSync(join(folder, 'pak09_000.vpk'), 'utf8')).toBe('chunk-five');
+    expect(existsSync(join(folder, 'pak01_dir.vpk'))).toBe(true);
+    expect(existsSync(join(folder, 'pak07_dir.vpk'))).toBe(true);
+    expect(getModMetadata('grimoire/pak05_dir.vpk')?.priorityMod).toBe(true);
+    expect(getModMetadata('grimoire/pak09_dir.vpk')?.priorityMod).toBe(true);
+    await expect(reorderPriorityMods(dl, [last.id, last.id])).rejects.toThrow();
+
+    h.gameRunning = true;
+    try {
+      const fresh = await scanMods(dl);
+      const a = fresh.find((mod) => mod.metaKey === 'grimoire/pak05_dir.vpk')!;
+      const b = fresh.find((mod) => mod.metaKey === 'grimoire/pak09_dir.vpk')!;
+      await expect(reorderPriorityMods(dl, [b.id, a.id])).rejects.toThrow('Game is running');
+    } finally {
+      h.gameRunning = false;
+    }
+  });
+
+  it('allocates distinct slots when equal-priority Global files are reordered', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'priority-tie-'));
+    const dl = join(root, 'dl');
+    const folder = join(dl, ...GRIMOIRE);
+    const addons = join(dl, ...ADDONS);
+    h.userData = join(root, 'userdata');
+    for (const dir of [folder, addons, join(addons, '.disabled'), h.userData]) mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dl, 'game', 'citadel', 'gameinfo.gi'), 'GameInfo {}');
+    writeVpk(join(folder, 'pak05_dir.vpk'));
+    writeVpk(join(folder, 'pak05_alt_dir.vpk'));
+    writeVpk(join(folder, 'pak06_dir.vpk'));
+    setModMetadata('grimoire/pak05_dir.vpk', { modName: 'Base Five', priorityMod: true });
+    setModMetadata('grimoire/pak05_alt_dir.vpk', { modName: 'Alt Five', priorityMod: true });
+    setModMetadata('grimoire/pak06_dir.vpk', { modName: 'Untouched Six', priorityMod: true });
+
+    const before = await scanMods(dl);
+    const baseFive = before.find((m) => m.metaKey === 'grimoire/pak05_dir.vpk')!;
+    const altFive = before.find((m) => m.metaKey === 'grimoire/pak05_alt_dir.vpk')!;
+    await reorderPriorityMods(dl, [altFive.id, baseFive.id]);
+
+    const after = await scanMods(dl);
+    const first = after.find((m) => m.metaKey === 'grimoire/pak05_dir.vpk')!;
+    const sixth = after.find((m) => m.metaKey === 'grimoire/pak06_dir.vpk')!;
+    const seventh = after.find((m) => m.metaKey === 'grimoire/pak07_dir.vpk')!;
+    expect(first.priority).toBe(5);
+    expect(seventh.priority).toBe(7);
+    expect(getModMetadata(first.metaKey)?.modName).toBe('Alt Five');
+    expect(getModMetadata(sixth.metaKey)?.modName).toBe('Untouched Six');
+    expect(getModMetadata(seventh.metaKey)?.modName).toBe('Base Five');
+  });
+});

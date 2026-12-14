@@ -86,10 +86,16 @@ export function buildModEntries(mods: Mod[]): ModEntry[] {
     entries.push({ kind: 'single', mod: m, key });
   }
   for (const [groupKey, variants] of byGroup) {
-    // Sort variants by current priority so drag-reorder lines up with the
-    // user's mental model ("which slot is this in?") and the picker shows
-    // them in the same order as the addons folder.
-    variants.sort((a, b) => a.priority - b.priority);
+    // Strict total ordering: enabled variants first in true load order (priority
+    // root ahead of addons, base addons ahead of overflow), then disabled
+    // variants by priority.
+    const enabledOrder = (mod: Mod) => (mod.metaKey ? modLoadOrder(mod) : (mod.priorityMod ? -100 + mod.priority : mod.priority));
+    variants.sort((a, b) => {
+      const aKey = a.enabled ? enabledOrder(a) : Number.MAX_SAFE_INTEGER;
+      const bKey = b.enabled ? enabledOrder(b) : Number.MAX_SAFE_INTEGER;
+      if (aKey !== bKey) return aKey - bKey;
+      return a.priority - b.priority;
+    });
     const enabledVariants = variants.filter((v) => v.enabled);
     const active = enabledVariants[0] ?? null;
     const remoteOwner = enabledVariants.find(variant => !isLocalMod(variant))
@@ -244,6 +250,85 @@ function modTags(mod: Mod, context?: InstalledTaxonomyContext): InstalledTag[] {
 export function entryTags(entry: ModEntry, context?: InstalledTaxonomyContext): InstalledTag[] {
   const mods = entry.kind === 'single' ? [entry.mod] : entry.variants;
   return [...new Map(mods.flatMap(mod => modTags(mod, context)).map(tag => [tag.key, tag])).values()];
+}
+
+export function isEntryPriority(entry: ModEntry): boolean {
+  if (entry.kind === 'single') {
+    return !!entry.mod.priorityMod || !!entry.mod.metaKey?.startsWith('grimoire/');
+  }
+  // For enabled groups, follow the active representative so priority classification
+  // always agrees with entrySortPriority and load-order numbering even for legacy
+  // mixed-placement submissions.
+  if (entry.active) {
+    return !!entry.active.priorityMod || !!entry.active.metaKey?.startsWith('grimoire/');
+  }
+  return entry.variants.some((variant) => !!variant.priorityMod || !!variant.metaKey?.startsWith('grimoire/'));
+}
+
+/**
+ * Reorder one dragged group within a physical list of enabled mods without
+ * disturbing the relative order of untouched mods (including interleaved
+ * multi-variant groups). Moves only the dragged group's enabled files before
+ * the target group's first enabled file (moving earlier) or after its last
+ * enabled file (moving later).
+ */
+export function spliceDraggedGroupOrder(
+  physicalOrder: readonly Mod[],
+  movedIds: ReadonlySet<string>,
+  targetIds: ReadonlySet<string>,
+  placeAfter: boolean
+): Mod[] {
+  const moved = physicalOrder.filter((mod) => movedIds.has(mod.id));
+  if (moved.length === 0) return [...physicalOrder];
+  const remaining = physicalOrder.filter((mod) => !movedIds.has(mod.id));
+  let insertIndex = -1;
+  if (placeAfter) {
+    for (let i = remaining.length - 1; i >= 0; i--) {
+      if (targetIds.has(remaining[i].id)) {
+        insertIndex = i + 1;
+        break;
+      }
+    }
+  } else {
+    for (let i = 0; i < remaining.length; i++) {
+      if (targetIds.has(remaining[i].id)) {
+        insertIndex = i;
+        break;
+      }
+    }
+  }
+  if (insertIndex === -1) return [...physicalOrder];
+  const next = remaining.slice();
+  next.splice(insertIndex, 0, ...moved);
+  return next;
+}
+
+/**
+ * Clamp a drag destination within the enabled section to the dragged entry's
+ * own precedence band (Global priority-root vs ordinary addon roots). Global
+ * mods always load before addons because citadel/grimoire sits ahead of
+ * citadel/addons in gameinfo.gi, so dragging across the boundary pins the drop
+ * to the band edge rather than attempting an impossible cross-root reorder.
+ */
+export function clampPriorityBandIndex(
+  entries: readonly ModEntry[],
+  oldIndex: number,
+  newIndex: number
+): number {
+  if (oldIndex < 0 || oldIndex >= entries.length || newIndex < 0 || newIndex >= entries.length) {
+    return newIndex;
+  }
+  const sourcePriority = isEntryPriority(entries[oldIndex]);
+  let min = -1;
+  let max = -1;
+  for (let i = 0; i < entries.length; i++) {
+    if (isEntryPriority(entries[i]) === sourcePriority) {
+      if (min === -1) min = i;
+      max = i;
+    }
+  }
+  if (min === -1) return newIndex;
+  return Math.min(Math.max(newIndex, min), max);
 }
 
 export function flattenEntries(entries: ModEntry[]): Mod[] {

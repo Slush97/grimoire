@@ -4,7 +4,7 @@ import { requirementFileKey, requirementOrderIssues } from '../lib/requirementLo
 import { useRequirementOrderStore } from './requirementOrderStore';
 import { useRequirementsStore } from './requirementsStore';
 
-const api = vi.hoisted(() => ({ getMods: vi.fn(), listUnknownModFiles: vi.fn(), reorderMods: vi.fn(), setState: vi.fn(), invalidateModsReads: vi.fn() }));
+const api = vi.hoisted(() => ({ getMods: vi.fn(), listUnknownModFiles: vi.fn(), reorderMods: vi.fn(), reorderPriorityMods: vi.fn(), setState: vi.fn(), invalidateModsReads: vi.fn() }));
 vi.mock('../lib/api', () => api);
 vi.mock('./appStore', () => ({ invalidateModsReads: api.invalidateModsReads, useAppStore: { setState: api.setState, getState: () => ({ mods }) } }));
 const makeMod = (id: string, gameBananaId: number, priority: number): Mod => ({ id, gameBananaId, priority, metaKey: `${id}.vpk`, path: `/addons/${id}.vpk`, fileName: `${id}.vpk`, name: id, enabled: true, size: 100, installedAt: '', sha256: id });
@@ -76,5 +76,21 @@ describe('requirement order fix', () => {
     api.reorderMods.mockResolvedValue([{ ...overlay, priority: 1 }, { ...base, priority: 2 }, { ...middle }]);
     await useRequirementOrderStore.getState().fix(issue);
     expect(api.setState.mock.calls[0][0].mods[2]).toBe(middle);
+  });
+  it('routes Global-vs-Global fixes through reorderPriorityMods', async () => {
+    const gBase: Mod = { ...base, metaKey: 'grimoire/base.vpk', path: '/grimoire/base.vpk', priority: 5, priorityMod: true };
+    const gOverlay: Mod = { ...overlay, metaKey: 'grimoire/recolor.vpk', path: '/grimoire/recolor.vpk', priority: 7, priorityMod: true };
+    const globalMods = [gBase, gOverlay, middle];
+    const globalFiles = {
+      [requirementFileKey(gOverlay)]: ['materials/a.vtex_c'],
+      [requirementFileKey(gBase)]: ['materials/a.vtex_c', 'models/base.vmdl_c'],
+    };
+    const globalIssue = requirementOrderIssues(source, snapshot, globalMods, globalFiles)[0];
+    api.getMods.mockResolvedValue(globalMods);
+    api.listUnknownModFiles.mockImplementation(async (id: string) => ({ paths: globalFiles[requirementFileKey(id === 'base' ? gBase : gOverlay)] }));
+    api.reorderPriorityMods.mockResolvedValue([{ ...gOverlay, priority: 5 }, { ...gBase, priority: 7 }, middle]);
+    await expect(useRequirementOrderStore.getState().fix(globalIssue)).resolves.toBe('fixed');
+    expect(api.reorderPriorityMods).toHaveBeenCalledExactlyOnceWith(['recolor', 'base']);
+    expect(api.reorderMods).not.toHaveBeenCalled();
   });
 });
