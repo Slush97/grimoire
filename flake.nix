@@ -6,7 +6,7 @@
     # Rust CLI the app shells out to for VPK merge/split. Keep the ref in
     # sync with VPKMERGE_VERSION in scripts/fetch-vpkmerge.mjs.
     vpkmerge = {
-      url = "github:Slush97/vpkmerge?ref=v0.30.1";
+      url = "github:Slush97/vpkmerge?ref=v0.30.2";
       flake = false;
     };
   };

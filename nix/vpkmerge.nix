@@ -10,10 +10,10 @@
 
 rustPlatform.buildRustPackage {
   pname = "vpkmerge";
-  version = "0.30.1";
+  version = "0.30.2";
   inherit src;
 
-  cargoHash = "sha256-vq9DZJPa/nCR3RszyLWtylG73cDoIrB9jXFpb+6supw=";
+  cargoHash = "sha256-tRRjcnjUryPMGrsk7ZVaHf1oFqytM3JlLsu7eaexQTs=";
 
   buildAndTestSubdir = "vpkmerge-cli";
 
