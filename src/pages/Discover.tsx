@@ -15,6 +15,7 @@ import {
   Search,
   Eye,
   EyeOff,
+  RefreshCw,
   RotateCcw,
 } from 'lucide-react';
 import { HERO_NAMES } from '@grimoire/social-types/heroes';
@@ -33,7 +34,7 @@ import {
 } from '../lib/api';
 import { useAppStore } from '../stores/appStore';
 import { useSocialStore } from '../stores/socialStore';
-import { Card, Button } from '../components/common/ui';
+import { Card, Button, IconButton } from '../components/common/ui';
 import { Input } from '../components/common/forms';
 import { HeroSelect, type HeroSelectOption } from '../components/common/HeroSelect';
 import { EmptyState, PageHeader, PageLayout } from '../components/common/PageComponents';
@@ -55,6 +56,10 @@ import {
   readDiscoverListCache,
   writeDiscoverListCache,
 } from '../lib/discoverCache';
+import {
+  advanceDiscoverLastSeen,
+  newestProfileCreatedAt,
+} from '../lib/discoverNotifications';
 import { applyProfileUpdate } from '../components/social/profileUpdates';
 import { Skeleton, SkeletonCircle, SkeletonText } from '../components/common/Skeleton';
 
@@ -286,6 +291,7 @@ export default function Discover() {
       if (seq !== requestSeqRef.current) return;
       writeDiscoverListCache(cacheKey, res, cacheGen);
       if (cacheGen !== getDiscoverCacheGeneration()) return;
+      advanceDiscoverLastSeen(newestProfileCreatedAt(res.profiles));
       setData(res);
       mergeViewerLiked(res.profiles);
     } catch (err) {
@@ -315,6 +321,15 @@ export default function Discover() {
   useEffect(() => {
     void loadProfiles();
   }, [loadProfiles]);
+
+  const handleRefresh = useCallback(() => {
+    if (tab === 'mine') {
+      setPublishedTick((n) => n + 1);
+      return;
+    }
+    invalidateDiscoverCache();
+    void loadProfiles();
+  }, [tab, loadProfiles]);
 
   const hasMore = !!(data && data.profiles.length < data.total);
 
@@ -558,11 +573,21 @@ export default function Discover() {
                 </button>
               )}
             </div>
-            {tab !== 'mine' && data && (
-              <span className="text-xs text-text-tertiary tabular-nums pr-1">
-                {t('discover.header.profileCount', { count: data.total })}
-              </span>
-            )}
+            <div className="flex items-center gap-2 pr-0.5">
+              {tab !== 'mine' && data && (
+                <span className="text-xs text-text-tertiary tabular-nums">
+                  {t('discover.header.profileCount', { count: data.total })}
+                </span>
+              )}
+              <IconButton
+                icon={RefreshCw}
+                label={t('common.actions.refresh')}
+                size="sm"
+                tone="ghost"
+                onClick={handleRefresh}
+                disabled={tab !== 'mine' && loading}
+              />
+            </div>
             {tab !== 'mine' && showSlowLoader && (
               <div
                 aria-hidden="true"
@@ -772,6 +797,11 @@ export default function Discover() {
                   {t('discover.error.retryHint')}
                 </p>
               </div>
+            }
+            action={
+              <Button size="sm" variant="secondary" icon={RefreshCw} onClick={handleRefresh}>
+                {t('common.actions.refresh')}
+              </Button>
             }
           />
         )}
