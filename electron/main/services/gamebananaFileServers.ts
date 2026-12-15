@@ -326,7 +326,6 @@ async function probeWithRange(
     const onAbort = () => controller.abort(signal?.reason);
     signal?.addEventListener('abort', onAbort, { once: true });
     const timer = setTimeout(() => controller.abort(), dependencies.probeTimeoutMs);
-    const startedAt = dependencies.now();
 
     try {
         const response = await dependencies.fetchImpl(url, {
@@ -356,10 +355,15 @@ async function probeWithRange(
             return null;
         }
 
+        // Time the body only. Connection setup and time to first byte take about
+        // half of a 256 KB probe and measure latency, not download speed.
+        // The probe timeout above still covers the whole request.
+        const startedAt = dependencies.now();
         const bytes = await readBoundedBody(response, dependencies.probeBytes);
         const elapsedMs = dependencies.now() - startedAt;
-        if (bytes === null || bytes !== expectedBytes || elapsedMs <= 0) return null;
-        return (bytes * 1_000) / elapsedMs;
+        if (bytes === null || bytes !== expectedBytes || elapsedMs < 0) return null;
+        // A buffered body can finish inside one clock tick; count it as 1 ms.
+        return (bytes * 1_000) / Math.max(elapsedMs, 1);
     } catch {
         throwIfAborted(signal);
         return null;

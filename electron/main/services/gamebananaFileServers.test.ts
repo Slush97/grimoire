@@ -728,6 +728,30 @@ describe('gameBananaFileServerSelector', () => {
         }
     });
 
+    it('times only the probe body, not connection setup', async () => {
+        let clock = 0;
+        const fetchImpl = vi.fn(async (input: string | URL | Request) => {
+            const url = input.toString();
+            if (url.includes('/apiv11/')) return directoryResponse([server('filecache45', 500)]);
+            clock += 1_000; // a slow handshake before the first byte
+            return new Response(new Uint8Array(16), {
+                status: 206,
+                headers: { 'Content-Range': 'bytes 0-15/1000', 'Content-Length': '16' },
+            });
+        });
+        const selector = createGameBananaFileServerSelector({
+            fetchImpl,
+            now: () => (clock += 10),
+        });
+
+        await selector.getCandidates(canonicalUrl);
+
+        // 16 bytes over the 10 ms body read, not the 1,010 ms including the handshake.
+        await expect(selector.getDiagnostics()).resolves.toMatchObject({
+            testedServers: [{ server: 'filecache45', bytesPerSecond: 1_600, available: true }],
+        });
+    });
+
     it('rejects oversized or dishonest probe bodies without buffering past the cap', async () => {
         let clock = 0;
         const fetchImpl = vi.fn(async (input: string | URL | Request) => {

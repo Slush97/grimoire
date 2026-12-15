@@ -12,6 +12,7 @@ import { SLOW_DOWNLOAD_BYTES_PER_SECOND, trackDownloadSpeed, type SlowDownloadTr
 import { rollPreparingSuffix } from '../lib/easterEggs';
 import { showToast } from '../stores/toastStore';
 import { useModUpdatesStore } from '../stores/modUpdatesStore';
+import { useAppStore } from '../stores/appStore';
 import DownloadQueueRows from './downloads/DownloadQueueRows';
 import Tx from './translation/Tx';
 import {
@@ -89,6 +90,7 @@ export default function DownloadQueueIndicator({ className = '' }: DownloadQueue
     }, [collapsing]);
     const [cancellingQueued, setCancellingQueued] = useState(false);
     const [serverStatus, setServerStatus] = useState<DownloadServerStatusData | null>(null);
+    const chosenServer = useAppStore((s) => s.settings?.gameBananaFileServer ?? null);
 
     // Speed/ETA derived from the rate of the current download's progress
     // stream. Advance the sample window after each reading so fast transfers
@@ -261,7 +263,9 @@ export default function DownloadQueueIndicator({ className = '' }: DownloadQueue
             ? t('downloadQueue.serverSwitching', {
                 server: currentServerStatus.previousServer ?? currentServerStatus.server,
             })
-            : t('downloadQueue.serverAutomatic', { server: currentServerStatus.server })
+            : currentServerStatus.server === chosenServer
+                ? t('downloadQueue.serverChosen', { server: currentServerStatus.server })
+                : t('downloadQueue.serverAutomatic', { server: currentServerStatus.server })
         : '';
 
     const activityIcon = queueState.currentDownload || preparingUpdates
