@@ -349,6 +349,9 @@ async function consumeResponse(
     onProgress: (downloaded: number, total: number) => void,
     signal?: AbortSignal,
     throttle?: ThrottleReconnectOptions,
+    // Shared by every connection to one server: a later connection can start
+    // already throttled, so its own peak would hide the slowdown.
+    peak = { bytesPerSecond: 0 },
 ): Promise<void> {
     let file: FileHandle;
     try {
@@ -383,7 +386,6 @@ async function consumeResponse(
     let closeError: unknown;
     let windowStart = Date.now();
     let windowBytes = 0;
-    let peakBytesPerSecond = 0;
     let slowWindows = 0;
     try {
         for await (const value of response) {
@@ -398,9 +400,9 @@ async function consumeResponse(
             const now = Date.now();
             if (now - windowStart < throttle.windowMs) continue;
             const bytesPerSecond = (windowBytes * 1_000) / (now - windowStart);
-            peakBytesPerSecond = Math.max(peakBytesPerSecond, bytesPerSecond);
-            slowWindows = peakBytesPerSecond >= throttle.minPeakBytesPerSecond
-                && bytesPerSecond < peakBytesPerSecond * throttle.slowRatio
+            peak.bytesPerSecond = Math.max(peak.bytesPerSecond, bytesPerSecond);
+            slowWindows = peak.bytesPerSecond >= throttle.minPeakBytesPerSecond
+                && bytesPerSecond < peak.bytesPerSecond * throttle.slowRatio
                 ? slowWindows + 1
                 : 0;
             if (slowWindows >= throttle.slowWindows) {
@@ -444,7 +446,7 @@ async function attemptCandidate(
     state: DownloadTransferCheckpoint,
     options: Pick<DownloadTransferOptions,
         'onProgress' | 'onResponseFilename' | 'connectionTimeoutMs' | 'stallTimeoutMs' | 'signal' |
-        'resolveRedirectCandidates' | 'agent' | 'throttleReconnect'>,
+        'resolveRedirectCandidates' | 'agent' | 'throttleReconnect'> & { throttlePeak?: { bytesPerSecond: number } },
     onAccepted?: () => void,
 ): Promise<void> {
     const offset = await fileSize(destinationPath);
@@ -527,6 +529,7 @@ async function attemptCandidate(
         options.onProgress,
         options.signal,
         throttle,
+        options.throttlePeak,
     );
 
     const completedSize = await fileSize(destinationPath);
@@ -605,6 +608,7 @@ export async function downloadTransfer(options: DownloadTransferOptions): Promis
             // One bounded retry lets a candidate that cannot safely resume use
             // a clean full request instead of being skipped outright. A throttled
             // connection resumes on the same server, a bounded number of times.
+            const throttlePeak = { bytesPerSecond: 0 };
             for (let safeRestarts = 0, reconnects = 0; ;) {
                 try {
                     await attemptCandidate(url, destinationPath, state, {
@@ -612,6 +616,7 @@ export async function downloadTransfer(options: DownloadTransferOptions): Promis
                         signal: interruptedSignal,
                         connectionTimeoutMs: candidateConnectionTimeoutMs,
                         stallTimeoutMs,
+                        throttlePeak,
                         throttleReconnect: reconnects < (throttleReconnect ? throttleReconnect.maxReconnects : 0)
                             ? throttleReconnect
                             : false,

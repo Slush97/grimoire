@@ -181,7 +181,26 @@ describe('downloadTransfer', () => {
 
         // Sends a fast burst, then trickles: the shape GameBanana mirrors show
         // once a connection is throttled. Range requests get the rest at full speed.
-        async function throttlingServer(headers: Record<string, string>, trickleBytes = 64) {
+        function trickle(response: ServerResponse, from: number, bytesPerTick: number) {
+            let sent = from;
+            const timer = setInterval(() => {
+                if (response.destroyed || sent >= body.length) {
+                    clearInterval(timer);
+                    if (!response.destroyed) response.end();
+                    return;
+                }
+                response.write(body.subarray(sent, sent + bytesPerTick));
+                sent += bytesPerTick;
+            }, 10);
+            response.on('close', () => clearInterval(timer));
+        }
+
+        // slowFirstResume: the first resume runs steadily slow with no burst of
+        // its own, as later GameBanana connections did in a real download.
+        async function throttlingServer(
+            headers: Record<string, string>,
+            { trickleBytes = 64, slowFirstResume = false } = {},
+        ) {
             const ranges: Array<string | undefined> = [];
             const url = await listen((request, response) => {
                 ranges.push(request.headers.range);
@@ -193,22 +212,13 @@ describe('downloadTransfer', () => {
                         'Content-Length': body.length - start,
                         'Content-Range': `bytes ${start}-${body.length - 1}/${body.length}`,
                     });
-                    response.end(body.subarray(start));
+                    if (slowFirstResume && ranges.length === 2) trickle(response, start, 2 * 1024);
+                    else response.end(body.subarray(start));
                     return;
                 }
                 response.writeHead(200, { ...headers, 'Content-Length': body.length });
                 response.write(body.subarray(0, burst));
-                let sent = burst;
-                const trickle = setInterval(() => {
-                    if (response.destroyed || sent >= body.length) {
-                        clearInterval(trickle);
-                        if (!response.destroyed) response.end();
-                        return;
-                    }
-                    response.write(body.subarray(sent, sent + trickleBytes));
-                    sent += trickleBytes;
-                }, 10);
-                response.on('close', () => clearInterval(trickle));
+                trickle(response, burst, trickleBytes);
             });
             return { url, ranges };
         }
@@ -233,9 +243,26 @@ describe('downloadTransfer', () => {
             expect(progress.every((value, index) => index === 0 || value >= progress[index - 1])).toBe(true);
         });
 
+        it('keeps reconnecting when a resumed connection starts out already slow', async () => {
+            const server = await throttlingServer({ ETag: '"fixture-v1"' }, { slowFirstResume: true });
+            const path = destination('throttled-slow-resume.zip');
+
+            await downloadTransfer({
+                candidateUrls: [server.url],
+                destinationPath: path,
+                onProgress: () => undefined,
+                throttleReconnect: fastTest,
+            });
+
+            expect(await fs.readFile(path)).toEqual(body);
+            // Second connection is steady but far below the first one's peak, so
+            // it is judged against that peak and replaced by a third.
+            expect(server.ranges).toHaveLength(3);
+        });
+
         it('does not reconnect when the response cannot be resumed safely', async () => {
             // No ETag or Last-Modified: a Range resume could mix two file versions.
-            const server = await throttlingServer({}, 4 * 1024);
+            const server = await throttlingServer({}, { trickleBytes: 4 * 1024 });
             const path = destination('throttled-no-validator.zip');
 
             await downloadTransfer({
