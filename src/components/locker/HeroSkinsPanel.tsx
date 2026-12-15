@@ -32,7 +32,6 @@ import DownloadableSkinsSection from './DownloadableSkinsSection';
 import { LockerModImagePicker } from './LockerModImagePicker';
 import { LockerCardAction, LockerCardHeader, ModFavoriteButton, ShuffleIncludeButton } from './ShuffleControls';
 import { Select } from '../common/forms';
-import { RevealImage } from '../common/RevealImage';
 import { modRequirementRefs } from '../../lib/modRequirements';
 import { useRequirementsStore } from '../../stores/requirementsStore';
 
@@ -483,11 +482,6 @@ function SkinGroupCard({
       document.removeEventListener('keydown', onKeyDown);
     };
   }, [variantsOpen]);
-  // Skipped when NSFW previews are hidden so we never bleed hidden imagery
-  // into the glass tint, even blurred.
-  const glassBackdropUrl =
-    displaySrc && !(primary.nsfw && hideNsfwPreviews) ? displaySrc : null;
-
   return (
     <div
       ref={cardRef}
@@ -495,32 +489,14 @@ function SkinGroupCard({
       data-nsfw-hover-reveal={revealNsfwOnHover || undefined}
       className={`group/card relative flex flex-col rounded-[10px] border p-2.5 transition-[border-color,background-color,box-shadow] duration-200 ${
         groupActive
-          ? 'border-accent bg-hl/[0.02] hover:bg-hl/[0.04]'
-          : 'border-hl/[0.08] bg-bg-secondary/55 text-text-primary/75 hover:border-hl/[0.16] hover:text-text-primary'
+          ? 'border-accent bg-bg-secondary/90 hover:bg-bg-secondary'
+          : 'border-hl/[0.08] bg-bg-secondary/75 text-text-primary/75 hover:border-hl/[0.16] hover:text-text-primary'
       } ${isIncluded ? 'ring-2 ring-accent/45' : ''} ${variantsOpen ? 'z-30' : ''}`}
     >
       {/* Card chrome tops out at z-20 and the card itself is not a stacking
           context, so an open card at z-30 lifts its picker over the next
           card's corner buttons when the picker grows past its own bottom edge
           (#486). */}
-      {/* Glass backdrop: a blurred copy of the cover art bleeds behind the
-          card so it's tinted by its own thumbnail, matching the Global view
-          and Installed grid cards. */}
-      {glassBackdropUrl && (
-        <div className="pointer-events-none absolute inset-0 -z-10 overflow-hidden rounded-[10px]">
-          <RevealImage
-            src={glassBackdropUrl}
-            alt=""
-            aria-hidden
-            draggable={false}
-            skeleton={false}
-            className={`h-full w-full scale-[1.35] object-cover blur-2xl saturate-[1.4] transition-opacity duration-200 ${
-              groupActive ? 'opacity-55' : 'opacity-30 grayscale-[0.4]'
-            }`}
-          />
-          <div className="absolute inset-0 scrim-bottom" />
-        </div>
-      )}
 
       {/* Media: aspect-video cover, dimmed when the group is inactive. */}
       <div className="relative mb-2 aspect-video w-full overflow-hidden rounded-lg border border-hl/[0.08] bg-bg-tertiary">
@@ -536,7 +512,7 @@ function SkinGroupCard({
             hideNsfw={hideNsfwPreviews}
             heroPortrait={overrideSrc ? undefined : useHeroPortraitThumbnails ? heroName : undefined}
             className="h-full w-full"
-            imageClassName="origin-center transform-gpu will-change-transform transition-transform duration-200 group-hover/card:scale-[1.03]"
+            imageClassName="origin-center transition-transform duration-200 group-hover/card:scale-[1.03]"
             fallback={
               <div className="flex h-full w-full items-center justify-center text-xs text-text-secondary">
                 {t('locker.skins.noPreview')}

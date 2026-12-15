@@ -1,4 +1,4 @@
-import { openSync, readSync, closeSync, existsSync, statSync, fstatSync } from 'fs';
+import { openSync, readSync, closeSync, statSync, fstatSync, promises as fsp } from 'fs';
 import { heroForSoundCodename } from './heroSoundCodenames';
 import { canonicalSupportedHeroName, heroForModelCodename } from './heroCodenames';
 import { LEGACY_SOUND_CODENAME_MERGE } from './heroAbilitySlots';
@@ -55,15 +55,38 @@ export function isPlausibleVpkLength(
 }
 
 /**
- * Read a null-terminated string from a buffer at the given offset
+ * Read a null-terminated string from a buffer at the given offset using
+ * Buffer.indexOf (native memchr) and direct UTF-8 decoding with no slice copy.
  */
 function readNullTerminatedString(buffer: Buffer, offset: number): { str: string; bytesRead: number } {
-    let end = offset;
-    while (end < buffer.length && buffer[end] !== 0) {
-        end++;
+    const end = buffer.indexOf(0, offset);
+    if (end === -1) {
+        return { str: buffer.toString('utf8', offset, buffer.length), bytesRead: buffer.length - offset + 1 };
     }
-    const str = buffer.slice(offset, end).toString('utf-8');
-    return { str, bytesRead: end - offset + 1 }; // +1 for null terminator
+    return { str: buffer.toString('utf8', offset, end), bytesRead: end - offset + 1 };
+}
+
+// Reusable scratch buffer for single-read VPK header + directory tree fetches.
+// Over 95% of Deadlock mod VPKs have directory trees under 64 KiB, so a single
+// readSync syscall covers both header and tree with zero per-file Buffer allocs.
+const VPK_INITIAL_READ_SIZE = 64 * 1024;
+const vpkInitialReadBuffer = Buffer.allocUnsafe(VPK_INITIAL_READ_SIZE);
+
+// Threshold below which in-process async I/O parsing beats worker_threads
+// startup overhead (spawning V8 worker isolates costs ~35-50ms, whereas parallel
+// libuv async reads + fast tree parsing finish 60-200 VPKs in a few milliseconds).
+const WORKER_POOL_MISS_THRESHOLD = 250;
+const ASYNC_PARSE_CONCURRENCY = 8;
+const asyncReadBufferPool: Buffer[] = [];
+
+function acquireAsyncReadBuffer(): Buffer {
+    return asyncReadBufferPool.pop() ?? Buffer.allocUnsafe(VPK_INITIAL_READ_SIZE);
+}
+
+function releaseAsyncReadBuffer(buf: Buffer): void {
+    if (asyncReadBufferPool.length < ASYNC_PARSE_CONCURRENCY) {
+        asyncReadBufferPool.push(buf);
+    }
 }
 
 // Cache parsed VPK file lists keyed by (path, mtime, size). Conflict
@@ -153,27 +176,36 @@ export function parseVpkDirectoryCached(vpkPath: string, stats?: VpkParseStats):
  */
 export async function parseVpkDirectoriesAsync(
     vpkPaths: string[],
-    options: { signal?: AbortSignal; stats?: VpkParseStats } = {}
+    options: {
+        signal?: AbortSignal;
+        stats?: VpkParseStats;
+        knownStats?: ReadonlyMap<string, { mtimeMs: number; size: number }>;
+    } = {}
 ): Promise<Map<string, string[] | null>> {
-    const { signal, stats } = options;
+    const { signal, stats, knownStats } = options;
     const results = new Map<string, string[] | null>();
     const pending: Array<Promise<void>> = [];
     const misses: string[] = [];
+    const missesSet = new Set<string>();
+    const missStats = new Map<string, { mtimeMs: number; size: number }>();
 
     for (const vpkPath of vpkPaths) {
-        if (results.has(vpkPath) || misses.includes(vpkPath)) continue;
+        if (results.has(vpkPath) || missesSet.has(vpkPath)) continue;
 
-        let stat;
-        try {
-            stat = statSync(vpkPath);
-        } catch {
-            vpkParseCache.delete(vpkPath);
-            results.set(vpkPath, null);
-            continue;
+        let statInfo = knownStats?.get(vpkPath);
+        if (!statInfo) {
+            try {
+                const st = statSync(vpkPath);
+                statInfo = { mtimeMs: st.mtimeMs, size: st.size };
+            } catch {
+                vpkParseCache.delete(vpkPath);
+                results.set(vpkPath, null);
+                continue;
+            }
         }
 
         const cached = vpkParseCache.get(vpkPath);
-        if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) {
+        if (cached && cached.mtimeMs === statInfo.mtimeMs && cached.size === statInfo.size) {
             if (stats) stats.hits++;
             results.set(vpkPath, cached.paths);
             continue;
@@ -185,7 +217,9 @@ export async function parseVpkDirectoriesAsync(
             pending.push(inflight.then((paths) => { results.set(vpkPath, paths); }));
             continue;
         }
+        missesSet.add(vpkPath);
         misses.push(vpkPath);
+        missStats.set(vpkPath, statInfo);
     }
 
     if (misses.length > 0) {
@@ -201,43 +235,67 @@ export async function parseVpkDirectoriesAsync(
             pending.push(promise.then((paths) => { results.set(vpkPath, paths); }));
         }
 
-        // Settle one path: optionally cache (worker results only, and only when
-        // no invalidation happened since dispatch), then release waiters.
+        // Settle one path: optionally cache (only when no invalidation happened
+        // since dispatch), then release waiters.
         const finish = (
             vpkPath: string,
             paths: string[] | null,
-            workerStat?: { mtimeMs: number; size: number }
+            fileStat?: { mtimeMs: number; size: number }
         ): void => {
             if (
-                workerStat &&
+                fileStat &&
                 globalEpoch === globalEpochAtDispatch &&
                 (cacheEpochs.get(vpkPath) ?? 0) === epochsAtDispatch.get(vpkPath)
             ) {
-                vpkParseCache.set(vpkPath, { mtimeMs: workerStat.mtimeMs, size: workerStat.size, paths });
+                vpkParseCache.set(vpkPath, { mtimeMs: fileStat.mtimeMs, size: fileStat.size, paths });
             }
             inflightParses.delete(vpkPath);
             resolvers.get(vpkPath)?.(paths);
             resolvers.delete(vpkPath);
         };
 
-        try {
-            const workerResults = await parseVpksInWorkers(
-                misses.map((vpkPath) => ({ id: vpkPath, vpkPath })),
-                { signal }
-            );
-            for (const result of workerResults) {
-                if (result.error) {
-                    // Same cost as before this function existed, for this one file.
-                    finish(result.vpkPath, parseVpkDirectoryCached(result.vpkPath));
-                } else {
-                    finish(result.vpkPath, result.paths, { mtimeMs: result.mtimeMs, size: result.size });
+        if (misses.length <= WORKER_POOL_MISS_THRESHOLD) {
+            // Bounded async file I/O overlaps OS open/read syscalls across libuv
+            // threads without paying V8 worker isolate startup overhead.
+            let nextIdx = 0;
+            const workerCount = Math.min(ASYNC_PARSE_CONCURRENCY, misses.length);
+            const runWorker = async (): Promise<void> => {
+                const scratch = acquireAsyncReadBuffer();
+                try {
+                    while (nextIdx < misses.length) {
+                        const vpkPath = misses[nextIdx++];
+                        if (signal?.aborted) {
+                            finish(vpkPath, parseVpkDirectoryCached(vpkPath));
+                            continue;
+                        }
+                        const statInfo = missStats.get(vpkPath);
+                        const paths = await parseVpkDirectoryAsyncSingle(vpkPath, scratch, statInfo?.size);
+                        finish(vpkPath, paths, statInfo);
+                    }
+                } finally {
+                    releaseAsyncReadBuffer(scratch);
                 }
-            }
-        } catch (error) {
-            console.warn('[parseVpkDirectoriesAsync] worker pool failed, falling back to sync parse:', error);
-            for (const vpkPath of misses) {
-                if (!resolvers.has(vpkPath)) continue;
-                finish(vpkPath, parseVpkDirectoryCached(vpkPath));
+            };
+            await Promise.all(Array.from({ length: workerCount }, runWorker));
+        } else {
+            try {
+                const workerResults = await parseVpksInWorkers(
+                    misses.map((vpkPath) => ({ id: vpkPath, vpkPath })),
+                    { signal }
+                );
+                for (const result of workerResults) {
+                    if (result.error) {
+                        finish(result.vpkPath, parseVpkDirectoryCached(result.vpkPath));
+                    } else {
+                        finish(result.vpkPath, result.paths, { mtimeMs: result.mtimeMs, size: result.size });
+                    }
+                }
+            } catch (error) {
+                console.warn('[parseVpkDirectoriesAsync] worker pool failed, falling back to sync parse:', error);
+                for (const vpkPath of misses) {
+                    if (!resolvers.has(vpkPath)) continue;
+                    finish(vpkPath, parseVpkDirectoryCached(vpkPath));
+                }
             }
         }
     }
@@ -247,111 +305,73 @@ export async function parseVpkDirectoriesAsync(
 }
 
 /**
- * Parse VPK directory tree to extract all file paths
- * Returns null if the file is not a valid VPK or can't be parsed
+ * Shared in-memory VPK directory tree decoder used by both sync and async paths.
  */
-export function parseVpkDirectory(vpkPath: string): string[] | null {
-    if (!existsSync(vpkPath)) {
-        return null;
-    }
-
+function parseVpkTreeBuffer(vpkPath: string, treeBuffer: Buffer, startOffset: number, treeEnd: number): string[] | null {
     try {
-        const fd = openSync(vpkPath, 'r');
-
-        // Read basic header first (12 bytes) to check signature and version
-        const headerBuffer = Buffer.alloc(12);
-        readSync(fd, headerBuffer, 0, 12, 0);
-
-        const signature = headerBuffer.readUInt32LE(0);
-        if (signature !== VPK_SIGNATURE) {
-            closeSync(fd);
-            return null;
-        }
-
-        const version = headerBuffer.readUInt32LE(4);
-        const treeSize = headerBuffer.readUInt32LE(8);
-
-        // VPK v2 has an extended header (28 bytes total vs 12 for v1)
-        // After the first 12 bytes, v2 has: FileDataSectionSize(4) + ArchiveMD5SectionSize(4) + OtherMD5SectionSize(4) + SignatureSectionSize(4)
-        const headerSize = version === 2 ? 28 : 12;
-
-        if (!isPlausibleVpkLength(treeSize, fstatSync(fd).size, headerSize)) {
-            console.warn(
-                `[parseVpkDirectory] ${vpkPath}: implausible tree size ${treeSize}, refusing to parse`
-            );
-            closeSync(fd);
-            return null;
-        }
-
-        // Read the directory tree (starts after the full header)
-        const treeBuffer = Buffer.alloc(treeSize);
-        readSync(fd, treeBuffer, 0, treeSize, headerSize);
-        closeSync(fd);
-
         const paths: string[] = [];
-        let offset = 0;
+        const treeStart = startOffset;
+        let offset = startOffset;
         let properlyTerminated = false;
 
         // Parse directory tree
         // Structure: extension\0 (path\0 (filename\0 entry_data)*)* until empty extension
-        while (offset < treeBuffer.length) {
-            // Read extension
-            const extResult = readNullTerminatedString(treeBuffer, offset);
-            offset += extResult.bytesRead;
+        while (offset < treeEnd) {
+            const extZero = treeBuffer.indexOf(0, offset);
+            const extEnd = extZero === -1 || extZero >= treeEnd ? treeEnd : extZero;
+            const extension = extEnd === offset ? '' : treeBuffer.toString('utf8', offset, extEnd);
+            offset = extEnd + 1;
 
-            if (extResult.str === '') {
+            if (extension === '') {
                 properlyTerminated = true;
                 break; // End of tree (empty extension = proper termination)
             }
 
-            const extension = extResult.str;
             let extensionProperlyTerminated = false;
+            const extSuffix = `.${extension}`;
 
             // Read paths for this extension. Some packers write a root-level file's
             // directory as an empty string instead of a space. An extension always has
             // at least one directory, so an empty first one is the root, not the end.
-            // Every tree walk in this file and the worker copy in workers.ts does this.
             let firstPath = true;
-            while (offset < treeBuffer.length) {
-                const pathResult = readNullTerminatedString(treeBuffer, offset);
-                offset += pathResult.bytesRead;
+            while (offset < treeEnd) {
+                const pathZero = treeBuffer.indexOf(0, offset);
+                const pathEnd = pathZero === -1 || pathZero >= treeEnd ? treeEnd : pathZero;
+                const rawPath = pathEnd === offset ? '' : treeBuffer.toString('utf8', offset, pathEnd);
+                offset = pathEnd + 1;
 
-                if (pathResult.str === '' && !firstPath) {
+                if (rawPath === '' && !firstPath) {
                     extensionProperlyTerminated = true;
                     break; // End of paths for this extension
                 }
                 firstPath = false;
 
                 // Space means root directory in VPK format
-                const dirPath = pathResult.str === ' ' ? '' : pathResult.str;
+                const dirPrefix = rawPath === ' ' || rawPath === '' ? '' : `${rawPath}/`;
+                const dirPath = rawPath === ' ' ? '' : rawPath;
                 let pathProperlyTerminated = false;
 
                 // Read filenames for this path
-                while (offset < treeBuffer.length) {
-                    const nameResult = readNullTerminatedString(treeBuffer, offset);
-                    offset += nameResult.bytesRead;
-
-                    if (nameResult.str === '') {
+                while (offset < treeEnd) {
+                    const nameZero = treeBuffer.indexOf(0, offset);
+                    const nameEnd = nameZero === -1 || nameZero >= treeEnd ? treeEnd : nameZero;
+                    if (nameEnd === offset) {
+                        offset = nameEnd + 1;
                         pathProperlyTerminated = true;
                         break; // End of filenames for this path
                     }
 
-                    const filename = nameResult.str;
+                    const filename = treeBuffer.toString('utf8', offset, nameEnd);
+                    offset = nameEnd + 1;
 
-                    // Build full path
-                    const fullPath = dirPath
-                        ? `${dirPath}/${filename}.${extension}`
-                        : `${filename}.${extension}`;
-
-                    paths.push(fullPath);
+                    paths.push(dirPrefix ? `${dirPrefix}${filename}${extSuffix}` : `${filename}${extSuffix}`);
 
                     // Skip the entry data (18 bytes for version 2)
                     // CRC (4) + PreloadBytes (2) + ArchiveIndex (2) + EntryOffset (4) + EntryLength (4) + Terminator (2)
                     offset += 18;
 
                     // Skip preload data if any
-                    // PreloadBytes is at offset 4 in the entry (after CRC), so offset - 14 after skipping 18
-                    if (offset - 14 >= 0 && offset - 14 < treeBuffer.length - 1) {
+                    if (offset - 14 >= treeStart && offset - 14 < treeEnd - 1) {
                         const preloadBytes = treeBuffer.readUInt16LE(offset - 14);
                         offset += preloadBytes;
                     }
@@ -359,25 +379,24 @@ export function parseVpkDirectory(vpkPath: string): string[] | null {
 
                 // Warn if filename loop exited due to buffer exhaustion instead of proper termination
                 if (!pathProperlyTerminated) {
-                    console.warn(`[parseVpkDirectory] Warning: Filename section for path "${dirPath}" (ext: ${extension}) did not terminate properly - buffer exhausted at offset ${offset}/${treeBuffer.length}`);
+                    console.warn(`[parseVpkDirectory] Warning: Filename section for path "${dirPath}" (ext: ${extension}) did not terminate properly - buffer exhausted at offset ${offset - treeStart}/${treeEnd - treeStart}`);
                 }
             }
 
             // Warn if path loop exited due to buffer exhaustion instead of proper termination
             if (!extensionProperlyTerminated) {
-                console.warn(`[parseVpkDirectory] Warning: Path section for extension "${extension}" did not terminate properly - buffer exhausted at offset ${offset}/${treeBuffer.length}`);
+                console.warn(`[parseVpkDirectory] Warning: Path section for extension "${extension}" did not terminate properly - buffer exhausted at offset ${offset - treeStart}/${treeEnd - treeStart}`);
             }
         }
 
         // Validate tree was properly terminated
         if (!properlyTerminated) {
-            console.warn(`[parseVpkDirectory] ${vpkPath}: tree did not terminate properly (offset ${offset}/${treeBuffer.length}). Some files may be missing from conflict detection.`);
+            console.warn(`[parseVpkDirectory] ${vpkPath}: tree did not terminate properly (offset ${offset - treeStart}/${treeEnd - treeStart}). Some files may be missing from conflict detection.`);
         }
 
         // Check if there's unexpected data after tree termination
-        if (properlyTerminated && offset < treeBuffer.length) {
-            const remainingBytes = treeBuffer.length - offset;
-            // Small amount of padding is acceptable, but large amounts suggest parsing error
+        if (properlyTerminated && offset < treeEnd) {
+            const remainingBytes = treeEnd - offset;
             if (remainingBytes > 16) {
                 console.warn(`[parseVpkDirectory] ${vpkPath}: ${remainingBytes} bytes remaining after tree termination.`);
             }
@@ -388,6 +407,166 @@ export function parseVpkDirectory(vpkPath: string): string[] | null {
         console.error(`[parseVpkDirectory] Error parsing ${vpkPath}:`, error);
         return null;
     }
+}
+
+async function parseVpkDirectoryAsyncSingle(
+    vpkPath: string,
+    scratch: Buffer,
+    knownFileSize?: number
+): Promise<string[] | null> {
+    let fh: fsp.FileHandle;
+    try {
+        fh = await fsp.open(vpkPath, 'r');
+    } catch (error) {
+        if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') {
+            return null;
+        }
+        console.error(`[parseVpkDirectory] Error parsing ${vpkPath}:`, error);
+        return null;
+    }
+
+    let treeBuffer: Buffer;
+    let offset: number;
+    let treeEnd: number;
+    try {
+        const { bytesRead } = await fh.read(scratch, 0, VPK_INITIAL_READ_SIZE, 0);
+        if (bytesRead < 12) {
+            return null;
+        }
+
+        const signature = scratch.readUInt32LE(0);
+        if (signature !== VPK_SIGNATURE) {
+            return null;
+        }
+
+        const version = scratch.readUInt32LE(4);
+        const treeSize = scratch.readUInt32LE(8);
+        const headerSize = version === 2 ? 28 : 12;
+        if (bytesRead < headerSize) {
+            return null;
+        }
+
+        if (headerSize + treeSize <= bytesRead) {
+            treeBuffer = scratch;
+            offset = headerSize;
+            treeEnd = headerSize + treeSize;
+        } else {
+            const fileSize = knownFileSize ?? (await fh.stat()).size;
+            if (!isPlausibleVpkLength(treeSize, fileSize, headerSize)) {
+                console.warn(
+                    `[parseVpkDirectory] ${vpkPath}: implausible tree size ${treeSize}, refusing to parse`
+                );
+                return null;
+            }
+
+            treeBuffer = Buffer.allocUnsafe(treeSize);
+            const alreadyInBuf = Math.max(0, bytesRead - headerSize);
+            if (alreadyInBuf > 0) {
+                scratch.copy(treeBuffer, 0, headerSize, headerSize + alreadyInBuf);
+            }
+            let pos = alreadyInBuf;
+            while (pos < treeSize) {
+                const readRes = await fh.read(treeBuffer, pos, treeSize - pos, headerSize + pos);
+                if (readRes.bytesRead <= 0) break;
+                pos += readRes.bytesRead;
+            }
+            if (pos !== treeSize) {
+                return null;
+            }
+            offset = 0;
+            treeEnd = treeSize;
+        }
+    } catch (error) {
+        console.error(`[parseVpkDirectory] Error parsing ${vpkPath}:`, error);
+        return null;
+    } finally {
+        try { await fh.close(); } catch { /* already closed */ }
+    }
+
+    return parseVpkTreeBuffer(vpkPath, treeBuffer, offset, treeEnd);
+}
+
+/**
+ * Parse VPK directory tree to extract all file paths.
+ * Returns null if the file is not a valid VPK or can't be parsed.
+ */
+export function parseVpkDirectory(vpkPath: string, knownFileSize?: number): string[] | null {
+    let fd: number;
+    try {
+        fd = openSync(vpkPath, 'r');
+    } catch (error) {
+        if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') {
+            return null;
+        }
+        console.error(`[parseVpkDirectory] Error parsing ${vpkPath}:`, error);
+        return null;
+    }
+
+    let treeBuffer: Buffer;
+    let treeEnd: number;
+    let offset: number;
+    try {
+        const bytesRead = readSync(fd, vpkInitialReadBuffer, 0, VPK_INITIAL_READ_SIZE, 0);
+        if (bytesRead < 12) {
+            closeSync(fd);
+            return null;
+        }
+
+        const signature = vpkInitialReadBuffer.readUInt32LE(0);
+        if (signature !== VPK_SIGNATURE) {
+            closeSync(fd);
+            return null;
+        }
+
+        const version = vpkInitialReadBuffer.readUInt32LE(4);
+        const treeSize = vpkInitialReadBuffer.readUInt32LE(8);
+        const headerSize = version === 2 ? 28 : 12;
+        if (bytesRead < headerSize) {
+            closeSync(fd);
+            return null;
+        }
+
+        if (headerSize + treeSize <= bytesRead) {
+            // Fast path: header + entire directory tree already in our scratch buffer.
+            treeBuffer = vpkInitialReadBuffer;
+            offset = headerSize;
+            treeEnd = headerSize + treeSize;
+            closeSync(fd);
+        } else {
+            const fileSize = knownFileSize ?? fstatSync(fd).size;
+            if (!isPlausibleVpkLength(treeSize, fileSize, headerSize)) {
+                console.warn(
+                    `[parseVpkDirectory] ${vpkPath}: implausible tree size ${treeSize}, refusing to parse`
+                );
+                closeSync(fd);
+                return null;
+            }
+
+            treeBuffer = Buffer.allocUnsafe(treeSize);
+            const alreadyInBuf = Math.max(0, bytesRead - headerSize);
+            if (alreadyInBuf > 0) {
+                vpkInitialReadBuffer.copy(treeBuffer, 0, headerSize, headerSize + alreadyInBuf);
+            }
+            let pos = alreadyInBuf;
+            while (pos < treeSize) {
+                const n = readSync(fd, treeBuffer, pos, treeSize - pos, headerSize + pos);
+                if (n <= 0) break;
+                pos += n;
+            }
+            closeSync(fd);
+            if (pos !== treeSize) {
+                return null;
+            }
+            offset = 0;
+            treeEnd = treeSize;
+        }
+    } catch (error) {
+        try { closeSync(fd); } catch { /* already closed */ }
+        console.error(`[parseVpkDirectory] Error parsing ${vpkPath}:`, error);
+        return null;
+    }
+
+    return parseVpkTreeBuffer(vpkPath, treeBuffer, offset, treeEnd);
 }
 
 // ArchiveIndex sentinel meaning the entry's data lives inside the _dir.vpk
@@ -433,8 +612,6 @@ export interface VpkEntryStat {
  * the file is not a readable VPK directory.
  */
 export function parseVpkEntryStats(vpkPath: string): VpkEntryStat[] | null {
-    if (!existsSync(vpkPath)) return null;
-
     let fd: number | null = null;
     try {
         fd = openSync(vpkPath, 'r');
@@ -500,6 +677,9 @@ export function parseVpkEntryStats(vpkPath: string): VpkEntryStat[] | null {
     } catch (error) {
         if (fd !== null) {
             try { closeSync(fd); } catch { /* already closed */ }
+        }
+        if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') {
+            return null;
         }
         console.warn(`[parseVpkEntryStats] Error parsing ${vpkPath}:`, error);
         return null;

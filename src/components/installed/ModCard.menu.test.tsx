@@ -642,4 +642,49 @@ describe('installed card menu mounting', () => {
     expect(host.textContent).toContain('installed.priority.hint');
     expect(host.textContent).not.toContain('installed.priority.orderHint');
   });
+
+  it('portals the right-click context menu anchor to document.body at exact viewport coordinates', async () => {
+    await act(async () => root.render(
+      <div style={{ contain: 'layout style', transform: 'translateY(120px)' }}>
+        <ModCard {...input} />
+      </div>,
+    ));
+    await act(async () => {
+      host.querySelector('[data-mod-entry-key="test"]')!.dispatchEvent(
+        new MouseEvent('contextmenu', { bubbles: true, clientX: 342, clientY: 218 }),
+      );
+    });
+    const anchor = document.body.querySelector<HTMLElement>('[data-menu-viewport-anchor]');
+    expect(anchor).not.toBeNull();
+    expect(anchor!.parentElement).toBe(document.body);
+    expect(host.contains(anchor)).toBe(false);
+    expect(anchor!.style.left).toBe('342px');
+    expect(anchor!.style.top).toBe('218px');
+    expect(document.querySelector('[role="menu"]')).not.toBeNull();
+  });
+
+  it('keeps the More Actions button mounted and restores keyboard focus after Enter then Escape', async () => {
+    await act(async () => root.render(<ModCard {...input} />));
+    const trigger = host.querySelector<HTMLButtonElement>('[aria-label="installed.card.moreActionsFor"]')!;
+    await act(async () => trigger.focus());
+    expect(document.activeElement).toBe(trigger);
+
+    await act(async () => {
+      trigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    });
+    expect(document.querySelector('[role="menu"]')).not.toBeNull();
+    // Trigger stays the exact same DOM node while the menu is open.
+    expect(host.querySelector('[aria-label="installed.card.moreActionsFor"]')).toBe(trigger);
+
+    const menu = document.querySelector<HTMLElement>('[role="menu"]')!;
+    await act(async () => {
+      menu.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(document.querySelector('[role="menu"]')).toBeNull();
+    expect(host.querySelector('[aria-label="installed.card.moreActionsFor"]')).toBe(trigger);
+    expect(document.activeElement).toBe(trigger);
+  });
 });

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { lazy, Suspense, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { GameBananaModDetails } from '../../types/gamebanana';
 import { chooseModUpdateReplacement, downloadMod, getModDetails } from '../../lib/api';
@@ -15,7 +15,8 @@ import { ActivityNotice } from '../common/ActivityNotice';
 import { Button, ModalHeader } from '../common/ui';
 import { Modal, ModalBody } from '../common/Modal';
 import { LoadingState } from '../common/PageComponents';
-import ModDetailsModal from '../ModDetailsModal';
+
+const ModDetailsModal = lazy(() => import('../ModDetailsModal'));
 
 export function ModUpdateNotices() {
   const { t } = useTranslation();
@@ -99,20 +100,22 @@ export function ModUpdateReplacementHost() {
     }
   };
   return (
-    <ModDetailsModal
-      mod={loaded.details}
-      section={request.section}
-      manualReplacement
-      installed={installedFileIds.size > 0}
-      installedFileIds={installedFileIds}
-      activeFileIds={activeFileIds}
-      hideNsfwPreviews={shouldBlurNsfw(settings)}
-      updateAvailable
-      updateFileIds={new Set(summary.targets.keys())}
-      replaceableFiles={replaceableFilesFor(request.sourceFileIds, installed)}
-      onReplace={handleDownload}
-      onDownload={handleDownload}
-      onClose={closeRequest}
-    />
+    <Suspense fallback={null}>
+      <ModDetailsModal
+        mod={loaded.details}
+        section={request.section}
+        manualReplacement
+        installed={installedFileIds.size > 0}
+        installedFileIds={installedFileIds}
+        activeFileIds={activeFileIds}
+        hideNsfwPreviews={shouldBlurNsfw(settings)}
+        updateAvailable
+        updateFileIds={new Set(summary.targets.keys())}
+        replaceableFiles={replaceableFilesFor(request.sourceFileIds, installed)}
+        onReplace={handleDownload}
+        onDownload={handleDownload}
+        onClose={closeRequest}
+      />
+    </Suspense>
   );
 }

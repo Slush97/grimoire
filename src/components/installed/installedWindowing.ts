@@ -1,5 +1,13 @@
 export type InstalledWindowView = 'grid' | 'compact';
 
+/** Horizontal border (2px) + shell padding (p-2 = 16px) subtracted when computing
+ *  card content-box width (matching the original @max-[240px]/installed-card query). */
+export const INSTALLED_CARD_HORIZONTAL_CHROME_PX = 18;
+
+export function shouldHideQuickDelete(cardWidth: number): boolean {
+  return cardWidth > 0 && cardWidth - INSTALLED_CARD_HORIZONTAL_CHROME_PX < 240;
+}
+
 /** Chromium resolves auto-fill to pixel tracks in computed grid styles. */
 export function installedColumnCount(template: string): number {
   const tracks = template.trim().split(/\s+/).filter((track) => /^\d+(?:\.\d+)?px$/.test(track));

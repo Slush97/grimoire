@@ -16,7 +16,7 @@ export const LOCKER_CARD_TITLE_CLASS = 'min-w-0 truncate text-sm font-semibold l
 /** General cards share one round control, including the model-only actions. */
 export function LockerCardAction({ className = '', onClick, ...props }: Omit<ComponentProps<typeof IconButton>, 'size' | 'shape' | 'tone'>) {
   return <IconButton {...props} size="sm" shape="round"
-    className={`bg-bg-secondary/95 opacity-0 backdrop-blur-sm transition-opacity group-hover/card:opacity-100 focus-visible:opacity-100 aria-pressed:text-accent [&_svg]:size-4 ${className}`}
+    className={`bg-bg-secondary/95 opacity-0 transition-opacity group-hover/card:opacity-100 focus-visible:opacity-100 aria-pressed:text-accent [&_svg]:size-4 ${className}`}
     onClick={event => { event.stopPropagation(); onClick?.(event); }} />;
 }
 
@@ -33,7 +33,7 @@ export function LockerCardHeader({ active = false, favorite = false, shuffled = 
   return <div className="pointer-events-none absolute left-2 right-2 top-2 z-20 flex flex-wrap items-start justify-between gap-2 [&_button]:pointer-events-auto"
     onPointerDown={event => event.stopPropagation()} onClick={event => event.stopPropagation()}>
     {status && <span role="img" aria-label={status} title={status} data-locker-card-status
-      className="flex h-7 shrink-0 items-center gap-1.5 rounded-full bg-bg-sunken/95 px-2 text-text-primary ring-1 ring-inset ring-hl/10 backdrop-blur-sm">
+      className="flex h-7 shrink-0 items-center gap-1.5 rounded-full bg-bg-sunken/95 px-2 text-text-primary ring-1 ring-inset ring-hl/10">
       {active && <Check className="h-4 w-4 text-accent" aria-hidden />}
       {shuffled && <Shuffle className="h-4 w-4" aria-hidden />}
       {favorite && <Star className="h-4 w-4 fill-current" aria-hidden />}

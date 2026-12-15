@@ -33,30 +33,76 @@ interface RequirementsStore {
   finishToggle: (choice?: RequirementToggleChoice) => void;
 }
 const pending = new Map<string, Promise<void>>();
+// Tracks keys that returned empty/omitted from a successful backend batch call so
+// repeated tab mounts do not re-send the same missing targets over IPC every time.
+const omittedAt = new Map<string, number>();
+const OMITTED_TTL_MS = 5 * 60 * 1000;
+
 export const useRequirementsStore = create<RequirementsStore>((set, get) => ({
   snapshots: {}, review: null, targets: [], toggleReview: null,
   remember: (target, snapshot) => set(state => {
     const key = requirementKey(target);
+    omittedAt.delete(key);
     if ((state.snapshots[key]?.checkedAt ?? -1) > snapshot.checkedAt) return state;
     return { snapshots: { ...state.snapshots, [key]: snapshot } };
   }),
   load: async (targets, refresh = false) => {
-    const missing = [...new Map(targets.map(t => [requirementKey(t), t])).values()].filter(t => {
-      const hit = get().snapshots[requirementKey(t)];
-      return refresh || !hit || Date.now() - hit.checkedAt > (hit.status === 'loaded' ? 24 * 60 * 60 * 1000 : 60 * 60 * 1000);
-    });
-    if (!missing.length) return;
-    const key = missing.map(requirementKey).sort().join('|') + String(refresh);
+    const now = Date.now();
+    const currentSnapshots = get().snapshots;
+    const uniqueMissing: GameBananaItemRef[] = [];
+    const seen = new Set<string>();
+    for (const target of targets) {
+      const k = requirementKey(target);
+      if (seen.has(k)) continue;
+      seen.add(k);
+      const hit = currentSnapshots[k];
+      if (hit) {
+        if (refresh || now - hit.checkedAt > (hit.status === 'loaded' ? 24 * 60 * 60 * 1000 : 60 * 60 * 1000)) {
+          uniqueMissing.push(target);
+        }
+        continue;
+      }
+      if (!refresh) {
+        const lastOmitted = omittedAt.get(k);
+        if (lastOmitted !== undefined && now - lastOmitted < OMITTED_TTL_MS) continue;
+      }
+      uniqueMissing.push(target);
+    }
+    if (!uniqueMissing.length) return;
+    const key = uniqueMissing.map(requirementKey).sort().join('|') + String(refresh);
     let task = pending.get(key);
     if (!task) {
-      task = window.electronAPI.getModRequirements(missing, refresh).then(snapshots => {
-        for (const target of missing) {
-          const snapshot = snapshots[requirementKey(target)];
-          if (snapshot) get().remember(target, snapshot);
-        }
+      task = window.electronAPI.getModRequirements(uniqueMissing, refresh).then(snapshots => {
+        const checkedNow = Date.now();
+        set(state => {
+          let nextSnapshots: Record<string, ModRequirementSnapshot> | null = null;
+          for (const target of uniqueMissing) {
+            const k = requirementKey(target);
+            const snapshot = snapshots?.[k];
+            if (snapshot) {
+              omittedAt.delete(k);
+              if ((state.snapshots[k]?.checkedAt ?? -1) > snapshot.checkedAt) continue;
+              if (!nextSnapshots) nextSnapshots = { ...state.snapshots };
+              nextSnapshots[k] = snapshot;
+            } else {
+              omittedAt.set(k, checkedNow);
+            }
+          }
+          return nextSnapshots ? { snapshots: nextSnapshots } : state;
+        });
       }).catch(error => {
         console.warn('[requirements] Could not load requirements:', error);
-        for (const target of missing) get().remember(target, { status: 'unavailable', checkedAt: Date.now() });
+        const failedNow = Date.now();
+        set(state => {
+          let nextSnapshots: Record<string, ModRequirementSnapshot> | null = null;
+          for (const target of uniqueMissing) {
+            const k = requirementKey(target);
+            if ((state.snapshots[k]?.checkedAt ?? -1) > failedNow) continue;
+            if (!nextSnapshots) nextSnapshots = { ...state.snapshots };
+            nextSnapshots[k] = { status: 'unavailable', checkedAt: failedNow };
+          }
+          return nextSnapshots ? { snapshots: nextSnapshots } : state;
+        });
       });
       pending.set(key, task);
     }

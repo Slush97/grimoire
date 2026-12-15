@@ -28,17 +28,16 @@ import { Button, IconButton, ModalHeader } from '../common/ui';
 import { Input } from '../common/forms';
 import { ConfirmModal } from '../common/PageComponents';
 import { showToast } from '../../stores/toastStore';
+import { useAppStore } from '../../stores/appStore';
+import { useProfilesStore } from '../../stores/profilesStore';
 import { useCrosshairStore } from '../../stores/crosshairStore';
 import {
   applyProfile,
   createProfile,
   deleteProfile,
-  getProfiles,
-  getSettings,
   isGameRunningModLockError,
   updateProfile,
 } from '../../lib/api';
-import type { Profile } from '../../lib/api';
 
 interface InstalledProfilesMenuProps {
   /**
@@ -54,13 +53,15 @@ export function InstalledProfilesMenu({ onApplied, className = '' }: InstalledPr
   const { t } = useTranslation();
   const navigate = useNavigate();
   const loadSettingsFromPreset = useCrosshairStore((s) => s.loadSettingsFromPreset);
+  const storeActiveProfileId = useAppStore((s) => s.settings?.activeProfileId || null);
+  const storeConfirmUpdate = useAppStore((s) => s.settings?.confirmProfileUpdate ?? true);
 
-  const [profiles, setProfiles] = useState<Profile[]>([]);
+  const profiles = useProfilesStore((s) => s.profiles);
   // Last-applied marker written by the main process. It is NOT live truth: the
   // user can enable or disable mods afterwards and the marker stays put. So it
   // is only ever shown as a name, never as a claim that the install matches.
-  const [activeProfileId, setActiveProfileId] = useState<string | null>(null);
-  const [confirmUpdate, setConfirmUpdate] = useState(true);
+  const [activeProfileId, setActiveProfileId] = useState<string | null>(storeActiveProfileId);
+  const [confirmUpdate, setConfirmUpdate] = useState(storeConfirmUpdate);
 
   const [open, setOpen] = useState(false);
   const [applyingId, setApplyingId] = useState<string | null>(null);
@@ -91,12 +92,17 @@ export function InstalledProfilesMenu({ onApplied, className = '' }: InstalledPr
   // it come back null, which falls the trigger back to the generic label.
   const activeProfile = profiles.find((p) => p.id === activeProfileId) ?? null;
 
-  const refresh = useCallback(async () => {
+  const refresh = useCallback(async (force = true) => {
     try {
-      const [list, settings] = await Promise.all([getProfiles(), getSettings()]);
-      setProfiles(list);
-      setActiveProfileId(settings.activeProfileId || null);
-      setConfirmUpdate(settings.confirmProfileUpdate ?? true);
+      await useProfilesStore.getState().load({ force });
+      if (force || !useAppStore.getState().settings) {
+        await useAppStore.getState().loadSettings({ force });
+      }
+      const settings = useAppStore.getState().settings;
+      if (settings) {
+        setActiveProfileId(settings.activeProfileId || null);
+        setConfirmUpdate(settings.confirmProfileUpdate ?? true);
+      }
     } catch (err) {
       // A failed list read leaves the previous list rendered rather than
       // blanking the control: this is a convenience surface, not the page of
@@ -106,7 +112,13 @@ export function InstalledProfilesMenu({ onApplied, className = '' }: InstalledPr
   }, []);
 
   useEffect(() => {
-    void refresh();
+    setActiveProfileId(storeActiveProfileId);
+    setConfirmUpdate(storeConfirmUpdate);
+  }, [storeActiveProfileId, storeConfirmUpdate]);
+
+  useEffect(() => {
+    if (useProfilesStore.getState().loaded) return;
+    void refresh(false);
   }, [refresh]);
 
   const handleOpenChange = (next: boolean) => {

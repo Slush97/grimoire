@@ -46,6 +46,11 @@ interface ModThumbnailProps {
   priority?: boolean;
 }
 
+function ThumbnailLabel({ labelKey }: { labelKey: 'modThumbnail.noPreview' | 'modThumbnail.nsfw' }) {
+  const { t } = useTranslation();
+  return <>{labelKey === 'modThumbnail.nsfw' ? t('modThumbnail.nsfw') : t('modThumbnail.noPreview')}</>;
+}
+
 export default function ModThumbnail({
   src,
   movementFx,
@@ -65,7 +70,6 @@ export default function ModThumbnail({
   height,
   priority,
 }: ModThumbnailProps) {
-  const { t } = useTranslation();
   const [effectThumbnail, setEffectThumbnail] = useState<{ choice: MovementFxChoice; src: string }>();
   useEffect(() => {
     let cancelled = false;
@@ -105,7 +109,7 @@ export default function ModThumbnail({
     return (
       fallback ?? (
         <div className={`flex items-center justify-center text-text-secondary text-xs ${className}`}>
-          {t('modThumbnail.noPreview')}
+          <ThumbnailLabel labelKey="modThumbnail.noPreview" />
         </div>
       )
     );
@@ -129,7 +133,7 @@ export default function ModThumbnail({
       {resolvedBlur && (
         <div data-nsfw-overlay className="absolute inset-0 flex flex-col items-center justify-center bg-bg-primary/40">
           <EyeOff className="w-4 h-4 text-white/70" />
-          <span className="text-[9px] text-white/70 mt-0.5">{t('modThumbnail.nsfw')}</span>
+          <span className="text-[9px] text-white/70 mt-0.5"><ThumbnailLabel labelKey="modThumbnail.nsfw" /></span>
         </div>
       )}
     </div>
@@ -159,7 +163,6 @@ interface MergedCollageProps {
  * with more than 16 thumbnails the last cell becomes a "+N more" tile.
  */
 function MergedCollage({ sources, alt, className, shouldBlur, enableImageContextMenu }: MergedCollageProps) {
-  const { t } = useTranslation();
   const { cells, cols } = buildCollage(sources);
   return (
     <div className={`relative overflow-hidden bg-bg-tertiary ${className}`} data-nsfw-blurred={shouldBlur || undefined}>
@@ -208,7 +211,7 @@ function MergedCollage({ sources, alt, className, shouldBlur, enableImageContext
       {shouldBlur && (
         <div data-nsfw-overlay className="absolute inset-0 flex flex-col items-center justify-center bg-bg-primary/40 pointer-events-none">
           <EyeOff className="w-4 h-4 text-white/70" />
-          <span className="text-[9px] text-white/70 mt-0.5">{t('modThumbnail.nsfw')}</span>
+          <span className="text-[9px] text-white/70 mt-0.5"><ThumbnailLabel labelKey="modThumbnail.nsfw" /></span>
         </div>
       )}
     </div>

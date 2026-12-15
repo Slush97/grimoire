@@ -2,11 +2,12 @@ import { memo, useEffect, useLayoutEffect, useRef, type Dispatch, type ReactNode
 import { useTranslation } from 'react-i18next';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { browseModKey, browseModSection } from '../../lib/browseSections';
+import { categoryModelForSection, type CategoryPaths } from '../../lib/categoryPaths';
 import type { GameBananaMod } from '../../types/gamebanana';
 import type { BrowseCardDesign } from './cardGeometry';
 import { MemoizedModCard } from './BrowseModCard';
 
-const BROWSE_GRID_OVERSCAN_ROWS = 4;
+const BROWSE_GRID_OVERSCAN_ROWS = 2;
 
 /** One pending page at a time, with a screen of lead time and a quiet fallback
  * at the actual bottom if scrolling overtakes the next response. */
@@ -72,6 +73,10 @@ type BrowseVirtualGridProps = {
   onModClick: (mod: GameBananaMod) => void;
   onQuickDownload: (mod: GameBananaMod, anchor?: HTMLElement) => void;
   onEnable: (id: string) => void;
+  revealNsfwOnHover?: boolean;
+  alwaysShowNsfwTag?: boolean;
+  pathsByModel?: Readonly<Record<string, CategoryPaths | undefined>>;
+  categoryHeroNames?: readonly string[];
 };
 
 // Keep range updates inside the grid. Scrolling must not re-render Browse's
@@ -102,7 +107,12 @@ export const BrowseVirtualGrid = memo(function BrowseVirtualGrid({
   onModClick,
   onQuickDownload,
   onEnable,
+  revealNsfwOnHover,
+  alwaysShowNsfwTag,
+  pathsByModel,
+  categoryHeroNames,
 }: BrowseVirtualGridProps) {
+  const { t } = useTranslation();
   const rowHeight = cardHeight + gridGap;
   const virtualRowCount = Math.ceil(mods.length / columnCount);
   const rowVirtualizer = useVirtualizer({
@@ -143,6 +153,7 @@ export const BrowseVirtualGrid = memo(function BrowseVirtualGrid({
               const queuedState = queuedByModId.get(mod.id);
               const itemKey = browseModKey(mod);
               const installedLocal = installedByGbId.get(itemKey);
+              const modSection = browseModSection(mod);
               return (
                 <div
                   key={itemKey}
@@ -159,7 +170,7 @@ export const BrowseVirtualGrid = memo(function BrowseVirtualGrid({
                     cardSize={cardSize}
                     cardWidth={columnWidth}
                     cardHeight={cardHeight}
-                    section={browseModSection(mod)}
+                    section={modSection}
                     volume={volume}
                     onVolumeChange={onVolumeChange}
                     hideNsfwPreviews={hideNsfwPreviews}
@@ -179,6 +190,11 @@ export const BrowseVirtualGrid = memo(function BrowseVirtualGrid({
                       ? () => onEnable(installedLocal.id)
                       : undefined}
                     priority={virtualRow.index === 0}
+                    t={t}
+                    revealNsfwOnHover={revealNsfwOnHover}
+                    alwaysShowNsfwTag={alwaysShowNsfwTag}
+                    categoryPaths={pathsByModel?.[categoryModelForSection(modSection)]}
+                    categoryHeroNames={categoryHeroNames}
                   />
                 </div>
               );
