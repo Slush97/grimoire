@@ -1260,6 +1260,8 @@
     "downloadServers": {
       "title": "Download servers",
       "automatic": "Automatic",
+      "choiceLabel": "Download server",
+      "chosen": "Chosen server",
       "healthHealthy": "Healthy",
       "healthDegraded": "Degraded",
       "healthUnavailable": "Unavailable",

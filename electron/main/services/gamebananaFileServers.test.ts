@@ -48,6 +48,7 @@ describe('gameBananaFileServerSelector', () => {
             totalServers: 3,
             directoryCheckedAt: 1_000,
             directoryExpiresAt: 721_000,
+            servers: ['filecache44', 'filecache45'],
             needsProbe: true,
             testedServers: [],
         });
@@ -88,6 +89,7 @@ describe('gameBananaFileServerSelector', () => {
             directoryCheckedAt: 2_000,
             directoryExpiresAt: 722_000,
             preferredServer: 'filecache44',
+            servers: ['filecache42', 'filecache43', 'filecache44', 'filecache45'],
             needsProbe: false,
             localProbeCheckedAt: 2_000,
             testedServers: [
@@ -479,6 +481,7 @@ describe('gameBananaFileServerSelector', () => {
             status: 'unavailable',
             availableServers: 0,
             totalServers: 0,
+            servers: [],
             needsProbe: true,
             testedServers: [],
             error: 'offline',
@@ -606,6 +609,38 @@ describe('gameBananaFileServerSelector', () => {
         await selector.getCandidates('https://files.gamebanana.com/mods/third.zip');
         expect(fetchImpl).toHaveBeenCalledTimes(2);
         expect(probeCandidate).toHaveBeenCalledTimes(6);
+    });
+
+    it('puts a user-chosen mirror first without probing, keeping GameBanana fallbacks', async () => {
+        const fetchImpl = vi.fn(async () => directoryResponse([server('filecache45', 500)]));
+        const probeCandidate = vi.fn(async () => 1_000);
+        const selector = createGameBananaFileServerSelector({ fetchImpl, probeCandidate });
+
+        await expect(
+            selector.getCandidates(canonicalUrl, undefined, 'filecache38.gamebanana.com', 'filecache47'),
+        ).resolves.toEqual([
+            'https://filecache47.gamebanana.com/mods/uhd_08_07_2.zip?token=public',
+            'https://filecache38.gamebanana.com/mods/uhd_08_07_2.zip?token=public',
+            'https://files.gamebanana.com/mods/uhd_08_07_2.zip?token=public',
+        ]);
+        expect(probeCandidate).not.toHaveBeenCalled();
+        expect(fetchImpl).not.toHaveBeenCalled();
+    });
+
+    it('ignores a chosen server that is not a GameBanana mirror name', async () => {
+        const probeCandidate = vi.fn(async () => 1_000);
+        const selector = createGameBananaFileServerSelector({
+            fetchImpl: async () => directoryResponse([server('filecache45', 500)]),
+            probeCandidate,
+        });
+
+        await expect(
+            selector.getCandidates(canonicalUrl, undefined, undefined, 'evil.example.com/x'),
+        ).resolves.toEqual([
+            'https://filecache45.gamebanana.com/mods/uhd_08_07_2.zip?token=public',
+            'https://files.gamebanana.com/mods/uhd_08_07_2.zip?token=public',
+        ]);
+        expect(probeCandidate).toHaveBeenCalledTimes(1);
     });
 
     it('falls back to the canonical URL when the directory is unavailable', async () => {

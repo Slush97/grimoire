@@ -21,6 +21,7 @@ export interface GameBananaFileServerSelector {
         canonicalUrl: string,
         signal?: AbortSignal,
         assignedHost?: string,
+        chosenServer?: string | null,
     ): Promise<string[]>;
     getDiagnostics(signal?: AbortSignal): Promise<GameBananaFileServerDiagnostics>;
     refreshCache(signal?: AbortSignal): Promise<GameBananaFileServerDiagnostics>;
@@ -446,6 +447,9 @@ export function createGameBananaFileServerSelector(
             ...(lastLocalProbe?.preferredServer
                 ? { preferredServer: lastLocalProbe.preferredServer }
                 : {}),
+            servers: (cachedDirectory?.servers.map(({ name }) => name) ?? []).sort((left, right) =>
+                left.localeCompare(right, undefined, { numeric: true }),
+            ),
             needsProbe: cachedOrder === null,
             ...(lastLocalProbe ? { localProbeCheckedAt: lastLocalProbe.testedAt } : {}),
             testedServers:
@@ -464,12 +468,18 @@ export function createGameBananaFileServerSelector(
         canonicalUrl: string,
         signal?: AbortSignal,
         assignedHost?: string,
+        chosenServer?: string | null,
     ): Promise<string[]> {
         const source = normalizedCanonicalUrl(canonicalUrl);
         const assignedName =
             assignedHost && FILESERVER_HOST_PATTERN.test(assignedHost)
                 ? assignedHost.slice(0, assignedHost.indexOf('.'))
                 : null;
+        // A user-chosen mirror skips the probe. It may not host this file, so
+        // GameBanana's assigned mirror and its own route stay as fallbacks.
+        if (chosenServer && FILESERVER_NAME_PATTERN.test(chosenServer)) {
+            return candidateUrls([chosenServer], assignedName, source);
+        }
         if (refreshInFlight) {
             await waitForWithSignal(refreshInFlight, signal);
             throwIfAborted(signal);

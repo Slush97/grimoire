@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { ExternalLink, Gauge, RefreshCw, Server } from 'lucide-react';
 import type { GameBananaFileServerDiagnostics } from '../../types/electron';
 import { Badge, Button, Card } from '../common/ui';
+import { DropdownSelect } from '../common/forms';
 import Tx from '../translation/Tx';
 
 const GAMEBANANA_FILESERVER_STATUS_URL = 'https://gamebanana.com/fileservers';
@@ -56,7 +57,16 @@ function formatSpeed(bytesPerSecond: number | undefined, availableLabel: string)
   return `${Math.round(bytesPerSecond / 1024)} KB/s`;
 }
 
-export default function DownloadServersCard() {
+interface DownloadServersCardProps {
+  /** Mirror the user chose; null or undefined means automatic selection. */
+  chosenServer?: string | null;
+  onChosenServerChange?: (server: string | null) => void;
+}
+
+export default function DownloadServersCard({
+  chosenServer = null,
+  onChosenServerChange,
+}: DownloadServersCardProps = {}) {
   const { t, i18n } = useTranslation();
   const [diagnostics, setDiagnostics] = useState<GameBananaFileServerDiagnostics | null>(null);
   const [isLoading, setIsLoading] = useState(true);
@@ -175,9 +185,16 @@ export default function DownloadServersCard() {
   const locale = i18n.resolvedLanguage || i18n.language;
   const testFeedback = feedback === 'tested' || feedback === 'testFailed' ? feedback : null;
   const refreshFeedback = feedback === 'refreshed' || feedback === 'refreshFailed' ? feedback : null;
+  const selectedServer = chosenServer ?? diagnostics?.preferredServer;
   const preferredResult = diagnostics?.testedServers.find((server) => (
-    server.available && server.server === diagnostics.preferredServer
+    server.available && server.server === selectedServer
   ));
+  const automaticLabel = t('settings.downloadServers.automatic', { defaultValue: 'Automatic' });
+  const serverOptions = [
+    { value: '', label: automaticLabel },
+    ...[...new Set([...(diagnostics?.servers ?? []), ...(chosenServer ? [chosenServer] : [])])]
+      .map((server) => ({ value: server, label: server })),
+  ];
   const hasLocalResults = (diagnostics?.testedServers.length ?? 0) > 0;
   const hasLocalTest = hasLocalResults || !!diagnostics?.localProbeCheckedAt;
   const testFailureMessage = hasLocalResults
@@ -213,11 +230,19 @@ export default function DownloadServersCard() {
     <Card
       title={<Tx k="settings.downloadServers.title" fallback="Download servers" />}
       icon={Server}
-      action={
+      action={onChosenServerChange && serverOptions.length > 1 ? (
+        <DropdownSelect
+          size="sm"
+          value={chosenServer ?? ''}
+          options={serverOptions}
+          onChange={(value) => onChosenServerChange(value || null)}
+          ariaLabel={t('settings.downloadServers.choiceLabel', { defaultValue: 'Download server' })}
+        />
+      ) : (
         <Badge variant="info">
           <Tx k="settings.downloadServers.automatic" fallback="Automatic" />
         </Badge>
-      }
+      )}
     >
       <div aria-busy={isLoading}>
         <p className="sr-only" role="status" aria-live="polite">
@@ -228,7 +253,9 @@ export default function DownloadServersCard() {
             <dl className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,16rem),1fr))] gap-x-8 gap-y-4">
               <div className="min-w-0 border-l border-accent/40 pl-4">
                 <dt className="text-xs text-text-secondary">
-                  {!diagnostics.preferredServer ? (
+                  {chosenServer ? (
+                    <Tx k="settings.downloadServers.chosen" fallback="Chosen server" />
+                  ) : !diagnostics.preferredServer ? (
                     <Tx k="settings.downloadServers.selection" fallback="Server selection" />
                   ) : diagnostics.needsProbe ? (
                     <Tx k="settings.downloadServers.lastPreferred" fallback="Last selected" />
@@ -237,10 +264,10 @@ export default function DownloadServersCard() {
                   )}
                 </dt>
                 <dd
-                  className={`mt-1 truncate font-reaver font-semibold tracking-wide text-text-primary ${diagnostics.preferredServer ? 'text-xl' : 'text-base'}`}
-                  title={diagnostics.preferredServer}
+                  className={`mt-1 truncate font-reaver font-semibold tracking-wide text-text-primary ${selectedServer ? 'text-xl' : 'text-base'}`}
+                  title={selectedServer}
                 >
-                  {diagnostics.preferredServer ?? (
+                  {selectedServer ?? (
                     <Tx
                       k="settings.downloadServers.noServerSelected"
                       fallback="Selected on next download"
@@ -383,8 +410,9 @@ export default function DownloadServersCard() {
                   })}
                 >
                   {diagnostics.testedServers.slice(0, 3).map((server) => {
-                    const isPreferred = !diagnostics.needsProbe
-                      && server.server === diagnostics.preferredServer;
+                    const isPreferred = chosenServer
+                      ? server.server === chosenServer
+                      : !diagnostics.needsProbe && server.server === diagnostics.preferredServer;
                     return (
                       <li
                         key={server.server}

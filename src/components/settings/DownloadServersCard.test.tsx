@@ -26,6 +26,7 @@ type Diagnostics = {
   directoryCheckedAt?: number;
   directoryExpiresAt?: number;
   preferredServer?: string;
+  servers?: string[];
   needsProbe: boolean;
   localProbeCheckedAt?: number;
   testedServers: Array<{ server: string; bytesPerSecond?: number; available: boolean }>;
@@ -113,6 +114,39 @@ describe('DownloadServersCard', () => {
     expect(host.textContent).toContain('13 of 13 online');
     expect(host.textContent).toContain('Tested on this PC');
     expect(host.textContent).not.toContain('Find the fastest server');
+  });
+
+  it('lets the user choose a server and shows the choice in place of the automatic pick', async () => {
+    const diagnostics: Diagnostics = {
+      status: 'healthy',
+      availableServers: 2,
+      totalServers: 2,
+      preferredServer: 'filecache38',
+      servers: ['filecache38', 'filecache47'],
+      needsProbe: false,
+      testedServers: [],
+    };
+    const onChosenServerChange = vi.fn();
+    getDiagnostics.mockResolvedValueOnce(diagnostics);
+    await act(async () => {
+      root.render(<DownloadServersCard onChosenServerChange={onChosenServerChange} />);
+      await Promise.resolve();
+    });
+
+    const trigger = host.querySelector<HTMLButtonElement>('button[aria-label="Download server"]')
+      ?? [...host.querySelectorAll('button')].find((button) => button.textContent?.includes('Automatic'))!;
+    act(() => trigger.click());
+    const option = [...document.querySelectorAll('[role="option"]')]
+      .find((element) => element.textContent === 'filecache47') as HTMLElement;
+    act(() => option.click());
+    expect(onChosenServerChange).toHaveBeenCalledWith('filecache47');
+
+    await act(async () => {
+      root.render(<DownloadServersCard chosenServer="filecache47" onChosenServerChange={onChosenServerChange} />);
+      await Promise.resolve();
+    });
+    expect(host.textContent).toContain('Chosen server');
+    expect(host.querySelector('dd[title]')?.getAttribute('title')).toBe('filecache47');
   });
 
   it('tests server speed on demand and shows the measured winner', async () => {
