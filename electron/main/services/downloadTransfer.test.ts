@@ -172,6 +172,111 @@ describe('downloadTransfer', () => {
         expect(await fs.readFile(path)).toEqual(body);
     });
 
+    describe('throttled connections', () => {
+        const body = Buffer.alloc(512 * 1024, 7);
+        const burst = 256 * 1024;
+        const fastTest = {
+            windowMs: 40, minPeakBytesPerSecond: 1, slowRatio: 0.25, slowWindows: 3, maxReconnects: 3,
+        };
+
+        // Sends a fast burst, then trickles: the shape GameBanana mirrors show
+        // once a connection is throttled. Range requests get the rest at full speed.
+        function trickle(response: ServerResponse, from: number, bytesPerTick: number) {
+            let sent = from;
+            const timer = setInterval(() => {
+                if (response.destroyed || sent >= body.length) {
+                    clearInterval(timer);
+                    if (!response.destroyed) response.end();
+                    return;
+                }
+                response.write(body.subarray(sent, sent + bytesPerTick));
+                sent += bytesPerTick;
+            }, 10);
+            response.on('close', () => clearInterval(timer));
+        }
+
+        // slowFirstResume: the first resume runs steadily slow with no burst of
+        // its own, as later GameBanana connections did in a real download.
+        async function throttlingServer(
+            headers: Record<string, string>,
+            { trickleBytes = 64, slowFirstResume = false } = {},
+        ) {
+            const ranges: Array<string | undefined> = [];
+            const url = await listen((request, response) => {
+                ranges.push(request.headers.range);
+                const range = /^bytes=(\d+)-$/.exec(request.headers.range ?? '');
+                if (range && request.headers['if-range'] === headers.ETag) {
+                    const start = Number(range[1]);
+                    response.writeHead(206, {
+                        ...headers,
+                        'Content-Length': body.length - start,
+                        'Content-Range': `bytes ${start}-${body.length - 1}/${body.length}`,
+                    });
+                    if (slowFirstResume && ranges.length === 2) trickle(response, start, 2 * 1024);
+                    else response.end(body.subarray(start));
+                    return;
+                }
+                response.writeHead(200, { ...headers, 'Content-Length': body.length });
+                response.write(body.subarray(0, burst));
+                trickle(response, burst, trickleBytes);
+            });
+            return { url, ranges };
+        }
+
+        it('resumes a throttled connection on a fresh one from the same server', async () => {
+            const server = await throttlingServer({ ETag: '"fixture-v1"' });
+            const path = destination('throttled.zip');
+            const progress: number[] = [];
+
+            await downloadTransfer({
+                candidateUrls: [server.url],
+                destinationPath: path,
+                onProgress: (downloaded) => progress.push(downloaded),
+                throttleReconnect: fastTest,
+            });
+
+            expect(await fs.readFile(path)).toEqual(body);
+            expect(server.ranges[0]).toBeUndefined();
+            expect(server.ranges[1]).toMatch(/^bytes=\d+-$/);
+            expect(server.ranges).toHaveLength(2);
+            // Progress never goes backwards across the reconnect.
+            expect(progress.every((value, index) => index === 0 || value >= progress[index - 1])).toBe(true);
+        });
+
+        it('keeps reconnecting when a resumed connection starts out already slow', async () => {
+            const server = await throttlingServer({ ETag: '"fixture-v1"' }, { slowFirstResume: true });
+            const path = destination('throttled-slow-resume.zip');
+
+            await downloadTransfer({
+                candidateUrls: [server.url],
+                destinationPath: path,
+                onProgress: () => undefined,
+                throttleReconnect: fastTest,
+            });
+
+            expect(await fs.readFile(path)).toEqual(body);
+            // Second connection is steady but far below the first one's peak, so
+            // it is judged against that peak and replaced by a third.
+            expect(server.ranges).toHaveLength(3);
+        });
+
+        it('does not reconnect when the response cannot be resumed safely', async () => {
+            // No ETag or Last-Modified: a Range resume could mix two file versions.
+            const server = await throttlingServer({}, { trickleBytes: 4 * 1024 });
+            const path = destination('throttled-no-validator.zip');
+
+            await downloadTransfer({
+                candidateUrls: [server.url],
+                destinationPath: path,
+                onProgress: () => undefined,
+                throttleReconnect: fastTest,
+            });
+
+            expect(await fs.readFile(path)).toEqual(body);
+            expect(server.ranges).toEqual([undefined]);
+        });
+    });
+
     it('safely restarts when a server ignores the resume range', async () => {
         const body = Buffer.from('a full response must replace partial bytes');
         const split = 8;
