@@ -989,6 +989,27 @@ function pickEnableSlot(forbidden: Set<number>, preferred: Array<number | undefi
     throw new Error(ENABLE_LIMIT_MESSAGE);
 }
 
+// Exact (mtimeMs, size) captured during scanFolder, keyed weakly on the emitted
+// Mod object so downstream consumers like conflict detection can pass verified
+// file stats into parseVpkDirectoriesAsync without re-statting every VPK.
+const modStatSnapshots = new WeakMap<Mod, { mtimeMs: number; size: number }>();
+
+export function getModStatSnapshot(mod: Mod): { mtimeMs: number; size: number } | undefined {
+    return modStatSnapshots.get(mod);
+}
+
+interface ScanEntryCache {
+    mtimeMs: number;
+    size: number;
+    enabled: boolean;
+    id: string;
+    name: string;
+    metaKey: string;
+    priority: number;
+    installedAt: string;
+}
+const scanEntryCache = new Map<string, ScanEntryCache>();
+
 /**
  * Scan a folder for VPK mods (async)
  */
@@ -1037,20 +1058,54 @@ async function scanFolder(folder: string, enabled: boolean, diagnostics = false)
                 return;
             }
 
-            const priority = parseVpkPriority(entry) ?? DEFAULT_MOD_PRIORITY;
-            const metaKey = metaKeyFor(fullPath);
+            const cached = !diagnostics ? scanEntryCache.get(fullPath) : undefined;
+            let mod: Mod;
+            if (cached && cached.mtimeMs === stats.mtimeMs && cached.size === stats.size && cached.enabled === enabled) {
+                mod = {
+                    id: cached.id,
+                    name: cached.name,
+                    fileName: entry,
+                    path: fullPath,
+                    metaKey: cached.metaKey,
+                    enabled,
+                    priority: cached.priority,
+                    size: stats.size,
+                    installedAt: cached.installedAt,
+                };
+            } else {
+                const priority = parseVpkPriority(entry) ?? DEFAULT_MOD_PRIORITY;
+                const metaKey = metaKeyFor(fullPath);
+                const id = generateModId(metaKey);
+                const name = extractModName(entry);
+                const installedAt = stats.mtime.toISOString();
+                if (!diagnostics) {
+                    if (scanEntryCache.size > 4096) scanEntryCache.clear();
+                    scanEntryCache.set(fullPath, {
+                        mtimeMs: stats.mtimeMs,
+                        size: stats.size,
+                        enabled,
+                        id,
+                        name,
+                        metaKey,
+                        priority,
+                        installedAt,
+                    });
+                }
+                mod = {
+                    id,
+                    name,
+                    fileName: entry,
+                    path: fullPath,
+                    metaKey,
+                    enabled,
+                    priority,
+                    size: stats.size,
+                    installedAt,
+                };
+            }
 
-            return {
-                id: generateModId(metaKey),
-                name: extractModName(entry),
-                fileName: entry,
-                path: fullPath,
-                metaKey,
-                enabled,
-                priority,
-                size: stats.size,
-                installedAt: stats.mtime.toISOString(),
-            };
+            modStatSnapshots.set(mod, { mtimeMs: stats.mtimeMs, size: stats.size });
+            return mod;
         } catch (err) {
             if (diagnostics) throw err;
             // Skip files we can't read (surfaced under trace: an unreadable VPK
@@ -1059,12 +1114,24 @@ async function scanFolder(folder: string, enabled: boolean, diagnostics = false)
         }
     };
 
-    // Bound filesystem work per folder rather than issuing one request per mod
-    // at once. Consume each batch in directory order even if stats finish out of
-    // order, including the first failure reported by a diagnostic scan.
-    const batchSize = 8;
-    for (let start = 0; start < entries.length; start += batchSize) {
-        const results = await Promise.allSettled(entries.slice(start, start + batchSize).map(scanEntry));
+    // Bound filesystem work per folder to at most 8 concurrent stats via a
+    // sliding worker pool while preserving exact directory order and reporting
+    // the first failure in directory order during diagnostic scans.
+    const maxConcurrency = Math.min(8, entries.length);
+    if (maxConcurrency > 0) {
+        const results = new Array<PromiseSettledResult<Mod | undefined>>(entries.length);
+        let nextIndex = 0;
+        const worker = async (): Promise<void> => {
+            while (nextIndex < entries.length) {
+                const idx = nextIndex++;
+                try {
+                    results[idx] = { status: 'fulfilled', value: await scanEntry(entries[idx]) };
+                } catch (reason) {
+                    results[idx] = { status: 'rejected', reason };
+                }
+            }
+        };
+        await Promise.all(Array.from({ length: maxConcurrency }, worker));
         for (const result of results) {
             if (result.status === 'rejected') throw result.reason;
             if (result.value) mods.push(result.value);
@@ -1093,18 +1160,18 @@ export async function scanModsReadOnly(deadlockPath: string): Promise<Mod[]> {
  * repairs a scan used to make as a side effect live in healModFolders, which
  * runs inside the mutation lock.
  */
-export async function scanMods(deadlockPath: string): Promise<Mod[]> {
+export async function scanMods(deadlockPath: string, options?: { enabledOnly?: boolean }): Promise<Mod[]> {
     // Scan every enabled addon folder (base citadel/addons plus any overflow
-    // addons1, addons2, ...) and the single shared .disabled parking lot. Each
-    // mod's metaKey is stamped in scanFolder from its folder location.
+    // addons1, addons2, ...) and optionally the shared .disabled parking lot.
     // Scan roots include the priority root (citadel/grimoire) ahead of the
     // addon roots, so a mod the user marked Global stays visible and fully
     // manageable in the list instead of vanishing when it moves there.
     const { enabledRoots, disabledPath } = peekModFolders(deadlockPath);
-    const scanned = await Promise.all([
-        ...enabledRoots.map((folder) => scanFolder(folder, true)),
-        scanFolder(disabledPath, false),
-    ]);
+    const folderTasks = enabledRoots.map((folder) => scanFolder(folder, true));
+    if (!options?.enabledOnly) {
+        folderTasks.push(scanFolder(disabledPath, false));
+    }
+    const scanned = await Promise.all(folderTasks);
 
     const mods = scanned.flat();
 

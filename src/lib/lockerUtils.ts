@@ -227,8 +227,14 @@ export function getHeroNamePath(name: string): string {
   return getAssetPath(`/locker/names/${heroAssetBaseName(name)}_name.png`);
 }
 
+const heroChipIconPathCache = new Map<string, string>();
+
 export function getHeroChipIconPath(name: string): string {
-  return getAssetPath(`/heroes/chip-icons/${heroIconAssetName(canonicalHeroName(name))}.png`);
+  const cached = heroChipIconPathCache.get(name);
+  if (cached !== undefined) return cached;
+  const resolved = getAssetPath(`/heroes/chip-icons/${heroIconAssetName(canonicalHeroName(name))}.png`);
+  heroChipIconPathCache.set(name, resolved);
+  return resolved;
 }
 
 export function getHeroWikiUrl(name: string): string {

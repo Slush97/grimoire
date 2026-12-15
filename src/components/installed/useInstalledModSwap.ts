@@ -19,10 +19,17 @@ interface PendingSwap {
 }
 
 /** Keep variant selection and its deferred outgoing loadout in one picker state. */
-export function useInstalledModSwap(entries: readonly ModEntry[], taxonomy: InstalledTaxonomyContext) {
+export function useInstalledModSwap(
+  entries: readonly ModEntry[],
+  taxonomy: InstalledTaxonomyContext,
+  precomputedSwapTargets?: ReadonlyMap<string, import('../../lib/modEntries').EntrySwapTarget[]>,
+) {
   const [picker, setPicker] = useState<{ groupId: string; anchorKey?: string; anchorId?: string; renamedAnchor?: string; swap?: PendingSwap } | null>(null);
   const inFlight = useRef(false);
-  const swapTargets = useMemo(() => buildEntrySwapTargets(entries, taxonomy), [entries, taxonomy]);
+  const swapTargets = useMemo(
+    () => precomputedSwapTargets ?? buildEntrySwapTargets(entries, taxonomy),
+    [entries, taxonomy, precomputedSwapTargets],
+  );
   const setPickerGroupId = useStableCallback((groupId: string | null) => setPicker(groupId ? { groupId } : null));
   const pickerEntry = useMemo(() => {
     if (!picker) return undefined;

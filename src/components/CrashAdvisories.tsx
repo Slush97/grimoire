@@ -44,12 +44,16 @@ export function CrashAdvisoryHost() {
   </Modal>;
 }
 
-export function CrashAdvisoryBadge({ modIds, variant = 'inline' }: { modIds: string[]; variant?: 'inline' | 'overlay' }) {
+function CrashAdvisoryBadgeButton({
+  finding,
+  variant,
+  openDetail,
+}: {
+  finding: { id: string; modName: string; enabled: boolean };
+  variant: 'inline' | 'overlay';
+  openDetail: (id: string) => void;
+}) {
   const { t } = useTranslation();
-  const findings = useCrashAdvisoryStore(state => state.findings);
-  const openDetail = useCrashAdvisoryStore(state => state.openDetail);
-  const finding = findings.find(item => modIds.includes(item.modId));
-  if (!finding) return null;
   return <button type="button" data-card-action="true" title={t('crashAdvisory.viewForMod', { name: finding.modName })}
     aria-label={t('crashAdvisory.viewForMod', { name: finding.modName })}
     className="inline-flex max-w-full cursor-pointer rounded-sm text-left focus-visible:outline-2 focus-visible:outline-accent"
@@ -58,6 +62,15 @@ export function CrashAdvisoryBadge({ modIds, variant = 'inline' }: { modIds: str
       {t('crashAdvisory.badge')}
     </Tag>
   </button>;
+}
+
+export function CrashAdvisoryBadge({ modIds, variant = 'inline' }: { modIds: string[]; variant?: 'inline' | 'overlay' }) {
+  const finding = useCrashAdvisoryStore(state =>
+    state.findings.length === 0 ? undefined : state.findings.find(item => modIds.includes(item.modId))
+  );
+  const openDetail = useCrashAdvisoryStore(state => state.openDetail);
+  if (!finding) return null;
+  return <CrashAdvisoryBadgeButton finding={finding} variant={variant} openDetail={openDetail} />;
 }
 
 /** Separate click target. It never changes the launch button's handler or disabled state. */

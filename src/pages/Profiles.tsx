@@ -21,6 +21,7 @@ import type { SnapshotSummary } from '../types/snapshot';
 import { formatRelativeDate, formatAbsoluteDate } from '../lib/dates';
 import type { AppSettings } from '../types/mod';
 import { useAppStore } from '../stores/appStore';
+import { useProfilesStore } from '../stores/profilesStore';
 import { useCrosshairStore } from '../stores/crosshairStore';
 import { useSocialStore } from '../stores/socialStore';
 import { Card, Badge, Button, CheckboxMark } from '../components/common/ui';
@@ -205,7 +206,9 @@ export default function Profiles() {
         getSettings(),
       ]);
       setProfiles(profilesResult);
+      useProfilesStore.getState().setProfiles(profilesResult);
       setSettings(loadedSettings);
+      useAppStore.getState().setActiveProfileId(loadedSettings.activeProfileId || null);
       setActiveProfileId(loadedSettings.activeProfileId || null);
       setCrosshairEnabled(loadedSettings.experimentalCrosshair ?? false);
     } catch (err) {
@@ -359,6 +362,7 @@ export default function Profiles() {
       setNewProfileName('');
       setIncludeCrosshairOnCreate(false);
       setActiveProfileId(newProfile.id);
+      void useAppStore.getState().loadSettings({ force: true });
       await loadProfileList();
     } catch (err) {
       setError(String(err));
@@ -380,7 +384,8 @@ export default function Profiles() {
       }
 
       setActiveProfileId(profileId);
-      await loadMods();
+      void useAppStore.getState().loadSettings({ force: true });
+      await loadMods({ force: true });
 
       // The apply is best-effort: per-mod enable/disable ops that couldn't
       // complete (typically a VPK locked by the running game) are counted, not
@@ -461,7 +466,11 @@ export default function Profiles() {
 
   const handleReorderProfiles = async (orderedIds: string[]) => {
     // Move the card at once: waiting for the save would snap it back first.
-    setProfiles((current) => applyProfileOrder(current, orderedIds));
+    setProfiles((current) => {
+      const next = applyProfileOrder(current, orderedIds);
+      useProfilesStore.getState().setProfiles(next);
+      return next;
+    });
     try {
       await reorderProfiles(orderedIds);
     } catch (err) {

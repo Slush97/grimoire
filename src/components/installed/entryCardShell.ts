@@ -13,7 +13,7 @@ export function entryCardShell(): { className: string; style: CSSProperties } {
     // section the scroller "helpfully" followed it thousands of pixels up.
     // Excluding cards leaves the grid container as the anchor, which never
     // moves on a reorder, so the view stays put through pin / unpin / delete.
-    className: 'installed-entry-shell installed-entry-shell-grid flex flex-col [overflow-anchor:none]',
+    className: 'installed-entry-shell installed-entry-shell-grid flex flex-col [overflow-anchor:none] [contain:layout_style]',
     style: {
       position: 'relative',
     },

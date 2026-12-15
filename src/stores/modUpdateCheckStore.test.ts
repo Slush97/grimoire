@@ -206,4 +206,75 @@ describe('app-wide mod update checks', () => {
     expect(mocks.files).toHaveBeenCalledOnce();
     unsubscribe();
   });
+
+  it('proceeds after maxIdleDeferMs even under continuous user activity', async () => {
+    const fakeWindow = new EventTarget();
+    vi.stubGlobal('window', fakeWindow);
+    try {
+      stop = listenForModUpdateChecks({
+        startupDelayMs: 1000,
+        idleDeferMs: 2500,
+        maxIdleDeferMs: 5000,
+      });
+      await vi.advanceTimersByTimeAsync(1000);
+      // Keep firing user activity every 1s (shorter than idleDeferMs=2500ms).
+      for (let i = 0; i < 4; i++) {
+        fakeWindow.dispatchEvent(new Event('scroll'));
+        await vi.advanceTimersByTimeAsync(1000);
+      }
+      expect(mocks.files).not.toHaveBeenCalled();
+      // Crossing maxIdleDeferMs (5000ms) allows the check to proceed despite activity.
+      fakeWindow.dispatchEvent(new Event('click'));
+      await vi.advanceTimersByTimeAsync(1100);
+      await vi.waitFor(() => expect(mocks.files).toHaveBeenCalledTimes(1));
+      await vi.waitFor(() => expect(useModUpdateCheckStore.getState().updatesAvailable.has('old')).toBe(true));
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('bypasses startup and idle deferral on explicit cache invalidation refresh', async () => {
+    const fakeWindow = new EventTarget();
+    vi.stubGlobal('window', fakeWindow);
+    try {
+      stop = listenForModUpdateChecks({
+        startupDelayMs: 4000,
+        idleDeferMs: 2500,
+        maxIdleDeferMs: 10000,
+      });
+      fakeWindow.dispatchEvent(new Event('pointerdown'));
+      expect(mocks.files).not.toHaveBeenCalled();
+
+      // Explicit invalidation calls refresh(true) and must run immediately without waiting.
+      updateCheckCache.invalidate([7]);
+      await vi.waitFor(() => expect(mocks.files).toHaveBeenCalledTimes(1));
+      await vi.waitFor(() => expect(useModUpdateCheckStore.getState().updatesAvailable.has('old')).toBe(true));
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('publishes discovered updates incrementally before the full pass finishes', async () => {
+    const responses = Array.from({ length: 6 }, () => deferred<{ files: UpdateFileRow[] }>());
+    mocks.files.mockImplementation((id: number) => responses[id - 1].promise);
+    const mods = responses.map((_, i) => mod(`m${i + 1}`, { gameBananaId: i + 1 }));
+    useAppStore.setState({ mods });
+
+    stop = listenForModUpdateChecks({ publishBatchSize: 2 });
+    await vi.waitFor(() => expect(mocks.files).toHaveBeenCalledTimes(5));
+
+    // Resolve the first 2 mods while the remaining 4 are still pending.
+    responses[0].resolve({ files: rows() });
+    responses[1].resolve({ files: rows() });
+    await vi.waitFor(() => {
+      const updates = useModUpdateCheckStore.getState().updatesAvailable;
+      expect(updates.has('m1')).toBe(true);
+      expect(updates.has('m2')).toBe(true);
+      expect(updates.size).toBe(2);
+    });
+
+    // Resolve the rest and verify final state has all 6.
+    for (const r of responses.slice(2)) r.resolve({ files: rows() });
+    await vi.waitFor(() => expect(useModUpdateCheckStore.getState().updatesAvailable.size).toBe(6));
+  });
 });

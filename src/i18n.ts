@@ -1,32 +1,72 @@
 import i18n from 'i18next';
 import { initReactI18next } from 'react-i18next';
+import enCatalog from './locales/en/translation.json';
 
 /**
- * Eagerly bundle every locale catalog under src/locales/<lng>/translation.json.
- * Using import.meta.glob means a new language (e.g. a Weblate PR adding
- * de/translation.json) is picked up automatically: no edit to this file is
- * needed, and the language picker reads the available set from here.
- *
- * en/translation.json is the source of truth and the only catalog hand-edited
- * in this repo; every other language is written by translators via Weblate.
+ * Eagerly bundle only English (`en/translation.json`, the fallback catalog) so
+ * startup stays synchronous and flash-free without parsing ~900 KB of unused
+ * non-English locale JSONs on every boot. All other bundled locales under
+ * `src/locales/<lng>/translation.json` are discovered automatically via lazy
+ * dynamic import() chunks and loaded on demand when selected or detected.
  */
-const catalogs = import.meta.glob('./locales/*/translation.json', {
-  eager: true,
-}) as Record<string, { default: Record<string, unknown> }>;
-
-const resources: Record<string, { translation: Record<string, unknown> }> = {};
-for (const [path, mod] of Object.entries(catalogs)) {
-  const match = path.match(/\/locales\/([^/]+)\/translation\.json$/);
-  if (!match) continue;
-  resources[match[1]] = { translation: mod.default };
-}
-
 export const FALLBACK_LANGUAGE = 'en';
 
-/** True if a catalog for this code is loaded right now, whether bundled or
- *  downloaded. Replaces static lookups so runtime-added languages count. */
+const lazyCatalogLoaders = import.meta.glob('./locales/*/translation.json') as Record<
+  string,
+  () => Promise<{ default: Record<string, unknown> }>
+>;
+
+const bundledLocaleLoaders = new Map<string, () => Promise<{ default: Record<string, unknown> }>>();
+for (const [path, loader] of Object.entries(lazyCatalogLoaders)) {
+  const match = path.match(/\/locales\/([^/]+)\/translation\.json$/);
+  if (!match) continue;
+  const code = match[1];
+  if (code === FALLBACK_LANGUAGE) continue;
+  bundledLocaleLoaders.set(code, loader);
+}
+
+const inflightBundledLoads = new Map<string, Promise<boolean>>();
+
+const resources: Record<string, { translation: Record<string, unknown> }> = {
+  [FALLBACK_LANGUAGE]: { translation: enCatalog as Record<string, unknown> },
+};
+
+function hasBundledLocale(code: string | null | undefined): boolean {
+  return !!code && (code === FALLBACK_LANGUAGE || bundledLocaleLoaders.has(code));
+}
+
+/** Lazy-load a bundled non-English catalog chunk into i18next. Safe to call
+ *  repeatedly; concurrent callers share one in-flight import. */
+export async function loadBundledLocale(code: string): Promise<boolean> {
+  if (!code) return false;
+  if (i18n.hasResourceBundle(code, 'translation')) return true;
+  const loader = bundledLocaleLoaders.get(code);
+  if (!loader) return false;
+
+  const existing = inflightBundledLoads.get(code);
+  if (existing) return existing;
+
+  const task = loader()
+    .then((mod) => {
+      i18n.addResourceBundle(code, 'translation', mod.default, true, true);
+      return true;
+    })
+    .catch((err) => {
+      console.warn(`[i18n] Failed to load bundled locale "${code}":`, err);
+      return false;
+    })
+    .finally(() => {
+      inflightBundledLoads.delete(code);
+    });
+
+  inflightBundledLoads.set(code, task);
+  return task;
+}
+
+/** True if a catalog for this code is available locally (already loaded,
+ *  bundled as a lazy chunk, or downloaded). */
 export function isLanguageAvailable(code: string | null | undefined): boolean {
-  return !!code && i18n.hasResourceBundle(code, 'translation');
+  return !!code && (i18n.hasResourceBundle(code, 'translation') || bundledLocaleLoaders.has(code));
 }
 
 /** Merge a downloaded catalog into i18next so the language becomes selectable
@@ -52,40 +92,47 @@ const LANGUAGE_CACHE_KEY = 'grimoire.language';
  * 'pt', then falls back to English.
  */
 function detectFromNavigator(): string {
-  // Only bundled catalogs are considered here: this runs once as the lng for
-  // i18n.init (before the resource store exists, so hasResourceBundle would
-  // throw), and later only as the system-default fallback. Downloaded languages
-  // are explicit user choices, applied via applyLanguagePreference, not detected.
-  //
-  // The global is guarded because this runs at module load (i18n.init below),
-  // so every importer of this module inherits the assumption. Electron always
-  // has a navigator, but Node only defines one from v21, and the tests import
-  // this transitively (api.ts) under vitest's node environment. The sibling
-  // localStorage read is already defensive for the same reason.
   if (typeof navigator === 'undefined') return FALLBACK_LANGUAGE;
   const candidates = [navigator.language, ...(navigator.languages ?? [])];
   for (const raw of candidates) {
     if (!raw) continue;
-    if (resources[raw]) return raw;
+    if (hasBundledLocale(raw)) return raw;
     const base = raw.split('-')[0];
-    if (base && resources[base]) return base;
+    if (base && hasBundledLocale(base)) return base;
   }
   return FALLBACK_LANGUAGE;
 }
 
-/** Starting language for init: a previously chosen override (cached) wins,
- *  otherwise OS detection. The user can change this via the Settings picker. */
-function detectInitialLanguage(): string {
+/** Target initial language: a previously chosen override (cached) wins,
+ *  otherwise OS detection. */
+function detectDesiredInitialLanguage(): string {
   try {
     const cached = localStorage.getItem(LANGUAGE_CACHE_KEY);
-    // Only bundled languages are loaded synchronously at init; a cached choice
-    // for a downloaded language is re-applied by hydrateDownloadedLocales once
-    // its catalog is registered.
-    if (cached && resources[cached]) return cached;
+    if (cached && hasBundledLocale(cached)) return cached;
   } catch {
     // localStorage can throw (disabled storage); ignore and fall through.
   }
   return detectFromNavigator();
+}
+
+let desiredLanguage: string = FALLBACK_LANGUAGE;
+
+function switchToLanguage(target: string): Promise<void> {
+  desiredLanguage = target;
+  if (i18n.hasResourceBundle(target, 'translation')) {
+    if (i18n.language !== target) {
+      return i18n.changeLanguage(target).then(() => {});
+    }
+    return Promise.resolve();
+  }
+  if (bundledLocaleLoaders.has(target)) {
+    return loadBundledLocale(target).then((loaded) => {
+      if (loaded && desiredLanguage === target && i18n.language !== target) {
+        return i18n.changeLanguage(target).then(() => {});
+      }
+    });
+  }
+  return Promise.resolve();
 }
 
 /**
@@ -93,10 +140,9 @@ function detectInitialLanguage(): string {
  * appStore calls this on settings load and save.
  *
  * A null/empty preference means "follow the OS" and clears the cache. A concrete
- * code is always cached (so the choice survives a restart) even if its downloaded
- * catalog has not been registered yet; the language only switches once the catalog
- * is present. hydrateDownloadedLocales re-applies the cached choice after it
- * registers downloaded catalogs, closing that startup gap.
+ * code is always cached (so the choice survives a restart) even if its catalog
+ * has not been registered yet; bundled locales load their lazy chunk on demand
+ * and downloaded catalogs are re-applied by hydrateDownloadedLocales.
  */
 export function applyLanguagePreference(lang: string | null | undefined): void {
   if (!lang) {
@@ -105,8 +151,7 @@ export function applyLanguagePreference(lang: string | null | undefined): void {
     } catch {
       // ignore storage failures; the in-memory language still updates below
     }
-    const target = detectFromNavigator();
-    if (i18n.language !== target) void i18n.changeLanguage(target);
+    switchToLanguage(detectFromNavigator());
     return;
   }
   try {
@@ -114,8 +159,10 @@ export function applyLanguagePreference(lang: string | null | undefined): void {
   } catch {
     // ignore storage failures; the in-memory language still updates below
   }
-  if (isLanguageAvailable(lang) && i18n.language !== lang) {
-    void i18n.changeLanguage(lang);
+  if (isLanguageAvailable(lang)) {
+    switchToLanguage(lang);
+  } else {
+    desiredLanguage = lang;
   }
 }
 
@@ -126,16 +173,17 @@ export function applyLanguagePreference(lang: string | null | undefined): void {
  */
 export async function hydrateDownloadedLocales(): Promise<string[]> {
   const api = window.electronAPI?.locales;
-  if (!api) return [];
   const codes: string[] = [];
-  try {
-    const downloaded = await api.listDownloaded();
-    for (const { code, catalog } of downloaded) {
-      registerDownloadedCatalog(code, catalog);
-      codes.push(code);
+  if (api) {
+    try {
+      const downloaded = await api.listDownloaded();
+      for (const { code, catalog } of downloaded) {
+        registerDownloadedCatalog(code, catalog);
+        codes.push(code);
+      }
+    } catch {
+      // Offline or IPC failure: keep whatever bundled languages we already have.
     }
-  } catch {
-    // Offline or IPC failure: keep whatever bundled languages we already have.
   }
   try {
     const cached = localStorage.getItem(LANGUAGE_CACHE_KEY);
@@ -145,7 +193,7 @@ export async function hydrateDownloadedLocales(): Promise<string[]> {
   }
   // In the background, pull any translation fixes published to `main` since these
   // catalogs were downloaded. Non-blocking so it never delays first paint.
-  void refreshDownloadedCatalogs(api);
+  if (api) void refreshDownloadedCatalogs(api);
   return codes;
 }
 
@@ -180,11 +228,15 @@ export function languageDisplayName(code: string): string {
 
 i18n.use(initReactI18next);
 
-// initAsync:false loads the bundled resources synchronously, so t() is ready
-// before the first render and no Suspense boundary is required.
+const initialDesired = detectDesiredInitialLanguage();
+desiredLanguage = initialDesired;
+
+// initAsync:false loads the English fallback resource synchronously so t() is
+// ready before first paint with no Suspense boundary; if the user's preferred
+// language is another bundled locale, load its chunk right away.
 void i18n.init({
   resources,
-  lng: detectInitialLanguage(),
+  lng: FALLBACK_LANGUAGE,
   fallbackLng: FALLBACK_LANGUAGE,
   defaultNS: 'translation',
   interpolation: { escapeValue: false }, // React escapes output already
@@ -192,5 +244,31 @@ void i18n.init({
   initAsync: false,
   react: { useSuspense: false },
 });
+
+let initialLocalePromise: Promise<void> | null = null;
+if (initialDesired !== FALLBACK_LANGUAGE && bundledLocaleLoaders.has(initialDesired)) {
+  initialLocalePromise = switchToLanguage(initialDesired);
+}
+
+/** True when startup detected a non-English bundled locale whose lazy chunk is still loading. */
+export function needsInitialLocaleLoad(): boolean {
+  return initialLocalePromise !== null && i18n.language !== desiredLanguage;
+}
+
+/**
+ * Wait briefly for the selected bundled locale's single lazy chunk before
+ * first mount so non-English users avoid an English first-paint flash, while
+ * bounding wait time so startup never stalls.
+ */
+export async function ensureInitialLocaleReady(timeoutMs = 150): Promise<void> {
+  const pending = initialLocalePromise;
+  if (!pending || i18n.language === desiredLanguage) return;
+  await Promise.race([
+    pending.catch(() => {}),
+    new Promise<void>((resolve) => {
+      setTimeout(resolve, timeoutMs);
+    }),
+  ]);
+}
 
 export default i18n;

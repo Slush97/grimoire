@@ -69,6 +69,22 @@ function previewKeysOf(anchor: HTMLElement): string[] {
  * into the panel.
  * Only the visible viewer renders frames.
  */
+const skinPreviewRevisionCache = new WeakMap<readonly Mod[], { scopeKey: string; revision: string }>();
+
+function getSkinPreviewRevision(deadlockPath: string | null | undefined, hideNsfw: boolean, mods: readonly Mod[]): string {
+  const scopeKey = `${deadlockPath ?? ''}\0${hideNsfw ? '1' : '0'}`;
+  const cached = skinPreviewRevisionCache.get(mods);
+  if (cached && cached.scopeKey === scopeKey) return cached.revision;
+  let revision = scopeKey;
+  for (let i = 0; i < mods.length; i++) {
+    const mod = mods[i];
+    const skinEdit = mod.skinEdit ? JSON.stringify(mod.skinEdit) : '';
+    revision += `\n${mod.metaKey}\t${mod.sha256 ?? ''}\t${mod.size}\t${mod.installedAt}\t${mod.priority}\t${skinEdit}\t${mod.nsfw ? '1' : '0'}`;
+  }
+  skinPreviewRevisionCache.set(mods, { scopeKey, revision });
+  return revision;
+}
+
 export default function InstalledSkinPreview({ hideNsfw }: { hideNsfw: boolean }) {
   const settings = useAppStore(state => state.settings);
   const mods = useAppStore(state => state.mods);
@@ -80,8 +96,11 @@ export default function InstalledSkinPreview({ hideNsfw }: { hideNsfw: boolean }
   });
   if (!settings) return null;
   // Replacements, reorder and profile changes must never reuse a stale stack.
-  const revision = JSON.stringify([settings.devMode ? settings.devDeadlockPath : settings.deadlockPath,
-    hideNsfw, mods.map(mod => [mod.metaKey, mod.sha256, mod.size, mod.installedAt, mod.priority, mod.skinEdit, mod.nsfw])]);
+  const revision = getSkinPreviewRevision(
+    settings.devMode ? settings.devDeadlockPath : settings.deadlockPath,
+    hideNsfw,
+    mods,
+  );
   return <PreviewCache key={revision} hideNsfw={hideNsfw} pin={pin} setPin={setPin} floating={floating} />;
 }
 

@@ -19,13 +19,26 @@ function sameEntry(previous: ModEntry, next: ModEntry): boolean {
  * Mod identity is preserved by the store; still compare every other prop,
  * including callbacks, so the memo cannot hide updated actions or settings. */
 export function sameEntryCardProps<T extends { entry: ModEntry; lists?: readonly ModList[]; listIds?: readonly string[] }>(previous: T, next: T): boolean {
-  const keys = Object.keys(previous) as (keyof T)[];
-  return keys.length === Object.keys(next).length && keys.every((key) =>
-    Object.prototype.hasOwnProperty.call(next, key) && (key === 'entry' ? sameEntry(previous.entry, next.entry)
-      : key === 'listIds' ? sameValues(previous.listIds, next.listIds)
-        : key === 'lists' ? sameListMenu(previous.lists, next.lists)
-          : Object.is(previous[key], next[key]))
-  );
+  let prevCount = 0;
+  for (const key in previous) {
+    if (!Object.prototype.hasOwnProperty.call(previous, key)) continue;
+    prevCount++;
+    if (!Object.prototype.hasOwnProperty.call(next, key)) return false;
+    if (key === 'entry') {
+      if (!sameEntry(previous.entry, next.entry)) return false;
+    } else if (key === 'listIds') {
+      if (!sameValues(previous.listIds, next.listIds)) return false;
+    } else if (key === 'lists') {
+      if (!sameListMenu(previous.lists, next.lists)) return false;
+    } else if (!Object.is(previous[key], next[key])) {
+      return false;
+    }
+  }
+  let nextCount = 0;
+  for (const key in next) {
+    if (Object.prototype.hasOwnProperty.call(next, key)) nextCount++;
+  }
+  return prevCount === nextCount;
 }
 
 function sameValues(previous: readonly string[] | undefined, next: readonly string[] | undefined): boolean {

@@ -1,7 +1,8 @@
-import { scanMods, type Mod } from './mods';
+import * as modsService from './mods';
+import type { Mod } from './mods';
 import { parseVpkDirectoriesAsync, type VpkParseStats } from './vpk';
 import { loadSettings } from './settings';
-import { getModMetadata } from './metadata';
+import * as metadataService from './metadata';
 
 /**
  * Build a stable order-independent key for a pair of mod ids or identities.
@@ -93,24 +94,65 @@ function conflictFileIndex(sources: string[][]): ConflictFileIndex {
         return previous;
     }
 
+    // Track first owner as a bare index so unique paths (99%+ of a real VPK)
+    // never allocate a [i] array or a per-mod Set. Only paths seen in 2+ mods
+    // are promoted to owner lists and retained in filesByMod.
+    const firstOwner = new Map<string, number>();
     const ownersByFile = new Map<string, number[]>();
-    const filesByMod = sources.map((files, i) => {
-        const unique = [...new Set(files)];
-        for (const file of unique) {
-            const owners = ownersByFile.get(file);
-            if (owners) owners.push(i);
-            else ownersByFile.set(file, [i]);
+    const sharedModFlags = new Uint8Array(sources.length);
+
+    for (let i = 0; i < sources.length; i++) {
+        const files = sources[i];
+        for (let f = 0; f < files.length; f++) {
+            const file = files[f];
+            const first = firstOwner.get(file);
+            if (first === undefined) {
+                firstOwner.set(file, i);
+                continue;
+            }
+            if (first === i) continue; // Duplicate within the same mod
+            let owners = ownersByFile.get(file);
+            if (!owners) {
+                if (shouldIgnoreFile(file)) {
+                    // Mark with -1 sentinel so subsequent mods skip shouldIgnoreFile too.
+                    firstOwner.set(file, -1);
+                    continue;
+                }
+                owners = [first, i];
+                ownersByFile.set(file, owners);
+                sharedModFlags[first] = 1;
+                sharedModFlags[i] = 1;
+            } else if (first === -1) {
+                continue;
+            } else if (owners[owners.length - 1] !== i) {
+                owners.push(i);
+                sharedModFlags[i] = 1;
+            }
         }
-        return unique;
-    });
-    // Unique paths can never conflict. Drop them from the retained index so
-    // warm scans visit only shared paths, even for very large disjoint VPKs.
-    for (const [file, owners] of ownersByFile) {
-        if (owners.length < 2 || shouldIgnoreFile(file)) ownersByFile.delete(file);
     }
+
+    const filesByMod: string[][] = new Array(sources.length);
+    for (let i = 0; i < sources.length; i++) {
+        if (!sharedModFlags[i]) {
+            filesByMod[i] = [];
+            continue;
+        }
+        const files = sources[i];
+        const shared: string[] = [];
+        const seen = new Set<string>();
+        for (let f = 0; f < files.length; f++) {
+            const file = files[f];
+            if (ownersByFile.has(file) && !seen.has(file)) {
+                seen.add(file);
+                shared.push(file);
+            }
+        }
+        filesByMod[i] = shared;
+    }
+
     lastFileIndex = {
         sources,
-        filesByMod: filesByMod.map((files) => files.filter((file) => ownersByFile.has(file))),
+        filesByMod,
         ownersByFile,
     };
     return lastFileIndex;
@@ -160,8 +202,11 @@ function fileConflictDetail(files: string[]): string {
     return `${files.length} shared file(s): ${files.slice(0, 3).join(', ')}${files.length > 3 ? '...' : ''}`;
 }
 
-export function modConflictIdentity(mod: Mod): string {
-    const metadata = getModMetadata(mod.metaKey);
+function modConflictIdentityFromMeta(
+    mod: Mod,
+    metadata: metadataService.ModMetadata | undefined,
+    knownMtimeMs?: number
+): string {
     if (typeof metadata?.gameBananaId === 'number' && metadata.gameBananaId > 0) {
         if (typeof metadata.gameBananaFileId === 'number' && metadata.gameBananaFileId > 0) {
             return `gb:${metadata.gameBananaId}:file:${metadata.gameBananaFileId}`;
@@ -172,10 +217,30 @@ export function modConflictIdentity(mod: Mod): string {
         return `gb:${metadata.gameBananaId}:mod`;
     }
 
-    const installedStamp = Number.isFinite(Date.parse(mod.installedAt))
-        ? String(Date.parse(mod.installedAt))
+    if (knownMtimeMs !== undefined && Number.isFinite(knownMtimeMs)) {
+        return `local:${mod.size}:${Math.trunc(knownMtimeMs)}`;
+    }
+    const parsed = Date.parse(mod.installedAt);
+    const installedStamp = Number.isFinite(parsed)
+        ? String(parsed)
         : normalizeIdentityPart(mod.installedAt);
     return `local:${mod.size}:${installedStamp}`;
+}
+
+export function modConflictIdentity(mod: Mod): string {
+    return modConflictIdentityFromMeta(mod, metadataService.getModMetadata(mod.metaKey));
+}
+
+function readMetadataSnapshot(): metadataService.ModMetadataMap | null {
+    // Load the sidecar map once per scan when available (avoids repeating
+    // statSync(settings.json) + statSync(metadata.json) for every enabled mod).
+    // Unit tests that mock only `getModMetadata` fall back cleanly.
+    try {
+        const loadMetadata = metadataService.loadMetadata;
+        return typeof loadMetadata === 'function' ? loadMetadata() : null;
+    } catch {
+        return null;
+    }
 }
 
 export function migrateIgnoredConflictKeysForMods(keys: string[], mods: Mod[]): string[] {
@@ -201,12 +266,12 @@ export function migrateIgnoredConflictKeysForMods(keys: string[], mods: Mod[]): 
 function createConflict(
     modA: Mod,
     modB: Mod,
+    modAIdentity: string,
+    modBIdentity: string,
     conflictType: ModConflict['conflictType'],
     details: string,
     files?: string[]
 ): ModConflict {
-    const modAIdentity = modConflictIdentity(modA);
-    const modBIdentity = modConflictIdentity(modB);
     return {
         modA: modA.id,
         modAName: modA.name,
@@ -221,6 +286,29 @@ function createConflict(
     };
 }
 
+interface ConflictResultCache {
+    deadlockPath: string;
+    modSignature: string;
+    ignoreSignature: string;
+    sources: string[][];
+    conflicts: ModConflict[];
+}
+
+let lastConflictResult: ConflictResultCache | undefined;
+
+function buildIgnoreSignature(settings: ReturnType<typeof loadSettings>): string {
+    if (settings.ignoreConflictsByDefault) return 'all';
+    const ignored = settings.ignoredConflicts;
+    const ignoredMods = settings.ignoredConflictMods;
+    const ignoredGlobal = settings.ignoredConflictFilesGlobal;
+    const ignoredFiles = settings.ignoredConflictFiles;
+    const hasFiles = ignoredFiles && Object.keys(ignoredFiles).length > 0;
+    if (!ignored?.length && !ignoredMods?.length && !ignoredGlobal?.length && !hasFiles) {
+        return '';
+    }
+    return JSON.stringify([ignored ?? [], ignoredMods ?? [], ignoredGlobal ?? [], ignoredFiles ?? {}]);
+}
+
 /**
  * Detect conflicts between installed mods
  * Two mods conflict if they have overlapping file paths.
@@ -233,22 +321,86 @@ export async function detectConflicts(deadlockPath: string): Promise<ModConflict
     const scanStart = Date.now();
     const vpkStats: VpkParseStats = { hits: 0, misses: 0 };
 
-    const mods = await scanMods(deadlockPath);
+    const mods = await modsService.scanMods(deadlockPath, { enabledOnly: true });
+    const metaMap = readMetadataSnapshot();
+    const lookupMeta = (metaKey: string) => (metaMap ? metaMap[metaKey] : metadataService.getModMetadata(metaKey));
+
     // The Locker cosmetics VPK and the Locker sound VPK deliberately override
     // the paths of the mods they pulled from (that's how a chosen card / sound
     // wins), so they would otherwise report a file conflict against every
     // source. Exclude them.
-    const enabledMods = mods.filter(m => {
-        const meta = getModMetadata(m.metaKey);
-        return m.enabled && !meta?.lockerCosmetics && !meta?.lockerSounds;
-    });
-    const conflicts: ModConflict[] = [];
+    const enabledMods: Mod[] = [];
+    const identityByIndex: string[] = [];
+    const knownStats = new Map<string, { mtimeMs: number; size: number }>();
+    let readStatSnapshot: ((mod: Mod) => { mtimeMs: number; size: number } | undefined) | undefined;
+    try {
+        const fn = modsService.getModStatSnapshot;
+        if (typeof fn === 'function') readStatSnapshot = fn;
+    } catch {
+        // Unit tests mocking only `scanMods` omit `getModStatSnapshot`.
+    }
+    for (const m of mods) {
+        if (!m.enabled) continue;
+        const meta = lookupMeta(m.metaKey);
+        if (meta?.lockerCosmetics || meta?.lockerSounds) continue;
+        const st = readStatSnapshot?.(m);
+        enabledMods.push(m);
+        identityByIndex.push(modConflictIdentityFromMeta(m, meta, st?.mtimeMs));
+        if (st) knownStats.set(m.path, st);
+    }
 
     if (enabledMods.length < 2) {
         lastFileIndex = undefined;
+        lastConflictResult = undefined;
         console.log(`[detectConflicts] enabled=${enabledMods.length} took=${Date.now() - scanStart}ms (trivial)`);
         return [];
     }
+
+    const settings = loadSettings();
+    if (settings.ignoreConflictsByDefault) {
+        lastConflictResult = undefined;
+        return [];
+    }
+
+    // Parse VPK file lists. Cache hits resolve immediately in O(1); misses use
+    // pooled async reads (worker pool for huge batches). Reuse exact file stats
+    // already captured by scanMods so warm scans avoid repeating 60+ statSyncs.
+    const parsedVpks = await parseVpkDirectoriesAsync(
+        enabledMods.map((mod) => mod.path),
+        { stats: vpkStats, knownStats: knownStats.size > 0 ? knownStats : undefined }
+    );
+
+    const modsWithFiles: Mod[] = [];
+    const modsWithFilesIdentity: string[] = [];
+    const sources: string[][] = [];
+    const modSigParts = new Array<string>(enabledMods.length);
+    for (let i = 0; i < enabledMods.length; i++) {
+        const mod = enabledMods[i];
+        const identity = identityByIndex[i];
+        modSigParts[i] = `${mod.id}\0${mod.name}\0${mod.metaKey}\0${folderOf(mod)}\0${mod.priority}\0${identity}`;
+        const files = parsedVpks.get(mod.path);
+        if (files && files.length > 0) {
+            modsWithFiles.push(mod);
+            modsWithFilesIdentity.push(identity);
+            sources.push(files);
+        }
+    }
+
+    const modSignature = modSigParts.join('\n');
+    const ignoreSignature = buildIgnoreSignature(settings);
+    const cached = lastConflictResult;
+    if (
+        cached &&
+        cached.deadlockPath === deadlockPath &&
+        cached.modSignature === modSignature &&
+        cached.ignoreSignature === ignoreSignature &&
+        cached.sources.length === sources.length &&
+        sources.every((files, i) => files === cached.sources[i])
+    ) {
+        return cached.conflicts.slice();
+    }
+
+    const conflicts: ModConflict[] = [];
 
     // Priority conflicts (same pak number). Track which pairs are already
     // reported so the later file-conflict pass skips them in O(1).
@@ -256,18 +408,14 @@ export async function detectConflicts(deadlockPath: string): Promise<ModConflict
     const markReported = (a: Mod, b: Mod) => reportedPairs.add(conflictPairKey(a.id, b.id));
     const wasReported = (a: Mod, b: Mod) => reportedPairs.has(conflictPairKey(a.id, b.id));
 
-    // A pakNN load-order slot only collides WITHIN a single addon folder: base
-    // citadel/addons/pak05 and an overflow citadel/addons1/pak05 are mounted via
-    // separate SearchPaths, so they are NOT a real priority conflict (each folder
-    // has its own pak01-pak99 namespace, Model A). Group by (folder, pakNN), not
-    // raw pakNN. The folder comes from metaKey: bare filename (no slash) = base
-    // addons, `addonsN/<file>` = overflow folder N.
-    const priorityMap = new Map<string, Mod[]>();
-    for (const mod of enabledMods) {
+    const priorityMap = new Map<string, Array<{ mod: Mod; identity: string }>>();
+    for (let i = 0; i < enabledMods.length; i++) {
+        const mod = enabledMods[i];
         const key = `${folderOf(mod)}#${mod.priority}`;
-        const existing = priorityMap.get(key) || [];
-        existing.push(mod);
-        priorityMap.set(key, existing);
+        const existing = priorityMap.get(key);
+        const entry = { mod, identity: identityByIndex[i] };
+        if (existing) existing.push(entry);
+        else priorityMap.set(key, [entry]);
     }
 
     for (const modsWithPriority of priorityMap.values()) {
@@ -276,55 +424,27 @@ export async function detectConflicts(deadlockPath: string): Promise<ModConflict
                 for (let j = i + 1; j < modsWithPriority.length; j++) {
                     const a = modsWithPriority[i];
                     const b = modsWithPriority[j];
-                    conflicts.push(createConflict(a, b, 'priority', priorityConflictDetail(a)));
-                    markReported(a, b);
+                    conflicts.push(createConflict(a.mod, b.mod, a.identity, b.identity, 'priority', priorityConflictDetail(a.mod)));
+                    markReported(a.mod, b.mod);
                 }
             }
         }
     }
 
-    // Parse VPK file lists. Cache misses are parsed concurrently across the
-    // worker pool instead of sequentially on the main process, which is what
-    // used to pin the event loop for hundreds of ms on a cold cache.
-    const parsedVpks = await parseVpkDirectoriesAsync(
-        enabledMods.map((mod) => mod.path),
-        { stats: vpkStats }
-    );
-    const modFileLists = new Map<string, string[]>();
-    for (const mod of enabledMods) {
-        const files = parsedVpks.get(mod.path);
-        if (files && files.length > 0) {
-            modFileLists.set(mod.id, files);
-        }
-    }
-
-    // Load settings once for both per-file (in-loop) and whole-pair (end)
-    // filtering. Per-file ignores are keyed by the same stable identity pair
-    // key as whole-pair ignores, so resolve each enabled mod's identity up
-    // front and reuse it.
-    const settings = loadSettings();
     const ignoredFilesByKey = new Map<string, Set<string>>();
     for (const [key, files] of Object.entries(settings.ignoredConflictFiles ?? {})) {
         if (Array.isArray(files) && files.length > 0) {
             ignoredFilesByKey.set(key, new Set(files));
         }
     }
-    // Globally ignored paths: never count as a conflict for any pair (the
-    // user-curated companion to the built-in IGNORED_CONFLICT_PATHS filter).
     const globalIgnored = new Set(settings.ignoredConflictFilesGlobal ?? []);
-    const identityById = new Map<string, string>();
-    for (const mod of enabledMods) {
-        identityById.set(mod.id, modConflictIdentity(mod));
-    }
 
     // Index file owners instead of walking every file for every possible pair.
-    // Emit pairs in the original mod order, and paths in mod A's directory
-    // order, including when mod B lists those paths in a different order.
-    const modsWithFiles = enabledMods.filter(m => modFileLists.has(m.id));
-    const index = conflictFileIndex(modsWithFiles.map((mod) => modFileLists.get(mod.id)!));
+    const index = conflictFileIndex(sources);
 
     for (let i = 0; i < modsWithFiles.length; i++) {
         const modA = modsWithFiles[i];
+        const identityA = modsWithFilesIdentity[i];
         const overlapsByMod = new Map<number, string[]>();
         for (const file of index.filesByMod[i]) {
             if (globalIgnored.has(file)) continue;
@@ -341,14 +461,8 @@ export async function detectConflicts(deadlockPath: string): Promise<ModConflict
             const overlapping = overlapsByMod.get(j)!;
 
             if (overlapping.length > 0) {
-                // Subtract any individually ignored files for this pair. If
-                // every overlapping file has been dismissed the pair is no
-                // longer a conflict at all, so it drops out like a whole-pair
-                // ignore.
-                const ignoreKey = conflictPairKey(
-                    identityById.get(modA.id)!,
-                    identityById.get(modB.id)!
-                );
+                const identityB = modsWithFilesIdentity[j];
+                const ignoreKey = conflictPairKey(identityA, identityB);
                 const ignoredForPair = ignoredFilesByKey.get(ignoreKey);
                 const remaining = ignoredForPair
                     ? overlapping.filter((file) => !ignoredForPair.has(file))
@@ -358,6 +472,8 @@ export async function detectConflicts(deadlockPath: string): Promise<ModConflict
                     conflicts.push(createConflict(
                         modA,
                         modB,
+                        identityA,
+                        identityB,
                         'file',
                         fileConflictDetail(remaining),
                         remaining
@@ -368,15 +484,7 @@ export async function detectConflicts(deadlockPath: string): Promise<ModConflict
         }
     }
 
-    // Strip out any pairs the user has explicitly dismissed. We do this at
-    // the end rather than inside the loops so the ignored list stays a clean
-    // post-filter: easy to reason about and easy to disable later.
-    if (settings.ignoreConflictsByDefault) {
-        return [];
-    }
     const ignored = new Set(settings.ignoredConflicts ?? []);
-    // Mods the user has dismissed wholesale: drop every conflict that involves
-    // one, against any other mod. Matched on the stable per-mod identity.
     const ignoredMods = new Set(settings.ignoredConflictMods ?? []);
     const filtered = conflicts.filter((c) =>
         !ignored.has(c.ignoreKey) &&
@@ -385,11 +493,19 @@ export async function detectConflicts(deadlockPath: string): Promise<ModConflict
         !ignoredMods.has(c.modBIdentity)
     );
 
+    lastConflictResult = {
+        deadlockPath,
+        modSignature,
+        ignoreSignature,
+        sources,
+        conflicts: filtered,
+    };
+
     console.log(
         `[detectConflicts] enabled=${enabledMods.length} ` +
         `pairs=${filtered.length} ` +
         `vpkCache=${vpkStats.hits}/${vpkStats.hits + vpkStats.misses} ` +
         `took=${Date.now() - scanStart}ms`
     );
-    return filtered;
+    return filtered.slice();
 }

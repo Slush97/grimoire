@@ -31,10 +31,34 @@ export function formatRelativeDate(iso: string): string {
     return t('common.relativeTime.yearsAgo', { count: years });
 }
 
+const absoluteDateFormatters = new Map<string, Intl.DateTimeFormat>();
+
+function getAbsoluteDateFormatter(locale: string): Intl.DateTimeFormat {
+    let formatter = absoluteDateFormatters.get(locale);
+    if (!formatter) {
+        formatter = new Intl.DateTimeFormat(locale || undefined, {
+            year: 'numeric',
+            month: 'numeric',
+            day: 'numeric',
+            hour: 'numeric',
+            minute: '2-digit',
+            second: '2-digit',
+        });
+        absoluteDateFormatters.set(locale, formatter);
+    }
+    return formatter;
+}
+
 export function formatAbsoluteDate(iso: string): string {
-    const d = new Date(iso);
-    if (Number.isNaN(d.getTime())) return '';
+    const ms = Date.parse(iso);
+    if (!Number.isFinite(ms)) return '';
     // Format with the active UI language so the tooltip's month/day order and
-    // separators match the user's locale, not the OS default.
-    return d.toLocaleString(i18n.language || undefined);
+    // separators match the user's locale, not the OS default. Reuse cached
+    // Intl.DateTimeFormat instances to avoid constructing one per card render.
+    const locale = i18n.language || '';
+    try {
+        return getAbsoluteDateFormatter(locale).format(ms);
+    } catch {
+        return new Date(ms).toLocaleString(locale || undefined);
+    }
 }

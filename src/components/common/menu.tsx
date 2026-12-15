@@ -1,4 +1,5 @@
 import { createContext, useContext, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 import * as RadixContextMenu from '@radix-ui/react-context-menu';
 import * as RadixDropdownMenu from '@radix-ui/react-dropdown-menu';
 import { Check, Minus, ChevronRight, type LucideIcon } from 'lucide-react';
@@ -80,6 +81,36 @@ export function MenuTrigger({ children, ...props }: MenuTriggerProps) {
   const { ns } = useMenuImpl();
   const Trigger = ns.Trigger;
   return <Trigger {...props}>{children}</Trigger>;
+}
+
+/**
+ * Viewport-level menu anchor portaled to document.body so viewport coordinates
+ * (clientX/clientY or getBoundingClientRect) never get shifted by CSS
+ * `contain: layout` or `transform` containing blocks on ancestor cards/rows.
+ */
+export function MenuViewportAnchor({
+  x,
+  y,
+  width = 0,
+  height = 0,
+}: {
+  x: number;
+  y: number;
+  width?: number;
+  height?: number;
+}) {
+  if (typeof document === 'undefined') return null;
+  return createPortal(
+    <MenuTrigger asChild>
+      <span
+        aria-hidden
+        data-menu-viewport-anchor=""
+        className="pointer-events-none fixed"
+        style={{ left: x, top: y, width, height }}
+      />
+    </MenuTrigger>,
+    document.body,
+  );
 }
 
 const MENU_SURFACE_BASE_CLASS =
