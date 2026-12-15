@@ -1366,6 +1366,9 @@ export interface AppSettings {
    *  nothing identifying. Off by default (it sends data outward, so it stays
    *  a deliberate choice). */
   contributeMatchSalts: boolean;
+  /** GameBanana mirror (`filecacheNN`) the user chose for downloads. Unset or
+   *  null means automatic selection. */
+  gameBananaFileServer?: string | null;
   /** Deadworks custom-server browser: list + join community dedicated servers. */
   experimentalDeadworksServers?: boolean;
   /** Foundry: in-app asset workshop. Browse the game's own asset catalog

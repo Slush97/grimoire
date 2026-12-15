@@ -21,10 +21,14 @@ export interface GameBananaFileServerSelector {
         canonicalUrl: string,
         signal?: AbortSignal,
         assignedHost?: string,
+        chosenServer?: string | null,
     ): Promise<string[]>;
     getDiagnostics(signal?: AbortSignal): Promise<GameBananaFileServerDiagnostics>;
     refreshCache(signal?: AbortSignal): Promise<GameBananaFileServerDiagnostics>;
-    testServers(signal?: AbortSignal): Promise<GameBananaFileServerDiagnostics>;
+    testServers(
+        signal?: AbortSignal,
+        chosenServer?: string | null,
+    ): Promise<GameBananaFileServerDiagnostics>;
 }
 
 export interface GameBananaFileServerSelectorDependencies {
@@ -322,7 +326,6 @@ async function probeWithRange(
     const onAbort = () => controller.abort(signal?.reason);
     signal?.addEventListener('abort', onAbort, { once: true });
     const timer = setTimeout(() => controller.abort(), dependencies.probeTimeoutMs);
-    const startedAt = dependencies.now();
 
     try {
         const response = await dependencies.fetchImpl(url, {
@@ -352,10 +355,15 @@ async function probeWithRange(
             return null;
         }
 
+        // Time the body only. Connection setup and time to first byte take about
+        // half of a 256 KB probe and measure latency, not download speed.
+        // The probe timeout above still covers the whole request.
+        const startedAt = dependencies.now();
         const bytes = await readBoundedBody(response, dependencies.probeBytes);
         const elapsedMs = dependencies.now() - startedAt;
-        if (bytes === null || bytes !== expectedBytes || elapsedMs <= 0) return null;
-        return (bytes * 1_000) / elapsedMs;
+        if (bytes === null || bytes !== expectedBytes || elapsedMs < 0) return null;
+        // A buffered body can finish inside one clock tick; count it as 1 ms.
+        return (bytes * 1_000) / Math.max(elapsedMs, 1);
     } catch {
         throwIfAborted(signal);
         return null;
@@ -446,6 +454,9 @@ export function createGameBananaFileServerSelector(
             ...(lastLocalProbe?.preferredServer
                 ? { preferredServer: lastLocalProbe.preferredServer }
                 : {}),
+            servers: (cachedDirectory?.servers.map(({ name }) => name) ?? []).sort((left, right) =>
+                left.localeCompare(right, undefined, { numeric: true }),
+            ),
             needsProbe: cachedOrder === null,
             ...(lastLocalProbe ? { localProbeCheckedAt: lastLocalProbe.testedAt } : {}),
             testedServers:
@@ -464,12 +475,18 @@ export function createGameBananaFileServerSelector(
         canonicalUrl: string,
         signal?: AbortSignal,
         assignedHost?: string,
+        chosenServer?: string | null,
     ): Promise<string[]> {
         const source = normalizedCanonicalUrl(canonicalUrl);
         const assignedName =
             assignedHost && FILESERVER_HOST_PATTERN.test(assignedHost)
                 ? assignedHost.slice(0, assignedHost.indexOf('.'))
                 : null;
+        // A user-chosen mirror skips the probe. It may not host this file, so
+        // GameBanana's assigned mirror and its own route stay as fallbacks.
+        if (chosenServer && FILESERVER_NAME_PATTERN.test(chosenServer)) {
+            return candidateUrls([chosenServer], assignedName, source);
+        }
         if (refreshInFlight) {
             await waitForWithSignal(refreshInFlight, signal);
             throwIfAborted(signal);
@@ -551,7 +568,10 @@ export function createGameBananaFileServerSelector(
             proxyGeneration += 1;
         },
         getCandidates,
-        testServers(signal?: AbortSignal): Promise<GameBananaFileServerDiagnostics> {
+        testServers(
+            signal?: AbortSignal,
+            chosenServer?: string | null,
+        ): Promise<GameBananaFileServerDiagnostics> {
             if (testInFlight) return testInFlight;
             testInFlight = (async () => {
                 const initialGeneration = proxyGeneration;
@@ -574,6 +594,30 @@ export function createGameBananaFileServerSelector(
                     lastLocalProbe = previousProbe;
                     routingGeneration += 1;
                     throw new Error('No download servers passed the speed test');
+                }
+                // A chosen mirror outside the automatic top three is measured too,
+                // so the card can show its speed. It does not change the ranking.
+                if (
+                    chosenServer
+                    && FILESERVER_NAME_PATTERN.test(chosenServer)
+                    && !completedProbe.results.some(({ server }) => server === chosenServer)
+                ) {
+                    let bytesPerSecond: number | null;
+                    try {
+                        bytesPerSecond = await probeCandidate(
+                            directUrl(chosenServer, new URL(source.url)),
+                            signal,
+                        );
+                    } catch {
+                        throwIfAborted(signal);
+                        bytesPerSecond = null;
+                    }
+                    if (lastLocalProbe === completedProbe) {
+                        lastLocalProbe = {
+                            ...completedProbe,
+                            results: [...completedProbe.results, { server: chosenServer, bytesPerSecond }],
+                        };
+                    }
                 }
                 return diagnosticsSnapshot();
             })().finally(() => {

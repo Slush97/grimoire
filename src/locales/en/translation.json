@@ -737,6 +737,7 @@
     "reorder": "Reorder {{name}}",
     "reorderFailed": "Could not change the download order.",
     "serverAutomatic": "Automatic · {{server}}",
+    "serverChosen": "Chosen · {{server}}",
     "serverSwitching": "Switching from {{server}}…",
     "showDetails": "Show download details",
     "slowDownload": "Downloads are running slowly (under {{speed}}). This is most likely GameBanana's servers under heavy load or your internet provider."
@@ -1260,6 +1261,8 @@
     "downloadServers": {
       "title": "Download servers",
       "automatic": "Automatic",
+      "choiceLabel": "Download server",
+      "chosen": "Chosen server",
       "healthHealthy": "Healthy",
       "healthDegraded": "Degraded",
       "healthUnavailable": "Unavailable",

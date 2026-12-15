@@ -48,6 +48,7 @@ describe('gameBananaFileServerSelector', () => {
             totalServers: 3,
             directoryCheckedAt: 1_000,
             directoryExpiresAt: 721_000,
+            servers: ['filecache44', 'filecache45'],
             needsProbe: true,
             testedServers: [],
         });
@@ -88,6 +89,7 @@ describe('gameBananaFileServerSelector', () => {
             directoryCheckedAt: 2_000,
             directoryExpiresAt: 722_000,
             preferredServer: 'filecache44',
+            servers: ['filecache42', 'filecache43', 'filecache44', 'filecache45'],
             needsProbe: false,
             localProbeCheckedAt: 2_000,
             testedServers: [
@@ -153,6 +155,43 @@ describe('gameBananaFileServerSelector', () => {
             'https://filecache44.gamebanana.com/tools/grimoire.exe',
             'https://filecache43.gamebanana.com/tools/grimoire.exe',
         ]);
+    });
+
+    it('also measures a chosen server outside the top three without changing the ranking', async () => {
+        const fetchImpl = vi.fn(async (input: string | URL | Request) => {
+            const url = String(input);
+            if (url.includes('/Util/Fileservers')) {
+                return directoryResponse([
+                    server('filecache45', 500),
+                    server('filecache44', 400),
+                    server('filecache43', 300),
+                    server('filecache20', 100),
+                ]);
+            }
+            if (url.includes('/Tool/22583')) {
+                return Response.json({ _aFiles: [{ _sDownloadUrl: 'https://gamebanana.com/dl/200' }] });
+            }
+            return new Response(null, {
+                status: 302,
+                headers: { Location: 'https://files.gamebanana.com/tools/grimoire.exe' },
+            });
+        });
+        const probeCandidate = vi.fn(async (url: string) => (url.includes('filecache20') ? 9_000 : 1_000));
+        const selector = createGameBananaFileServerSelector({ fetchImpl, probeCandidate });
+
+        const result = await selector.testServers(undefined, 'filecache20');
+        expect(result.testedServers).toContainEqual({
+            server: 'filecache20',
+            bytesPerSecond: 9_000,
+            available: true,
+        });
+        expect(result.testedServers).toHaveLength(4);
+        expect(result.preferredServer).not.toBe('filecache20');
+        expect(probeCandidate).toHaveBeenCalledTimes(4);
+
+        probeCandidate.mockClear();
+        await selector.testServers(undefined, 'filecache45');
+        expect(probeCandidate).toHaveBeenCalledTimes(3);
     });
 
     it('retests servers on every explicit request instead of reusing the cached ranking', async () => {
@@ -479,6 +518,7 @@ describe('gameBananaFileServerSelector', () => {
             status: 'unavailable',
             availableServers: 0,
             totalServers: 0,
+            servers: [],
             needsProbe: true,
             testedServers: [],
             error: 'offline',
@@ -608,6 +648,38 @@ describe('gameBananaFileServerSelector', () => {
         expect(probeCandidate).toHaveBeenCalledTimes(6);
     });
 
+    it('puts a user-chosen mirror first without probing, keeping GameBanana fallbacks', async () => {
+        const fetchImpl = vi.fn(async () => directoryResponse([server('filecache45', 500)]));
+        const probeCandidate = vi.fn(async () => 1_000);
+        const selector = createGameBananaFileServerSelector({ fetchImpl, probeCandidate });
+
+        await expect(
+            selector.getCandidates(canonicalUrl, undefined, 'filecache38.gamebanana.com', 'filecache47'),
+        ).resolves.toEqual([
+            'https://filecache47.gamebanana.com/mods/uhd_08_07_2.zip?token=public',
+            'https://filecache38.gamebanana.com/mods/uhd_08_07_2.zip?token=public',
+            'https://files.gamebanana.com/mods/uhd_08_07_2.zip?token=public',
+        ]);
+        expect(probeCandidate).not.toHaveBeenCalled();
+        expect(fetchImpl).not.toHaveBeenCalled();
+    });
+
+    it('ignores a chosen server that is not a GameBanana mirror name', async () => {
+        const probeCandidate = vi.fn(async () => 1_000);
+        const selector = createGameBananaFileServerSelector({
+            fetchImpl: async () => directoryResponse([server('filecache45', 500)]),
+            probeCandidate,
+        });
+
+        await expect(
+            selector.getCandidates(canonicalUrl, undefined, undefined, 'evil.example.com/x'),
+        ).resolves.toEqual([
+            'https://filecache45.gamebanana.com/mods/uhd_08_07_2.zip?token=public',
+            'https://files.gamebanana.com/mods/uhd_08_07_2.zip?token=public',
+        ]);
+        expect(probeCandidate).toHaveBeenCalledTimes(1);
+    });
+
     it('falls back to the canonical URL when the directory is unavailable', async () => {
         const selector = createGameBananaFileServerSelector({
             fetchImpl: async () => {
@@ -654,6 +726,30 @@ describe('gameBananaFileServerSelector', () => {
             expect(init?.redirect).toBe('manual');
             expect(init?.signal).toBeInstanceOf(AbortSignal);
         }
+    });
+
+    it('times only the probe body, not connection setup', async () => {
+        let clock = 0;
+        const fetchImpl = vi.fn(async (input: string | URL | Request) => {
+            const url = input.toString();
+            if (url.includes('/apiv11/')) return directoryResponse([server('filecache45', 500)]);
+            clock += 1_000; // a slow handshake before the first byte
+            return new Response(new Uint8Array(16), {
+                status: 206,
+                headers: { 'Content-Range': 'bytes 0-15/1000', 'Content-Length': '16' },
+            });
+        });
+        const selector = createGameBananaFileServerSelector({
+            fetchImpl,
+            now: () => (clock += 10),
+        });
+
+        await selector.getCandidates(canonicalUrl);
+
+        // 16 bytes over the 10 ms body read, not the 1,010 ms including the handshake.
+        await expect(selector.getDiagnostics()).resolves.toMatchObject({
+            testedServers: [{ server: 'filecache45', bytesPerSecond: 1_600, available: true }],
+        });
     });
 
     it('rejects oversized or dishonest probe bodies without buffering past the cap', async () => {

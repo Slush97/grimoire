@@ -59,7 +59,7 @@ describe('downloadFile GameBanana fileserver handoff', () => {
             checkpoint, pauseSignal: pause.signal,
         });
         await expect(options().resolveRedirectCandidates!(chosen, options().signal)).resolves.toEqual([fastest, second, chosen]);
-        expect(selectorMocks.getCandidates).toHaveBeenCalledExactlyOnceWith(canonical, expect.any(AbortSignal), 'filecache20.gamebanana.com');
+        expect(selectorMocks.getCandidates).toHaveBeenCalledExactlyOnceWith(canonical, expect.any(AbortSignal), 'filecache20.gamebanana.com', undefined);
         await expect(options().resolveRedirectCandidates!(route, options().signal)).resolves.toBeUndefined();
     });
 
