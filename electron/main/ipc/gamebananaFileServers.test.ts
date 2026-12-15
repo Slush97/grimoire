@@ -18,6 +18,9 @@ vi.mock('electron', () => ({
 vi.mock('../services/gamebananaFileServers', () => ({
     gameBananaFileServerSelector: selectorMocks,
 }));
+vi.mock('../services/settings', () => ({
+    loadSettings: () => ({ gameBananaFileServer: 'filecache47' }),
+}));
 
 import './gamebananaFileServers';
 
@@ -59,6 +62,7 @@ describe('GameBanana fileserver diagnostics IPC', () => {
         });
         expect(selectorMocks.getDiagnostics).toHaveBeenCalledWith();
         expect(selectorMocks.refreshCache).toHaveBeenCalledWith();
-        expect(selectorMocks.testServers).toHaveBeenCalledWith();
+        // The chosen server comes from saved settings, never from the renderer call.
+        expect(selectorMocks.testServers).toHaveBeenCalledWith(undefined, 'filecache47');
     });
 });

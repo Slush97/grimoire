@@ -227,7 +227,7 @@ export default function MaintenanceSection() {
         key={downloadRouteVersion}
         chosenServer={settings?.gameBananaFileServer}
         onChosenServerChange={settings
-          ? (server) => void saveSettings({ ...settings, gameBananaFileServer: server })
+          ? (server) => saveSettings({ ...settings, gameBananaFileServer: server })
           : undefined}
       /></FilterItem>
       <FilterItem id="settings-download-proxy"><DownloadProxyCard onSaved={() => setDownloadRouteVersion((version) => version + 1)} /></FilterItem>

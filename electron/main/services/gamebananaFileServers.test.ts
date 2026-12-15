@@ -157,6 +157,43 @@ describe('gameBananaFileServerSelector', () => {
         ]);
     });
 
+    it('also measures a chosen server outside the top three without changing the ranking', async () => {
+        const fetchImpl = vi.fn(async (input: string | URL | Request) => {
+            const url = String(input);
+            if (url.includes('/Util/Fileservers')) {
+                return directoryResponse([
+                    server('filecache45', 500),
+                    server('filecache44', 400),
+                    server('filecache43', 300),
+                    server('filecache20', 100),
+                ]);
+            }
+            if (url.includes('/Tool/22583')) {
+                return Response.json({ _aFiles: [{ _sDownloadUrl: 'https://gamebanana.com/dl/200' }] });
+            }
+            return new Response(null, {
+                status: 302,
+                headers: { Location: 'https://files.gamebanana.com/tools/grimoire.exe' },
+            });
+        });
+        const probeCandidate = vi.fn(async (url: string) => (url.includes('filecache20') ? 9_000 : 1_000));
+        const selector = createGameBananaFileServerSelector({ fetchImpl, probeCandidate });
+
+        const result = await selector.testServers(undefined, 'filecache20');
+        expect(result.testedServers).toContainEqual({
+            server: 'filecache20',
+            bytesPerSecond: 9_000,
+            available: true,
+        });
+        expect(result.testedServers).toHaveLength(4);
+        expect(result.preferredServer).not.toBe('filecache20');
+        expect(probeCandidate).toHaveBeenCalledTimes(4);
+
+        probeCandidate.mockClear();
+        await selector.testServers(undefined, 'filecache45');
+        expect(probeCandidate).toHaveBeenCalledTimes(3);
+    });
+
     it('retests servers on every explicit request instead of reusing the cached ranking', async () => {
         const fetchImpl = vi.fn(async (input: string | URL | Request) => {
             const url = String(input);

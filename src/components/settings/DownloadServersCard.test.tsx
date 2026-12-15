@@ -126,7 +126,15 @@ describe('DownloadServersCard', () => {
       needsProbe: false,
       testedServers: [],
     };
-    const onChosenServerChange = vi.fn();
+    let finishSave!: () => void;
+    const onChosenServerChange = vi.fn(() => new Promise<void>((resolve) => {
+      finishSave = resolve;
+    }));
+    testServers.mockResolvedValueOnce({
+      ...diagnostics,
+      localProbeCheckedAt: Date.now(),
+      testedServers: [{ server: 'filecache47', bytesPerSecond: 24 * 1024 * 1024, available: true }],
+    });
     getDiagnostics.mockResolvedValueOnce(diagnostics);
     await act(async () => {
       root.render(<DownloadServersCard onChosenServerChange={onChosenServerChange} />);
@@ -140,13 +148,19 @@ describe('DownloadServersCard', () => {
       .find((element) => element.textContent === 'filecache47') as HTMLElement;
     act(() => option.click());
     expect(onChosenServerChange).toHaveBeenCalledWith('filecache47');
+    // The test reads the saved choice, so it must not start before the save lands.
+    expect(testServers).not.toHaveBeenCalled();
 
     await act(async () => {
+      finishSave();
       root.render(<DownloadServersCard chosenServer="filecache47" onChosenServerChange={onChosenServerChange} />);
       await Promise.resolve();
+      await Promise.resolve();
     });
+    expect(testServers).toHaveBeenCalledTimes(1);
     expect(host.textContent).toContain('Chosen server');
     expect(host.querySelector('dd[title]')?.getAttribute('title')).toBe('filecache47');
+    expect(host.textContent).toContain('24.0 MB/s');
   });
 
   it('tests server speed on demand and shows the measured winner', async () => {

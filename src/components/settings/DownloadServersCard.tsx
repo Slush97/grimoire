@@ -60,7 +60,7 @@ function formatSpeed(bytesPerSecond: number | undefined, availableLabel: string)
 interface DownloadServersCardProps {
   /** Mirror the user chose; null or undefined means automatic selection. */
   chosenServer?: string | null;
-  onChosenServerChange?: (server: string | null) => void;
+  onChosenServerChange?: (server: string | null) => void | Promise<void>;
 }
 
 export default function DownloadServersCard({
@@ -115,6 +115,14 @@ export default function DownloadServersCard({
       setIsTesting(false);
     }
   }, [downloadActive]);
+
+  // Measure a newly chosen server so its speed shows under "Chosen server".
+  // The test reads the saved choice, so it waits for the save to finish.
+  const chooseServer = useCallback(async (server: string | null) => {
+    if (!onChosenServerChange) return;
+    await onChosenServerChange(server);
+    if (server) await testServers();
+  }, [onChosenServerChange, testServers]);
 
   useEffect(() => {
     let active = true;
@@ -235,7 +243,8 @@ export default function DownloadServersCard({
           size="sm"
           value={chosenServer ?? ''}
           options={serverOptions}
-          onChange={(value) => onChosenServerChange(value || null)}
+          onChange={(value) => void chooseServer(value || null)}
+          disabled={isTesting}
           ariaLabel={t('settings.downloadServers.choiceLabel', { defaultValue: 'Download server' })}
         />
       ) : (
