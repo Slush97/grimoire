@@ -61,13 +61,22 @@ describe('download proxy transport', () => {
             if (request.url === '/redirect') { response.writeHead(302, { Location: '/file' }).end(); return; }
             if (request.url === '/hang') { response.writeHead(200); response.write('partial'); return; }
             const start = Number(request.headers.range?.match(/bytes=(\d+)-/)?.[1] ?? 0);
+            if (request.url === '/partial') {
+                if (start > 0) {
+                    response.writeHead(503).end();
+                    return;
+                }
+                response.writeHead(200, { 'Content-Length': body.length, ETag: '"same-file"' });
+                response.write(body.subarray(0, 64));
+                setTimeout(() => response.destroy(), 10);
+                return;
+            }
             response.writeHead(start ? 206 : 200, {
                 'Content-Length': body.length - start,
                 ETag: '"same-file"',
                 ...(start ? { 'Content-Range': `bytes ${start}-${body.length - 1}/${body.length}` } : {}),
             });
-            if (request.url === '/partial') response.end(body.subarray(0, 64));
-            else response.end(body.subarray(start));
+            response.end(body.subarray(start));
         });
         originPort = await listen(origin);
     });
@@ -87,7 +96,7 @@ describe('download proxy transport', () => {
             onProgress: () => undefined,
         });
         expect(readFileSync(destination)).toEqual(body);
-        expect(connects).toHaveLength(2);
+        expect(connects).toHaveLength(3);
         expect(auth).toBe(`Basic ${Buffer.from('user:pass').toString('base64')}`);
         agent.destroy();
     });
