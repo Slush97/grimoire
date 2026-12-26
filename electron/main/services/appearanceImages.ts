@@ -1,15 +1,14 @@
 /**
- * Custom launcher / sidebar background images (issue: unify launcher backgrounds).
+ * Custom launcher / sidebar background images and app wallpaper media.
  *
- * The user can give any of four Sidebar surfaces (the Launch Modded button, the
- * Launch Vanilla button, the active-tab highlight, and the preview-volume popup)
- * a custom uploaded image instead of the built-in art or a hero render. This
- * service owns those uploads: it stores the bytes locally so the app stays
+ * The user can give Sidebar surfaces and the global app wallpaper a custom
+ * uploaded image instead of the built-in art or a hero render. This service
+ * owns those uploads: it stores the bytes locally so the app stays
  * offline-capable and hands them back as base64 data URLs (CSP already allows
  * `data:` in img-src).
  *
- * The *choice* per surface (default / hero / custom / none) lives in AppSettings
- * (`appearanceBackgrounds`); this service only stores the custom image bytes.
+ * Sidebar art choices (default / hero / custom / none) live in AppSettings
+ * (`appearanceBackgrounds`); this service stores the uploaded image bytes.
  *
  * Layout: userData/appearance-backgrounds/<surface>.<ext>      (baked override)
  *         userData/appearance-backgrounds/sources/<surface>.<ext> + meta.json
@@ -18,14 +17,14 @@
  * The crop editor bakes the framed image client-side; we store that as the baked
  * override AND keep the original source + a normalized crop rect so the editor can
  * be reopened on the exact framing. This mirrors lockerModImages.ts, but keyed by
- * the four fixed surface ids instead of per-skin keys (so it's a sibling, not a
- * fourth Locker variant).
+ * the fixed appearance keys instead of per-skin keys (so it's a sibling, not a
+ * Locker variant).
  */
 import { promises as fs } from 'fs';
 import { existsSync } from 'fs';
 import { join, extname, basename } from 'path';
 import { app } from 'electron';
-import type { AppearanceSurface } from '../../../src/types/mod';
+import type { AppearanceSurface, AppearanceImageKey } from '../../../src/types/mod';
 import type { CropRect } from './lockerModImages';
 
 const MIME_BY_EXT: Record<string, string> = {
@@ -34,6 +33,8 @@ const MIME_BY_EXT: Record<string, string> = {
     '.jpeg': 'image/jpeg',
     '.gif': 'image/gif',
     '.webp': 'image/webp',
+    '.mp4': 'video/mp4',
+    '.webm': 'video/webm',
 };
 
 const EXT_BY_MIME: Record<string, string> = {
@@ -41,18 +42,21 @@ const EXT_BY_MIME: Record<string, string> = {
     'image/jpeg': '.jpg',
     'image/gif': '.gif',
     'image/webp': '.webp',
+    'video/mp4': '.mp4',
+    'video/webm': '.webm',
 };
 
 /** The four valid surface ids, guarded so a malformed renderer call can never
  *  write outside the expected filenames. */
-const SURFACES: readonly AppearanceSurface[] = [
+const SURFACES: readonly AppearanceImageKey[] = [
     'launchModded',
     'launchVanilla',
     'activeTab',
     'volume',
+    'wallpaper',
 ];
 
-function isSurface(value: string): value is AppearanceSurface {
+function isSurface(value: string): value is AppearanceImageKey {
     return (SURFACES as readonly string[]).includes(value);
 }
 
@@ -121,7 +125,7 @@ async function clearKey(dir: string, stem: string): Promise<void> {
     );
 }
 
-type FlagsFile = Partial<Record<AppearanceSurface, { crop?: CropRect }>>;
+type FlagsFile = Partial<Record<AppearanceImageKey, { crop?: CropRect }>>;
 
 async function readFlags(): Promise<FlagsFile> {
     try {
@@ -138,12 +142,12 @@ async function writeFlags(flags: FlagsFile): Promise<void> {
     await fs.writeFile(metaPath(), JSON.stringify(flags), 'utf8');
 }
 
-/** All stored baked overrides as { surface -> data URL }. */
-export async function getAppearanceImages(): Promise<Partial<Record<AppearanceSurface, string>>> {
+/** All stored baked overrides as { surface -> image/video data URL }. */
+export async function getAppearanceImages(): Promise<Partial<Record<AppearanceImageKey, string>>> {
     const dir = rootDir();
     if (!existsSync(dir)) return {};
     const entries = await fs.readdir(dir);
-    const out: Partial<Record<AppearanceSurface, string>> = {};
+    const out: Partial<Record<AppearanceImageKey, string>> = {};
     for (const name of entries) {
         const ext = extname(name).toLowerCase();
         if (!MIME_BY_EXT[ext]) continue;
@@ -158,10 +162,10 @@ export async function getAppearanceImages(): Promise<Partial<Record<AppearanceSu
     return out;
 }
 
-/** Store `source` (a `data:` URL) as the baked override for `surface`, replacing
+/** Store `source` (an image/video `data:` URL) as the baked override for `surface`, replacing
  *  any existing one. Returns the new data URL. */
 export async function setAppearanceImage(
-    surface: AppearanceSurface,
+    surface: AppearanceImageKey,
     source: string
 ): Promise<string> {
     if (!isSurface(surface)) throw new Error(`Unknown appearance surface: ${surface}`);
@@ -176,7 +180,7 @@ export async function setAppearanceImage(
 
 /** Remove the baked override, the stored original source, and the crop rect for
  *  `surface` (called when the surface switches away from `custom`). */
-export async function removeAppearanceImage(surface: AppearanceSurface): Promise<void> {
+export async function removeAppearanceImage(surface: AppearanceImageKey): Promise<void> {
     if (!isSurface(surface)) return;
     await clearKey(rootDir(), surface);
     await clearKey(sourcesDir(), surface);

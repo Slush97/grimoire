@@ -52,6 +52,7 @@ import type {
     LockerClearScope,
     SoulImportStatus,
     AppearanceSurface,
+    AppearanceImageKey,
 } from './mod';
 import type {
     GameBananaModsResponse,
@@ -1231,9 +1232,9 @@ export interface ElectronAPI {
      *  backgrounds). Map is { surface -> data URL } of baked overrides; `source`
      *  is a `data:` URL. The *choice* per surface lives in AppSettings
      *  (`appearanceBackgrounds`); these only store the custom image bytes. */
-    getAppearanceImages: () => Promise<Partial<Record<AppearanceSurface, string>>>;
-    setAppearanceImage: (surface: AppearanceSurface, source: string) => Promise<string>;
-    removeAppearanceImage: (surface: AppearanceSurface) => Promise<void>;
+    getAppearanceImages: () => Promise<Partial<Record<AppearanceImageKey, string>>>;
+    setAppearanceImage: (surface: AppearanceImageKey, source: string) => Promise<string>;
+    removeAppearanceImage: (surface: AppearanceImageKey) => Promise<void>;
     /** Full-fidelity crop persistence for a custom surface image: the ORIGINAL
      *  source (data URL) + a normalized crop rect, so the crop editor reopens on
      *  the exact framing. Returns null when the surface has no stored edit. */

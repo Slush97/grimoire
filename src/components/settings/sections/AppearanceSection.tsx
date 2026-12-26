@@ -7,6 +7,7 @@ import Tx from '../../translation/Tx';
 import AccentColorPicker from '../AccentColorPicker';
 import BackgroundGradientPicker from '../BackgroundGradientPicker';
 import AppearanceArtSection from '../AppearanceArtSection';
+import WallpaperSection from '../WallpaperSection';
 import LanguageSelector from '../LanguageSelector';
 import ThemePicker from '../ThemePicker';
 
@@ -41,6 +42,10 @@ export default function AppearanceSection() {
         <FilterDivider className="my-5 h-px bg-hl/5" />
 
         <FilterItem id="settings-background"><BackgroundGradientPicker /></FilterItem>
+
+        <FilterDivider className="my-5 h-px bg-hl/5" />
+
+        <WallpaperSection />
 
         <FilterDivider className="my-5 h-px bg-hl/5" />
 

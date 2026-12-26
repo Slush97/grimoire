@@ -63,6 +63,9 @@ const DEFAULT_SETTINGS: AppSettings = {
     unifiedLaunchButton: false,
     sidebarTransparent: false,
     backgroundGradient: null,
+    wallpaperOpacity: 34,
+    wallpaperBlur: 0,
+    wallpaperOverlay: 48,
     customBackgroundGradients: [],
     verboseModTrace: false,
     forgeLocalInstallEnabled: false,
@@ -84,6 +87,11 @@ function normalizeCustomAccentColors(value: unknown): string[] {
 }
 
 /** Same for the user's own background glows, each a pair of hex colors. */
+function normalizeWallpaperNumber(value: unknown, fallback: number, min: number, max: number): number {
+    if (typeof value !== 'number' || !Number.isFinite(value)) return fallback;
+    return Math.min(max, Math.max(min, Math.round(value)));
+}
+
 function normalizeCustomBackgroundGradients(value: unknown): { from: string; to: string }[] {
     if (!Array.isArray(value)) return [];
     const gradients: { from: string; to: string }[] = [];
@@ -214,6 +222,9 @@ function readSettings(): AppSettings {
             ...settings,
             updateChannel: settings.updateChannel === 'nightly' ? 'nightly' : 'stable',
             theme: normalizeTheme(settings.theme, oledMode),
+            wallpaperOpacity: normalizeWallpaperNumber(settings.wallpaperOpacity, DEFAULT_SETTINGS.wallpaperOpacity!, 0, 100),
+            wallpaperBlur: normalizeWallpaperNumber(settings.wallpaperBlur, DEFAULT_SETTINGS.wallpaperBlur!, 0, 20),
+            wallpaperOverlay: normalizeWallpaperNumber(settings.wallpaperOverlay, DEFAULT_SETTINGS.wallpaperOverlay!, 0, 85),
             hiddenCreators: normalizeHiddenCreators(settings.hiddenCreators),
             customAccentColors: normalizeCustomAccentColors(settings.customAccentColors),
             customBackgroundGradients: normalizeCustomBackgroundGradients(settings.customBackgroundGradients),

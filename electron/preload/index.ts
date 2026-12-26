@@ -79,7 +79,7 @@ import type {
     LockerImageVariant,
     CropRect,
 } from '../../src/types/electron';
-import type { AppearanceSurface } from '../../src/types/mod';
+import type { AppearanceSurface, AppearanceImageKey } from '../../src/types/mod';
 import type { DeadworksConnectProgress } from '../../src/types/deadworks';
 import type {
     InterchangeDocument,
@@ -436,9 +436,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
         crop: CropRect
     ) => ipcRenderer.invoke('set-locker-mod-image-edit', variant, skinKey, source, crop),
     getAppearanceImages: () => ipcRenderer.invoke('get-appearance-images'),
-    setAppearanceImage: (surface: AppearanceSurface, source: string) =>
+    setAppearanceImage: (surface: AppearanceImageKey, source: string) =>
         ipcRenderer.invoke('set-appearance-image', surface, source),
-    removeAppearanceImage: (surface: AppearanceSurface) =>
+    removeAppearanceImage: (surface: AppearanceImageKey) =>
         ipcRenderer.invoke('remove-appearance-image', surface),
     setAppearanceImageEdit: (surface: AppearanceSurface, source: string, crop: CropRect) =>
         ipcRenderer.invoke('set-appearance-image-edit', surface, source, crop),

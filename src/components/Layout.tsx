@@ -68,6 +68,10 @@ export default function Layout() {
   // even when the user has picked a different accent.
   const accentColor = useAppStore((s) => s.settings?.accentColor);
   const backgroundGradient = useAppStore((s) => s.settings?.backgroundGradient);
+  const wallpaper = useAppStore((s) => s.appearanceImages.wallpaper);
+  const wallpaperOpacity = useAppStore((s) => s.settings?.wallpaperOpacity ?? 34);
+  const wallpaperBlur = useAppStore((s) => s.settings?.wallpaperBlur ?? 0);
+  const wallpaperOverlay = useAppStore((s) => s.settings?.wallpaperOverlay ?? 48);
   const theme = useAppStore((s) => s.settings?.theme);
   const loadStoreSettings = useAppStore((s) => s.loadSettings);
   const loadAppearanceImages = useAppStore((s) => s.loadAppearanceImages);
@@ -318,6 +322,29 @@ export default function Layout() {
 
   return (
     <div className="flex h-screen flex-col">
+      {wallpaper && wallpaperOpacity > 0 && (
+        <>
+          {wallpaper.startsWith('data:video/') ? (
+            <video
+              aria-hidden
+              autoPlay
+              muted
+              loop
+              playsInline
+              className="pointer-events-none fixed -inset-6 z-0 h-[calc(100%+3rem)] w-[calc(100%+3rem)] object-cover"
+              src={wallpaper}
+              style={{ opacity: Math.max(0, Math.min(100, wallpaperOpacity)) / 100, filter: `blur(${Math.max(0, Math.min(20, wallpaperBlur))}px)` }}
+            />
+          ) : (
+            <div
+              aria-hidden
+              className="pointer-events-none fixed -inset-6 z-0"
+              style={{ backgroundImage: `url("${wallpaper}")`, backgroundSize: 'cover', backgroundPosition: 'center', backgroundRepeat: 'no-repeat', opacity: Math.max(0, Math.min(100, wallpaperOpacity)) / 100, filter: `blur(${Math.max(0, Math.min(20, wallpaperBlur))}px)` }}
+            />
+          )}
+          <div aria-hidden className="pointer-events-none fixed inset-0 z-0 bg-black" style={{ opacity: Math.max(0, Math.min(85, wallpaperOverlay)) / 100 }} />
+        </>
+      )}
       {/* Ambient corner glow. Always mounted and driven purely by CSS vars (empty
           when no gradient is picked), so Settings can live-preview a color while
           dragging the picker. `main` stays transparent for it: body already

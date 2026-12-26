@@ -1124,7 +1124,20 @@
           "custom": "Custom image",
           "none": "None"
         },
-        "adjustFraming": "Adjust framing"
+                "adjustFraming": "Adjust framing"
+      },
+      "wallpaper": {
+        "title": "App wallpaper",
+        "description": "Customize the background behind Grimoire's interface.",
+        "hint": "Choose an image or video to use as your app wallpaper.",
+        "choose": "Choose wallpaper",
+        "change": "Change wallpaper",
+        "remove": "Remove wallpaper",
+        "opacity": "Wallpaper opacity",
+        "blur": "Blur",
+        "overlay": "Dark overlay",
+        "apply": "Apply appearance",
+        "reset": "Reset adjustments"
       },
       "sidebar": {
         "transparent": "Transparent sidebar",
