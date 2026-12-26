@@ -43,12 +43,21 @@ export function nextClack(last: number, count: number, random: () => number = Ma
 }
 
 /** How fast the fan's hum plays, and how loud it is, for the pace the fan turns at (1 at rest). */
-export const fanPitch = (pace: number): number => 1 + (pace - 1) * 0.1;
-export const fanLevel = (pace: number): number => FAN_LEVEL * (1 + (pace - 1) * 0.18);
+export const fanPitch = (pace: number): number => 1 + (Math.abs(pace) - 1) * 0.1;
+export const fanLevel = (pace: number): number => FAN_LEVEL * Math.min(1, Math.abs(pace)) * (1 + (Math.abs(pace) - 1) * 0.18);
 
 export interface ToySound {
   /** A key going down. */
   key(): void;
+  pitchedKey(semitones: number): void;
+  bubble(step: number): void;
+  knob(): void;
+  latch(): void;
+  radioTune(): void;
+  degauss(): void;
+  powerDown(): void;
+  powerUp(): void;
+  hookSnap(): void;
   /** A knuckle on the glass. */
   tap(): void;
   /** The egg's shell giving way. */
@@ -57,11 +66,15 @@ export interface ToySound {
   jolt(): void;
   /** The pace the fan turns at now. */
   fan(pace: number): void;
+  quiet(on: boolean): void;
   mute(muted: boolean): void;
   close(): void;
 }
 
-const SILENT: ToySound = { key() {}, tap() {}, crack() {}, jolt() {}, fan() {}, mute() {}, close() {} };
+const SILENT: ToySound = {
+  pitchedKey() {}, knob() {}, latch() {}, radioTune() {}, degauss() {}, powerDown() {}, powerUp() {}, hookSnap() {},
+  quiet() {}, key() {}, tap() {}, crack() {}, jolt() {}, bubble() {}, fan() {}, mute() {}, close() {},
+};
 
 /** The bytes of an inlined file (a data: URL). */
 function bytesOf(inlined: string): ArrayBuffer {
@@ -86,23 +99,41 @@ export function openToySound(volume: number, muted = false): ToySound {
   const shots = (files: string[], loudness: number) => {
     let buffers: AudioBuffer[] = [], last = -1;
     void Promise.all(files.map(decode)).then((decoded) => { buffers = decoded; }, () => {});
-    return () => {
+    return (rate = 0.94 + Math.random() * 0.12, strength = 1) => {
       if (!buffers.length || closed) return;
       last = nextClack(last, buffers.length);
       const source = context.createBufferSource(), gain = context.createGain();
       source.buffer = buffers[last];
-      source.playbackRate.value = 0.94 + Math.random() * 0.12;
-      gain.gain.value = loudness * (0.8 + Math.random() * 0.2);
+      source.playbackRate.value = rate;
+      gain.gain.value = loudness * strength * (0.8 + Math.random() * 0.2);
       source.connect(gain).connect(out);
       source.start();
     };
   };
 
+  // The switch cuts the loops only. A tap on dead glass still makes a sound.
+  const power = context.createGain();
+  power.connect(out);
+  const tone = (start: number, end: number, duration: number, strength: number) => {
+    if (closed) return;
+    const osc = context.createOscillator(), gain = context.createGain(), now = context.currentTime;
+    osc.frequency.setValueAtTime(start, now);
+    osc.frequency.exponentialRampToValueAtTime(end, now + duration);
+    gain.gain.setValueAtTime(0, now);
+    gain.gain.linearRampToValueAtTime(strength, now + .009);
+    gain.gain.exponentialRampToValueAtTime(.0001, now + duration);
+    osc.connect(gain).connect(out);
+    osc.start(now);
+    osc.stop(now + duration);
+  };
+  const clack = shots(CLACKS, KEY_LEVEL), tap = shots(TAPS, TAP_LEVEL);
+  const detent = () => clack(1.85, .56);
+
   /** A recording that plays round and round, from silence. `ready` gets its source once it has started. */
   const loop = (file: string, seconds: number, ready: (source: AudioBufferSourceNode) => void) => {
     const gain = context.createGain();
     gain.gain.value = 0;
-    gain.connect(out);
+    gain.connect(power);
     void decode(file).then((buffer) => {
       if (closed) return;
       const source = context.createBufferSource();
@@ -116,25 +147,90 @@ export function openToySound(volume: number, muted = false): ToySound {
     return gain;
   };
 
-  let fan: AudioBufferSourceNode | null = null, pace = 1;
+  let fan: AudioBufferSourceNode | null = null, pace = 1, hum = HUM_LEVEL;
   const tune = () => {
     if (!fan) return;
     fan.playbackRate.setTargetAtTime(fanPitch(pace), context.currentTime, 0.08);
     fanGain.gain.setTargetAtTime(fanLevel(pace), context.currentTime, 0.2);
   };
   const fanGain = loop(fanLoop, FAN_LOOP, (source) => { fan = source; tune(); });
-  const humGain = loop(humLoop, HUM_LOOP, () => humGain.gain.setTargetAtTime(HUM_LEVEL, context.currentTime, 0.4));
+  const humGain = loop(humLoop, HUM_LOOP, () => humGain.gain.setTargetAtTime(hum, context.currentTime, 0.4));
 
   return {
-    key: shots(CLACKS, KEY_LEVEL),
-    tap: shots(TAPS, TAP_LEVEL),
+    key: clack,
+    tap,
+    knob: detent,
+    latch() {
+      clack(.61, .98);
+      tap(.72, .45);
+      tone(170, 76, .09, .085);
+    },
+    pitchedKey(semitones) {
+      const ratio = 2 ** (semitones / 12);
+      clack(ratio, .72);
+      tone(335 * ratio, 330 * ratio, .39, .082);
+    },
+    bubble(step) {
+      const pitch = 410 * 1.3 ** step;
+      tone(pitch, pitch * 2.2, .16, .07);
+    },
+    radioTune() {
+      if (closed) return;
+      detent();
+      const now = context.currentTime, duration = .34;
+      const hiss = context.createBuffer(1, Math.floor(context.sampleRate * duration), context.sampleRate);
+      const samples = hiss.getChannelData(0);
+      for (let i = 0; i < samples.length; i++) samples[i] = Math.random() * 2 - 1;
+      const source = context.createBufferSource(), filter = context.createBiquadFilter(), gain = context.createGain();
+      source.buffer = hiss;
+      filter.type = 'bandpass';
+      filter.frequency.setValueAtTime(4100, now);
+      filter.frequency.exponentialRampToValueAtTime(610, now + duration);
+      gain.gain.setValueAtTime(.18, now);
+      gain.gain.linearRampToValueAtTime(0, now + duration);
+      source.connect(filter).connect(gain).connect(out);
+      source.start();
+      tone(1620, 520, .42, .026);
+    },
+    degauss() {
+      tap(.48, .85);
+      tone(128, 39, .68, .21);
+      tone(115, 52, .56, .13);
+    },
+    hookSnap() {
+      tap(1.68);
+      tone(930, 180, .18, .07);
+    },
+    powerDown() {
+      if (closed) return;
+      const now = context.currentTime;
+      power.gain.cancelAndHoldAtTime(now);
+      power.gain.linearRampToValueAtTime(0, now + .22);
+      tone(170, 33, .24, .09);
+    },
+    powerUp() {
+      if (closed) return;
+      const now = context.currentTime;
+      power.gain.cancelAndHoldAtTime(now);
+      power.gain.linearRampToValueAtTime(.68, now + .07);
+      power.gain.linearRampToValueAtTime(.08, now + .13);
+      power.gain.linearRampToValueAtTime(1, now + .52);
+      tone(60, 520, .55, .075);
+    },
     crack: shots(CRACKS, CRACK_LEVEL),
     jolt() {
       if (closed) return;
       const now = context.currentTime;
       humGain.gain.cancelScheduledValues(now);
-      humGain.gain.setTargetAtTime(HUM_LEVEL * JOLT_SWELL, now, 0.02);
-      humGain.gain.setTargetAtTime(HUM_LEVEL, now + JOLT_SECONDS * 0.4, JOLT_SECONDS * 0.3);
+      humGain.gain.setTargetAtTime(hum * JOLT_SWELL, now, 0.02);
+      humGain.gain.setTargetAtTime(hum, now + JOLT_SECONDS * 0.4, JOLT_SECONDS * 0.3);
+    },
+    quiet(on) {
+      hum = on ? HUM_LEVEL * .28 : HUM_LEVEL;
+      if (!closed) {
+        humGain.gain.cancelScheduledValues(context.currentTime);
+        humGain.gain.setTargetAtTime(hum, context.currentTime, .18);
+      }
     },
     fan(next) {
       pace = next;
