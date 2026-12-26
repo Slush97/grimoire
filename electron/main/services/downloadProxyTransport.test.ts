@@ -4,7 +4,15 @@ import { mkdtempSync, readFileSync, rmSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { createDownloadProxyAgent, fetchThroughDownloadProxy, parseDownloadProxyUrl } from './downloadProxyTransport';
+import {
+    createDownloadProxyAgent,
+    createSystemDownloadProxyAgent,
+    fetchThroughDownloadProxy,
+    isSystemDownloadProxyAgent,
+    isSystemProxyConnectionFailure,
+    parseDownloadProxyUrl,
+    parseSystemProxyRule,
+} from './downloadProxyTransport';
 import { downloadTransfer } from './downloadTransfer';
 
 const body = Buffer.from('shared movement effects '.repeat(1024));
@@ -161,5 +169,85 @@ describe('download proxy transport', () => {
         })).rejects.toThrow();
         expect(originHits).toBe(0);
         agent.destroy();
+    });
+
+    it('parses Chromium PAC proxy rules and marks system proxy agents separately', () => {
+        expect(parseSystemProxyRule('DIRECT')).toBeUndefined();
+        expect(parseSystemProxyRule('DIRECT; PROXY 127.0.0.1:7890')).toBeUndefined();
+        expect(parseSystemProxyRule('PROXY 127.0.0.1:7890; DIRECT')?.toString()).toBe('http://127.0.0.1:7890/');
+        expect(parseSystemProxyRule('HTTP [::1]:7890')?.toString()).toBe('http://[::1]:7890/');
+        expect(parseSystemProxyRule('HTTPS proxy.example:443')?.toString()).toBe('https://proxy.example/');
+        expect(parseSystemProxyRule('SOCKS 127.0.0.1:1080')?.toString()).toBe('socks4a://127.0.0.1:1080');
+        expect(parseSystemProxyRule('SOCKS5 127.0.0.1:1080; DIRECT')?.toString()).toBe('socks5h://127.0.0.1:1080');
+        expect(parseSystemProxyRule('QUIC proxy.example:443; PROXY 127.0.0.1:7890')?.toString()).toBe('http://127.0.0.1:7890/');
+        expect(parseSystemProxyRule('PROXY user:pass@127.0.0.1:7890; PROXY 127.0.0.1:7891')?.toString()).toBe('http://127.0.0.1:7891/');
+        expect(parseSystemProxyRule('QUIC proxy.example:443')).toBeUndefined();
+
+        const explicit = createDownloadProxyAgent(parseDownloadProxyUrl('http://127.0.0.1:7890'));
+        const system = createSystemDownloadProxyAgent(parseDownloadProxyUrl('http://127.0.0.1:7890'));
+        expect(isSystemDownloadProxyAgent(explicit)).toBe(false);
+        expect(isSystemDownloadProxyAgent(system)).toBe(true);
+        explicit.destroy();
+        system.destroy();
+
+        expect(isSystemProxyConnectionFailure(new Error('connect ECONNREFUSED 127.0.0.1:1080'))).toBe(true);
+        expect(isSystemProxyConnectionFailure(new Error('Proxy connection ended before receiving CONNECT response'))).toBe(true);
+        expect(isSystemProxyConnectionFailure(new Error('Socks5 proxy rejected connection'))).toBe(true);
+        expect(isSystemProxyConnectionFailure(Object.assign(new Error('expired'), { code: 'CERT_HAS_EXPIRED' }))).toBe(false);
+        expect(isSystemProxyConnectionFailure(Object.assign(new Error('self signed'), { code: 'DEPTH_ZERO_SELF_SIGNED_CERT' }))).toBe(false);
+        expect(isSystemProxyConnectionFailure(new TypeError('bad argument'))).toBe(false);
+    });
+
+    it('closes pending CONNECT sockets on abort and agent.destroy()', async () => {
+        const openSockets = new Set<Socket>();
+        const stalledProxy = net.createServer((socket) => {
+            openSockets.add(socket);
+            socket.once('close', () => openSockets.delete(socket));
+            socket.resume();
+        });
+        const port = await listen(stalledProxy);
+        const agent = createDownloadProxyAgent(parseDownloadProxyUrl(`http://127.0.0.1:${port}`));
+        try {
+            const abort = new AbortController();
+            const pending = fetchThroughDownloadProxy(
+                new Request(`http://127.0.0.1:${originPort}/file`, { signal: abort.signal }),
+                agent,
+            );
+            await new Promise((resolve) => setTimeout(resolve, 40));
+            expect(openSockets.size).toBe(1);
+            abort.abort();
+            await expect(pending).rejects.toThrow();
+            await new Promise<void>((resolve, reject) => {
+                const deadline = Date.now() + 1_000;
+                const check = () => {
+                    if (openSockets.size === 0) resolve();
+                    else if (Date.now() > deadline) reject(new Error('Pending CONNECT socket leaked'));
+                    else setTimeout(check, 10);
+                };
+                check();
+            });
+
+            const pendingDestroy = fetchThroughDownloadProxy(
+                new Request(`http://127.0.0.1:${originPort}/file`),
+                agent,
+            );
+            await new Promise((resolve) => setTimeout(resolve, 40));
+            expect(openSockets.size).toBe(1);
+            agent.destroy();
+            await expect(pendingDestroy).rejects.toThrow();
+            await new Promise<void>((resolve, reject) => {
+                const deadline = Date.now() + 1_000;
+                const check = () => {
+                    if (openSockets.size === 0) resolve();
+                    else if (Date.now() > deadline) reject(new Error('CONNECT socket leaked after agent.destroy()'));
+                    else setTimeout(check, 10);
+                };
+                check();
+            });
+        } finally {
+            agent.destroy();
+            for (const socket of openSockets) socket.destroy();
+            await new Promise<void>((resolve) => stalledProxy.close(() => resolve()));
+        }
     });
 });

@@ -6,6 +6,7 @@ import { finished } from 'stream/promises';
 import { Readable } from 'stream';
 import { describeNetworkError } from './networkErrors';
 import { isAllowedGameBananaDownloadHostname } from './security';
+import { isSystemDownloadProxyAgent, isSystemProxyConnectionFailure } from './downloadProxyTransport';
 import { fetchChromiumGameBananaDownload, isGameBananaConnectionFailure } from './gamebananaDownloadTransport';
 
 type DownloadResponse = Readable & Pick<IncomingMessage, 'headers' | 'statusCode'>;
@@ -28,9 +29,12 @@ export interface DownloadTransferOptions {
     resolveRedirectCandidates?: (redirectUrl: string, signal?: AbortSignal) => Promise<readonly string[] | undefined>;
     onServerStatus?: (status: DownloadServerStatus) => void;
     agent?: Agent;
+    resolveAgent?: (url: string) => Promise<Agent | undefined>;
 }
 
 const DEFAULT_MIRROR_CONNECTION_TIMEOUT_MS = 10_000;
+const MAX_NODE_FALLBACK_TIMEOUT_MS = 10_000;
+const MAX_SAME_MIRROR_RESUMES = 5;
 
 type Validator = { header: 'ETag' | 'Last-Modified'; value: string };
 
@@ -55,6 +59,13 @@ export function isDownloadSuspended(error: unknown): error is DownloadSuspendedE
 }
 
 class RetryableTransferError extends Error { }
+class ConnectionTimeoutError extends RetryableTransferError {
+    readonly code = 'ETIMEDOUT';
+}
+class SystemProxyAuthError extends RetryableTransferError { }
+class StreamDropError extends RetryableTransferError { }
+class StallTransferError extends RetryableTransferError { }
+class PartialResumeUnavailableError extends RetryableTransferError { }
 class RestartTransferError extends RetryableTransferError { }
 class RedirectCandidates extends Error {
     readonly urls: readonly string[];
@@ -144,6 +155,7 @@ async function nodeResponse(
     connectionTimeoutMs: number,
     signal?: AbortSignal,
     agent?: Agent,
+    reportedTimeoutMs = connectionTimeoutMs,
 ): Promise<IncomingMessage> {
     return new Promise((resolve, reject) => {
         if (signal?.aborted) {
@@ -159,38 +171,86 @@ async function nodeResponse(
         }
 
         let settled = false;
-        const request = protocol.get(parsed, { headers, agent }, (response) => finish(undefined, response));
-        const abort = () => {
-            const error = cancellationError();
-            request.destroy(error);
-            finish(error);
-        };
         const finish = (error?: Error, response?: IncomingMessage) => {
-            if (settled) return;
+            if (settled) {
+                response?.destroy();
+                return;
+            }
             settled = true;
             clearTimeout(timeout);
             signal?.removeEventListener('abort', abort);
             if (error) {
                 // A suspended job must not release the FIFO while its socket is
                 // still open, including requests waiting for response headers.
-                if (request.closed) reject(error);
-                else {
+                // When no socket is attached yet (e.g. a stalled proxy CONNECT
+                // handshake), request.destroy() will not emit 'close', so settle
+                // immediately instead of hanging past the timeout or abort.
+                if (request.closed || !request.socket) {
+                    request.destroy(error);
+                    reject(error);
+                } else {
                     request.once('close', () => reject(error));
-                    request.destroy();
+                    request.destroy(error);
                 }
             } else resolve(response!);
         };
+        const abort = () => finish(cancellationError());
+        const request = protocol.get(parsed, { headers, agent }, (response) => finish(undefined, response));
         const timeout = setTimeout(() => {
-            const error = new RetryableTransferError(
-                `Download connection timed out after ${connectionTimeoutMs / 1000} seconds`,
-            );
-            request.destroy(error);
-            finish(error);
+            finish(new ConnectionTimeoutError(
+                `Download connection timed out after ${reportedTimeoutMs / 1000} seconds`,
+            ));
         }, connectionTimeoutMs);
         request.on('error', (error) => {
             finish(signal?.aborted ? cancellationError() : new RetryableTransferError(describeNetworkError(error), { cause: error }));
         });
         signal?.addEventListener('abort', abort, { once: true });
+    });
+}
+
+async function resolveAgentBounded(
+    resolveAgent: NonNullable<DownloadTransferOptions['resolveAgent']>,
+    url: string,
+    timeoutMs: number,
+    signal?: AbortSignal,
+): Promise<Agent | undefined> {
+    if (signal?.aborted) throw cancellationError();
+    if (timeoutMs <= 0) return undefined;
+    return new Promise((resolve, reject) => {
+        let settled = false;
+        const cleanup = () => {
+            clearTimeout(timer);
+            signal?.removeEventListener('abort', onAbort);
+        };
+        const onAbort = () => {
+            if (settled) return;
+            settled = true;
+            cleanup();
+            reject(cancellationError());
+        };
+        const timer = setTimeout(() => {
+            if (settled) return;
+            settled = true;
+            cleanup();
+            resolve(undefined);
+        }, timeoutMs);
+        signal?.addEventListener('abort', onAbort, { once: true });
+        Promise.resolve()
+            .then(() => resolveAgent(url))
+            .then(
+                (resolved) => {
+                    if (settled) return;
+                    settled = true;
+                    cleanup();
+                    resolve(resolved);
+                },
+                (error) => {
+                    if (settled) return;
+                    settled = true;
+                    cleanup();
+                    reject(error);
+                },
+            );
     });
 }
 
@@ -200,21 +260,48 @@ async function singleResponse(
     connectionTimeoutMs: number,
     signal?: AbortSignal,
     agent?: Agent,
+    resolveAgent?: DownloadTransferOptions['resolveAgent'],
 ): Promise<DownloadResponse> {
+    const parsed = new URL(url);
     const started = Date.now();
+    const canResolveDynamically = (!agent || isSystemDownloadProxyAgent(agent)) && resolveAgent !== undefined;
+    const effectiveAgent = canResolveDynamically
+        ? await resolveAgentBounded(
+            resolveAgent,
+            url,
+            Math.min(connectionTimeoutMs, Math.max(1, Math.floor(connectionTimeoutMs / 2))),
+            signal,
+        )
+        : agent;
+    const isSystemProxy = isSystemDownloadProxyAgent(effectiveAgent);
+    const canFallbackToChromium = (!effectiveAgent || isSystemProxy) &&
+        parsed.protocol === 'https:' &&
+        isAllowedGameBananaDownloadHostname(parsed.hostname);
+    // Reserve part of the connection budget for Chromium when Node can fall back
+    // so a silent direct/system-proxy timeout still retries within the same limit.
+    const remainingBeforeNode = Math.max(1, connectionTimeoutMs - (Date.now() - started));
+    const nodeTimeoutMs = canFallbackToChromium
+        ? Math.min(Math.max(1, Math.floor(remainingBeforeNode / 2)), MAX_NODE_FALLBACK_TIMEOUT_MS)
+        : remainingBeforeNode;
     try {
-        return await nodeResponse(url, headers, connectionTimeoutMs, signal, agent);
+        const response = await nodeResponse(url, headers, nodeTimeoutMs, signal, effectiveAgent, connectionTimeoutMs);
+        if (canFallbackToChromium && isSystemProxy && response.statusCode === 407) {
+            response.destroy();
+            await finished(response, { cleanup: true }).catch(() => undefined);
+            throw new SystemProxyAuthError('System proxy requires authentication');
+        }
+        return response;
     } catch (error) {
-        const parsed = new URL(url);
         const remaining = connectionTimeoutMs - (Date.now() - started);
-        if (signal?.aborted || agent || parsed.protocol !== 'https:' ||
-            !isAllowedGameBananaDownloadHostname(parsed.hostname) ||
-            !isGameBananaConnectionFailure(error) || remaining <= 0) throw error;
+        const retryable = isSystemProxy
+            ? (isSystemProxyConnectionFailure(error) || error instanceof SystemProxyAuthError)
+            : isGameBananaConnectionFailure(error);
+        if (signal?.aborted || !canFallbackToChromium || !retryable || remaining <= 0) throw error;
         console.warn(`[download] ${parsed.hostname} Node connection failed; retrying with Chromium`);
         const controller = new AbortController();
         const abort = () => controller.abort(cancellationError());
         signal?.addEventListener('abort', abort, { once: true });
-        const timeout = setTimeout(() => controller.abort(new RetryableTransferError(
+        const timeout = setTimeout(() => controller.abort(new ConnectionTimeoutError(
             `Download connection timed out after ${connectionTimeoutMs / 1000} seconds`,
         )), remaining);
         try {
@@ -251,10 +338,11 @@ async function requestResponse(
     signal?: AbortSignal,
     resolveRedirectCandidates?: DownloadTransferOptions['resolveRedirectCandidates'],
     agent?: Agent,
+    resolveAgent?: DownloadTransferOptions['resolveAgent'],
 ): Promise<DownloadResponse> {
     let url = initialUrl;
     for (let redirects = 0; redirects <= 5; redirects += 1) {
-        const response = await singleResponse(url, headers, connectionTimeoutMs, signal, agent);
+        const response = await singleResponse(url, headers, connectionTimeoutMs, signal, agent, resolveAgent);
         if (![301, 302, 303, 307, 308].includes(response.statusCode ?? 0)) return response;
         const location = response.headers.location;
         response.destroy();
@@ -339,7 +427,7 @@ async function consumeResponse(
     const armStallTimer = () => {
         if (stallTimer) clearTimeout(stallTimer);
         stallTimer = setTimeout(() => {
-            forcedError = new RetryableTransferError(
+            forcedError = new StallTransferError(
                 `Download stalled - no data received for ${stallTimeoutMs / 1000} seconds`,
             );
             response.destroy(forcedError);
@@ -366,10 +454,10 @@ async function consumeResponse(
         }
         if (signal?.aborted) throw cancellationError();
         if (!response.readableEnded) {
-            throw new RetryableTransferError('Download response ended before the full body was received');
+            throw new StreamDropError('Download response ended before the full body was received');
         }
         if (expectedResponseBytes !== undefined && received !== expectedResponseBytes) {
-            throw new RetryableTransferError(
+            throw new StreamDropError(
                 `Download response was incomplete: expected ${expectedResponseBytes} bytes, received ${received}`,
             );
         }
@@ -377,7 +465,7 @@ async function consumeResponse(
         if (forcedError) transferError = forcedError;
         else if (isCancellation(error, signal)) transferError = cancellationError();
         else if (error instanceof FatalDiskError || error instanceof RetryableTransferError) transferError = error;
-        else transferError = new RetryableTransferError(error instanceof Error ? error.message : String(error));
+        else transferError = new StreamDropError(error instanceof Error ? error.message : String(error));
     } finally {
         if (stallTimer) clearTimeout(stallTimer);
         signal?.removeEventListener('abort', abort);
@@ -399,8 +487,9 @@ async function attemptCandidate(
     state: DownloadTransferCheckpoint,
     options: Pick<DownloadTransferOptions,
         'onProgress' | 'onResponseFilename' | 'connectionTimeoutMs' | 'stallTimeoutMs' | 'signal' |
-        'resolveRedirectCandidates' | 'agent'>,
+        'resolveRedirectCandidates' | 'agent' | 'resolveAgent'>,
     onAccepted?: () => void,
+    requirePartial = false,
 ): Promise<void> {
     const offset = await fileSize(destinationPath);
     if (offset > 0 && !state.validator) {
@@ -413,7 +502,13 @@ async function attemptCandidate(
         headers['If-Range'] = state.validator!.value;
     }
     const response = await requestResponse(
-        url, headers, options.connectionTimeoutMs!, options.signal, options.resolveRedirectCandidates, options.agent,
+        url,
+        headers,
+        options.connectionTimeoutMs!,
+        options.signal,
+        options.resolveRedirectCandidates,
+        options.agent,
+        options.resolveAgent,
     );
     const disposition = response.headers['content-disposition'];
     if (typeof disposition === 'string') {
@@ -449,6 +544,11 @@ async function attemptCandidate(
         expectedResponseBytes = range.end - range.start + 1;
         total = range.total;
     } else if (response.statusCode === 200) {
+        if (offset > 0 && requirePartial) {
+            response.destroy();
+            await finished(response, { cleanup: true }).catch(() => undefined);
+            throw new PartialResumeUnavailableError('Download server ignored Range and returned a full response');
+        }
         // A full response to a Range request means the server ignored Range or
         // rejected If-Range. Truncate before consuming it so bytes never mix.
         mode = 'w';
@@ -480,7 +580,7 @@ async function attemptCandidate(
 
     const completedSize = await fileSize(destinationPath);
     if (total !== undefined && completedSize !== total) {
-        throw new RetryableTransferError(
+        throw new StreamDropError(
             `Download incomplete: expected ${total} bytes, received ${completedSize}`,
         );
     }
@@ -533,6 +633,66 @@ export async function downloadTransfer(options: DownloadTransferOptions): Promis
     let lastError: Error | undefined;
     let previousServer: string | undefined;
 
+    const deferredFullRestartUrls: string[] = [];
+    const runCandidate = async (
+        url: string,
+        server: string,
+        candidateConnectionTimeoutMs: number,
+        allowSameMirrorStallRetry: boolean,
+        requirePartialOnFirstAttempt: boolean,
+        allowDeferFullRestart: boolean,
+    ): Promise<void> => {
+        let safeRestarts = 0;
+        let sameMirrorResumes = 0;
+        for (; ;) {
+            const offsetBefore = await fileSize(destinationPath);
+            // Keep the partial file intact on a 200 response while retrying the same
+            // mirror or while other mirrors remain untested for a 206 resume.
+            const requirePartial = sameMirrorResumes > 0 || requirePartialOnFirstAttempt;
+            try {
+                await attemptCandidate(url, destinationPath, state, {
+                    ...options,
+                    signal: interruptedSignal,
+                    connectionTimeoutMs: candidateConnectionTimeoutMs,
+                    stallTimeoutMs,
+                }, sameMirrorResumes === 0 && previousServer !== undefined ? () => {
+                    onServerStatus?.({ phase: 'selected', server });
+                } : undefined, requirePartial);
+                return;
+            } catch (error) {
+                await checkInterruption();
+                // One bounded retry lets a candidate that cannot safely resume use
+                // a clean full request instead of being skipped outright.
+                if (error instanceof RestartTransferError && safeRestarts === 0) {
+                    safeRestarts += 1;
+                    await removePartial(destinationPath).catch((cleanupError) => {
+                        throw new FatalDiskError(cleanupError);
+                    });
+                    resetState();
+                    options.onProgress(0, 0);
+                    continue;
+                }
+                const canRetrySameMirror =
+                    error instanceof StreamDropError ||
+                    (error instanceof StallTransferError && allowSameMirrorStallRetry);
+                if (canRetrySameMirror && state.validator && sameMirrorResumes < MAX_SAME_MIRROR_RESUMES) {
+                    const offsetAfter = await fileSize(destinationPath);
+                    if (offsetAfter > offsetBefore) {
+                        sameMirrorResumes += 1;
+                        console.warn(
+                            `[download] ${server} dropped at ${offsetAfter} bytes; retrying Range resume (${sameMirrorResumes}/${MAX_SAME_MIRROR_RESUMES})`,
+                        );
+                        continue;
+                    }
+                }
+                if (allowDeferFullRestart && error instanceof PartialResumeUnavailableError) {
+                    if (!deferredFullRestartUrls.includes(url)) deferredFullRestartUrls.push(url);
+                }
+                throw error;
+            }
+        }
+    };
+
     const urls = [...new Set(state.candidateUrls ?? candidateUrls)];
     const firstIndex = Math.max(0, state.candidateUrl ? urls.indexOf(state.candidateUrl) : 0);
     let routeChanges = 0;
@@ -541,37 +701,18 @@ export async function downloadTransfer(options: DownloadTransferOptions): Promis
         const url = urls[index];
         state.candidateUrl = url;
         const server = displayServerName(url);
+        const isLastCandidate = index === urls.length - 1;
         // Only the last candidate is a route GameBanana itself vouched for. The
         // rest are speculative mirrors, so a dead one must not eat the full budget.
-        const candidateConnectionTimeoutMs = index === urls.length - 1
+        const candidateConnectionTimeoutMs = isLastCandidate
             ? connectionTimeoutMs
             : Math.min(connectionTimeoutMs, mirrorConnectionTimeoutMs);
         if (previousServer === undefined) onServerStatus?.({ phase: 'selected', server });
         else onServerStatus?.({ phase: 'switching', server, previousServer });
 
         try {
-            // One bounded retry lets a candidate that cannot safely resume use
-            // a clean full request instead of being skipped outright.
-            for (let safeRestarts = 0; ; safeRestarts += 1) {
-                try {
-                    await attemptCandidate(url, destinationPath, state, {
-                        ...options,
-                        signal: interruptedSignal,
-                        connectionTimeoutMs: candidateConnectionTimeoutMs,
-                        stallTimeoutMs,
-                    }, previousServer === undefined ? undefined : () => {
-                        onServerStatus?.({ phase: 'selected', server });
-                    });
-                    return;
-                } catch (error) {
-                    if (!(error instanceof RestartTransferError) || safeRestarts > 0) throw error;
-                    await removePartial(destinationPath).catch((cleanupError) => {
-                        throw new FatalDiskError(cleanupError);
-                    });
-                    resetState();
-                    options.onProgress(0, 0);
-                }
-            }
+            await runCandidate(url, server, candidateConnectionTimeoutMs, isLastCandidate, !isLastCandidate, true);
+            return;
         } catch (error) {
             await checkInterruption();
             if (error instanceof RedirectCandidates) {
@@ -604,6 +745,47 @@ export async function downloadTransfer(options: DownloadTransferOptions): Promis
             lastError = error instanceof Error ? error : new Error(String(error));
             console.warn(`[download] ${server} failed: ${lastError.message}`);
             previousServer = server;
+        }
+    }
+
+    // If a fallback mirror returned 200 earlier, we deferred it while trying later
+    // mirrors for 206. If none could resume, restart cleanly from that mirror.
+    if (deferredFullRestartUrls.length > 0) {
+        await checkInterruption();
+        await removePartial(destinationPath);
+        resetState();
+        options.onProgress(0, 0);
+        for (const url of deferredFullRestartUrls) {
+            await checkInterruption();
+            state.candidateUrl = url;
+            const server = displayServerName(url);
+            if (previousServer === undefined) onServerStatus?.({ phase: 'selected', server });
+            else onServerStatus?.({ phase: 'switching', server, previousServer });
+            try {
+                await runCandidate(url, server, connectionTimeoutMs, true, false, false);
+                return;
+            } catch (error) {
+                await checkInterruption();
+                if (isCancellation(error, signal)) {
+                    await removePartial(destinationPath).catch(() => undefined);
+                    resetState();
+                    throw cancellationError();
+                }
+                if (error instanceof FatalDiskError) {
+                    await removePartial(destinationPath).catch(() => undefined);
+                    throw error.cause instanceof Error ? error.cause : error;
+                }
+                if (error instanceof RestartTransferError) {
+                    await removePartial(destinationPath).catch((cleanupError) => {
+                        throw new FatalDiskError(cleanupError);
+                    });
+                    resetState();
+                    options.onProgress(0, 0);
+                }
+                lastError = error instanceof Error ? error : new Error(String(error));
+                console.warn(`[download] ${server} failed: ${lastError.message}`);
+                previousServer = server;
+            }
         }
     }
 

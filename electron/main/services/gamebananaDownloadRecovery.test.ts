@@ -1,19 +1,26 @@
 import { promises as fsPromises } from 'fs';
 import { createServer, request as httpRequest, type Server } from 'http';
 import https from 'https';
+import net, { type Socket } from 'net';
 import { mkdtemp, readFile, rm, stat, writeFile } from 'fs/promises';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const harness = vi.hoisted(() => ({ root: '', request: vi.fn() }));
+const harness = vi.hoisted(() => ({
+    root: '',
+    request: vi.fn(),
+    resolveProxy: vi.fn(async (_url: string) => 'DIRECT'),
+}));
 vi.mock('electron', () => ({
     app: { getPath: () => harness.root },
     net: { request: harness.request },
+    session: { defaultSession: { resolveProxy: harness.resolveProxy } },
 }));
 
 import { downloadTransfer, DownloadSuspendedError, type DownloadTransferCheckpoint } from './downloadTransfer';
-import { fetchGameBananaDownload, saveGameBananaDownloadProxyConfig } from './gamebananaDownloadProxy';
+import { createGameBananaDownloadFetch, fetchGameBananaDownload, getGameBananaDownloadProxyAgent, saveGameBananaDownloadProxyConfig } from './gamebananaDownloadProxy';
+import { createGameBananaFileServerSelector } from './gamebananaFileServers';
 
 let server: Server;
 let fixtureUrl: string;
@@ -30,6 +37,7 @@ let earlyClose: boolean;
 
 beforeEach(async () => {
     harness.root = await mkdtemp(join(tmpdir(), 'download-recovery-'));
+    harness.resolveProxy.mockReset().mockResolvedValue('DIRECT');
     requests = [];
     redirectTarget = undefined;
     responseStatus = 200;
@@ -39,6 +47,14 @@ beforeEach(async () => {
     server = createServer((request, response) => {
         if (request.url === '/reset') {
             request.socket.destroy();
+            return;
+        }
+        if (request.url === '/hang') {
+            return;
+        }
+        if (request.url === '/proxy-auth') {
+            response.writeHead(407, { 'Proxy-Authenticate': 'Negotiate' });
+            response.end();
             return;
         }
         if (redirectTarget && request.url === '/route') {
@@ -243,5 +259,232 @@ describe('GameBanana download connection recovery', () => {
         await expect(downloadTransfer({
             candidateUrls: [mirror], destinationPath: join(harness.root, 'invalid-status.zip'), onProgress: () => {},
         })).rejects.toThrow('status');
+    });
+
+    it('retries with Chromium when Node silently times out waiting for headers', async () => {
+        vi.spyOn(https, 'get').mockImplementation(() => httpRequest(`${fixtureUrl}/hang`).end());
+        const destinationPath = join(harness.root, 'timeout-recovered.zip');
+        await downloadTransfer({
+            candidateUrls: [mirror],
+            destinationPath,
+            connectionTimeoutMs: 240,
+            onProgress: () => {},
+        });
+        expect(await readFile(destinationPath)).toEqual(payload);
+        expect(requests.map((request) => request.url)).toEqual([mirror]);
+    });
+
+    it('retries a hanging server probe through Chromium within the probe timeout', async () => {
+        const hangingFetch = vi.fn((_input: string | URL | Request, init?: RequestInit) =>
+            new Promise<Response>((_resolve, reject) => {
+                init?.signal?.addEventListener('abort', () => {
+                    reject(init.signal?.reason ?? new DOMException('aborted', 'AbortError'));
+                }, { once: true });
+            }),
+        );
+        vi.stubGlobal('fetch', hangingFetch);
+
+        const bounded = createGameBananaDownloadFetch(50);
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 300);
+        try {
+            const response = await bounded(mirror, { signal: controller.signal });
+            expect(Buffer.from(await response.arrayBuffer())).toEqual(payload);
+            expect(requests.map((request) => request.url)).toEqual([mirror]);
+        } finally {
+            clearTimeout(timer);
+        }
+    });
+
+    it('recovers a hanging mirror speed test through Chromium instead of failing all probes', async () => {
+        vi.stubGlobal('fetch', vi.fn((input: string | URL | Request, init?: RequestInit) => {
+            const url = String(input);
+            if (url.includes('/Util/Fileservers')) {
+                return Promise.resolve(Response.json({
+                    _aRecords: [{ _sDomain: 'filecache20', _sState: 'up', _aStats: { _a10min: { _fRate: 500 } } }],
+                }));
+            }
+            if (url.includes('/Tool/22583')) {
+                return Promise.resolve(Response.json({
+                    _aFiles: [{ _sDownloadUrl: route, _tsDateAdded: 1, _bIsArchived: false }],
+                }));
+            }
+            if (url === route) {
+                return Promise.resolve(new Response(null, { status: 302, headers: { Location: mirror } }));
+            }
+            return new Promise<Response>((_resolve, reject) => {
+                init?.signal?.addEventListener('abort', () => {
+                    reject(new DOMException('aborted', 'AbortError'));
+                }, { once: true });
+            });
+        }));
+        harness.request.mockImplementation((options: Electron.ClientRequestConstructorOptions) => {
+            const url = String(options.url);
+            const headers = options.headers ?? {};
+            requests.push({ url, headers });
+            const req = httpRequest(`${fixtureUrl}/archive`, {
+                method: options.method,
+                headers: { ...headers, range: 'bytes=0-' },
+            }, (response) => {
+                response.statusCode = 206;
+                response.headers['content-range'] = `bytes 0-${payload.length - 1}/${payload.length}`;
+                response.headers['content-length'] = String(payload.length);
+                req.emit('response', response);
+            });
+            return req;
+        });
+
+        let clock = 0;
+        const selector = createGameBananaFileServerSelector({
+            probeTimeoutMs: 240,
+            now: () => (clock += 10),
+        });
+        const diagnostics = await selector.testServers();
+        expect(diagnostics.preferredServer).toBe('filecache20');
+        expect(diagnostics.testedServers).toEqual([
+            expect.objectContaining({ server: 'filecache20', available: true }),
+        ]);
+    });
+
+    it('recovers from Node UND_ERR_CONNECT_TIMEOUT and TimeoutError on server probes', async () => {
+        vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('fetch failed', {
+            cause: Object.assign(new Error('Connect Timeout Error'), { code: 'UND_ERR_CONNECT_TIMEOUT' }),
+        })));
+        const first = await fetchGameBananaDownload(mirror);
+        expect(Buffer.from(await first.arrayBuffer())).toEqual(payload);
+
+        vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new DOMException('timed out', 'TimeoutError')));
+        const second = await fetchGameBananaDownload(mirror);
+        expect(Buffer.from(await second.arrayBuffer())).toEqual(payload);
+    });
+
+    it('falls back to Chromium when a system-resolved proxy fails or requests auth', async () => {
+        harness.resolveProxy.mockResolvedValue('PROXY 127.0.0.1:1; DIRECT');
+        const probe = await fetchGameBananaDownload(mirror);
+        expect(Buffer.from(await probe.arrayBuffer())).toEqual(payload);
+        expect(requests).toHaveLength(1);
+
+        const systemAgent = await getGameBananaDownloadProxyAgent(mirror);
+        expect(systemAgent).toBeDefined();
+        vi.spyOn(https, 'get').mockImplementation(((_url: unknown, _options: unknown, callback?: (res: import('http').IncomingMessage) => void) =>
+            httpRequest(`${fixtureUrl}/proxy-auth`, callback).end()) as typeof https.get);
+        const destinationPath = join(harness.root, 'system-proxy-407.zip');
+        await downloadTransfer({
+            candidateUrls: [mirror],
+            destinationPath,
+            agent: systemAgent,
+            onProgress: () => {},
+        });
+        expect(await readFile(destinationPath)).toEqual(payload);
+        expect(requests).toHaveLength(2);
+    });
+
+    it('recovers through Chromium on stalled CONNECT, premature CONNECT close, and refused SOCKS5 system proxies', async () => {
+        // Restore real https.get so HttpsProxyAgent/SocksProxyAgent actually run.
+        vi.mocked(https.get).mockRestore();
+        const extraServers: net.Server[] = [];
+        const extraSockets = new Set<Socket>();
+        const startTcp = async (handler: (socket: Socket) => void): Promise<number> => {
+            const tcp = net.createServer((socket) => {
+                extraSockets.add(socket);
+                socket.once('close', () => extraSockets.delete(socket));
+                handler(socket);
+            });
+            extraServers.push(tcp);
+            await new Promise<void>((resolve) => tcp.listen(0, '127.0.0.1', resolve));
+            const addr = tcp.address();
+            if (!addr || typeof addr === 'string') throw new Error('Expected TCP port');
+            return addr.port;
+        };
+
+        try {
+            // 1. Stalled CONNECT proxy (accepts TCP, never replies)
+            const stalledPort = await startTcp((socket) => { socket.resume(); });
+            harness.resolveProxy.mockResolvedValue(`PROXY 127.0.0.1:${stalledPort}; DIRECT`);
+            const stalledProbe = await createGameBananaDownloadFetch(60)(mirror);
+            expect(Buffer.from(await stalledProbe.arrayBuffer())).toEqual(payload);
+
+            const stalledAgent = await getGameBananaDownloadProxyAgent(mirror);
+            const stalledPath = join(harness.root, 'stalled-proxy.zip');
+            await downloadTransfer({
+                candidateUrls: [mirror],
+                destinationPath: stalledPath,
+                agent: stalledAgent,
+                connectionTimeoutMs: 240,
+                onProgress: () => {},
+            });
+            expect(await readFile(stalledPath)).toEqual(payload);
+
+            // Cancelling during a stalled CONNECT settles immediately instead of hanging.
+            const cancel = new AbortController();
+            setTimeout(() => cancel.abort(), 30);
+            await expect(downloadTransfer({
+                candidateUrls: [mirror],
+                destinationPath: join(harness.root, 'stalled-cancel.zip'),
+                agent: stalledAgent,
+                signal: cancel.signal,
+                connectionTimeoutMs: 5_000,
+                onProgress: () => {},
+            })).rejects.toThrow('CANCELLED_BY_USER');
+
+            // Pending CONNECT sockets from timed-out and cancelled requests must close on their own.
+            await vi.waitFor(() => expect(extraSockets.size).toBe(0));
+
+            // 2. Premature CONNECT close (error without .code/.cause)
+            const closingPort = await startTcp((socket) => { socket.once('data', () => socket.end()); });
+            harness.resolveProxy.mockResolvedValue(`PROXY 127.0.0.1:${closingPort}; DIRECT`);
+            const closingProbe = await fetchGameBananaDownload(mirror);
+            expect(Buffer.from(await closingProbe.arrayBuffer())).toEqual(payload);
+
+            const closingAgent = await getGameBananaDownloadProxyAgent(mirror);
+            const closingPath = join(harness.root, 'closing-proxy.zip');
+            await downloadTransfer({
+                candidateUrls: [mirror],
+                destinationPath: closingPath,
+                agent: closingAgent,
+                onProgress: () => {},
+            });
+            expect(await readFile(closingPath)).toEqual(payload);
+
+            // 3. Refused SOCKS5 proxy (error without .code/.cause)
+            const deadServer = net.createServer();
+            await new Promise<void>((resolve) => deadServer.listen(0, '127.0.0.1', resolve));
+            const deadAddr = deadServer.address();
+            if (!deadAddr || typeof deadAddr === 'string') throw new Error('Expected TCP port');
+            const deadPort = deadAddr.port;
+            await new Promise<void>((resolve) => deadServer.close(() => resolve()));
+
+            harness.resolveProxy.mockResolvedValue(`SOCKS5 127.0.0.1:${deadPort}; DIRECT`);
+            const socksProbe = await fetchGameBananaDownload(mirror);
+            expect(Buffer.from(await socksProbe.arrayBuffer())).toEqual(payload);
+
+            const socksAgent = await getGameBananaDownloadProxyAgent(mirror);
+            const socksPath = join(harness.root, 'socks-refused.zip');
+            await downloadTransfer({
+                candidateUrls: [mirror],
+                destinationPath: socksPath,
+                agent: socksAgent,
+                onProgress: () => {},
+            });
+            expect(await readFile(socksPath)).toEqual(payload);
+        } finally {
+            for (const socket of extraSockets) socket.destroy();
+            await Promise.all(extraServers.map((s) => new Promise<void>((resolve) => s.close(() => resolve()))));
+        }
+    });
+
+    it('bounds slow resolveProxy calls by abort signal and Node fallback timeout', async () => {
+        harness.resolveProxy.mockImplementation(() => new Promise<string>(() => undefined));
+        const cancel = new AbortController();
+        setTimeout(() => cancel.abort(new DOMException('cancelled', 'AbortError')), 30);
+        await expect(createGameBananaDownloadFetch(500)(mirror, { signal: cancel.signal }))
+            .rejects.toThrow('cancelled');
+
+        // When resolveProxy hangs past the Node fallback timeout, it falls through instead of hanging forever.
+        vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('fetch failed', {
+            cause: Object.assign(new Error('reset'), { code: 'ECONNRESET' }),
+        })));
+        const recovered = await createGameBananaDownloadFetch(50)(mirror);
+        expect(Buffer.from(await recovered.arrayBuffer())).toEqual(payload);
     });
 });

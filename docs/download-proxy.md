@@ -12,11 +12,12 @@ GameBanana API request that fails over Node's network stack is retried once thro
 Chromium, which follows the system proxy settings).
 SOCKS5 destination hostnames are resolved by the proxy.
 
-The proxy starts disabled. A configured proxy that is unavailable causes a
+The proxy starts disabled, using the OS system proxy when one is configured (or
+direct downloads otherwise). A configured manual proxy that is unavailable causes a
 download error instead of falling back to a direct connection. Save changes
-between downloads. Disabling it restores direct downloads; Clear saved proxy
-also removes its endpoint and credentials. Changing the route clears the old
-server test results, so run Test now again.
+between downloads. Disabling it restores automatic system-proxy or direct
+downloads; Clear saved proxy also removes its endpoint and credentials. Changing
+the route clears the old server test results, so run Test now again.
 
 Authenticated endpoints can include URL-encoded credentials, such as
 `http://username:password@proxy.example:3128`. The main process encrypts credentials
