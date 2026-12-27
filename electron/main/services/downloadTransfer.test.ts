@@ -353,6 +353,8 @@ describe('downloadTransfer', () => {
             const exactEndBody = Buffer.concat(exactEndChunks.map((c) => c.data));
             let exactEndRequests = 0;
             let sendNextExact: (() => void) | undefined;
+            let expectedExactBytes = 0;
+            let exactIdx = 0;
             const exactEndUrl = await listen((request, response) => {
                 exactEndRequests += 1;
                 if (request.headers.range) {
@@ -363,26 +365,26 @@ describe('downloadTransfer', () => {
                 response.writeHead(200, { 'Content-Length': exactEndBody.length, ETag: '"tail-exact"' });
                 let i = 0;
                 const writeChunk = () => {
-                    if (response.destroyed || i >= exactEndChunks.length) {
-                        if (!response.destroyed) response.end();
-                        return;
-                    }
-                    response.write(exactEndChunks[i++].data);
+                    if (response.destroyed || i >= exactEndChunks.length) return;
+                    const chunk = exactEndChunks[i++];
+                    expectedExactBytes += chunk.data.length;
+                    if (i === exactEndChunks.length) response.end(chunk.data);
+                    else response.write(chunk.data);
                 };
                 sendNextExact = writeChunk;
                 writeChunk();
             });
             let fakeNow = 0;
-            let idx = 0;
             const exactPath = destination('tail-exact-end.zip');
 
             await downloadTransfer({
                 candidateUrls: [exactEndUrl],
                 destinationPath: exactPath,
                 now: () => fakeNow,
-                onProgress: () => {
-                    if (idx < exactEndChunks.length) {
-                        fakeNow += exactEndChunks[idx++].advanceMs;
+                onProgress: (downloaded) => {
+                    if (downloaded < expectedExactBytes) return;
+                    if (exactIdx < exactEndChunks.length) {
+                        fakeNow += exactEndChunks[exactIdx++].advanceMs;
                         sendNextExact?.();
                     }
                 },
@@ -411,31 +413,33 @@ describe('downloadTransfer', () => {
             const nearEndBody = Buffer.concat(nearEndChunks.map((c) => c.data));
             let nearEndRequests = 0;
             let sendNextNear: (() => void) | undefined;
+            let expectedNearBytes = 0;
+            let nearIdx = 0;
             const nearEndUrl = await listen((_request, response) => {
                 nearEndRequests += 1;
                 response.writeHead(200, { 'Content-Length': nearEndBody.length, ETag: '"tail-near"' });
                 let i = 0;
                 const writeChunk = () => {
-                    if (response.destroyed || i >= nearEndChunks.length) {
-                        if (!response.destroyed) response.end();
-                        return;
-                    }
-                    response.write(nearEndChunks[i++].data);
+                    if (response.destroyed || i >= nearEndChunks.length) return;
+                    const chunk = nearEndChunks[i++];
+                    expectedNearBytes += chunk.data.length;
+                    if (i === nearEndChunks.length) response.end(chunk.data);
+                    else response.write(chunk.data);
                 };
                 sendNextNear = writeChunk;
                 writeChunk();
             });
             fakeNow = 0;
-            idx = 0;
             const nearPath = destination('tail-near-end.zip');
 
             await downloadTransfer({
                 candidateUrls: [nearEndUrl],
                 destinationPath: nearPath,
                 now: () => fakeNow,
-                onProgress: () => {
-                    if (idx < nearEndChunks.length) {
-                        fakeNow += nearEndChunks[idx++].advanceMs;
+                onProgress: (downloaded) => {
+                    if (downloaded < expectedNearBytes) return;
+                    if (nearIdx < nearEndChunks.length) {
+                        fakeNow += nearEndChunks[nearIdx++].advanceMs;
                         sendNextNear?.();
                     }
                 },
@@ -462,6 +466,7 @@ describe('downloadTransfer', () => {
             const ranges: Array<string | undefined> = [];
             let sendNext: (() => void) | undefined;
             let chunkAdvanceMs = 0;
+            let expectedBytes = 0;
             const url = await listen((request, response) => {
                 ranges.push(request.headers.range);
                 const range = /^bytes=(\d+)-$/.exec(request.headers.range ?? '');
@@ -481,10 +486,7 @@ describe('downloadTransfer', () => {
                 let offset = start;
                 let step = 0;
                 const writeChunk = () => {
-                    if (response.destroyed || offset >= fullBody.length) {
-                        if (!response.destroyed) response.end();
-                        return;
-                    }
+                    if (response.destroyed || offset >= fullBody.length) return;
                     // Initial connection starts with one fast 64 KB burst; every later chunk is slow.
                     const isInitialBurst = ranges.length === 1 && step === 0;
                     const size = isInitialBurst
@@ -494,7 +496,9 @@ describe('downloadTransfer', () => {
                     step += 1;
                     const slice = fullBody.subarray(offset, offset + size);
                     offset += size;
-                    response.write(slice);
+                    expectedBytes = offset;
+                    if (offset >= fullBody.length) response.end(slice);
+                    else response.write(slice);
                 };
                 sendNext = writeChunk;
                 writeChunk();
@@ -506,7 +510,8 @@ describe('downloadTransfer', () => {
                 candidateUrls: [url],
                 destinationPath: path,
                 now: () => fakeNow,
-                onProgress: () => {
+                onProgress: (downloaded) => {
+                    if (downloaded < expectedBytes) return;
                     fakeNow += chunkAdvanceMs;
                     sendNext?.();
                 },
