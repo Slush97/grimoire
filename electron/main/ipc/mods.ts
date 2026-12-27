@@ -59,6 +59,11 @@ import { fetchAdoptedThumbnail, type AdoptedThumbnailTarget } from '../services/
 import { getModById } from '../services/modDatabase';
 import { extractArchive, isArchive, type ExtractedVpk } from '../services/extract';
 import {
+    meaningfulArchiveFolder,
+    normalizeArchiveFolderKey,
+    resolveDistinguishingFolders,
+} from '../services/archiveVariantLabel';
+import {
     resolveImportVariantGroupIds,
     resolvePersistedImportVariantGroupIds,
 } from '../services/importVariantGroups';
@@ -842,6 +847,7 @@ ipcMain.handle(
         const trimmed = label.trim();
         setModMetadata(target.metaKey, {
             variantLabel: trimmed.length > 0 ? trimmed : undefined,
+            variantLabelSource: trimmed.length > 0 ? 'manual' : undefined,
         });
         return enrichMod(target);
     }
@@ -1397,17 +1403,34 @@ async function importCustomModSource(
     const passedReview = new Set<string>();
 
     try {
+        const distinguishingFolders = resolveDistinguishingFolders(sourceVpks);
+        const archiveFileStem = !isVpk
+            ? basename(vpkPath).replace(/\.(zip|7z|rar|vpk)$/i, '').trim()
+            : '';
         const plan = planLocalImport(
-            sourceVpks.map((source) => ({
-                // Label seed: the author's own folder inside the archive when
-                // there is one ("Gold/skin.vpk" reads as "Gold"), which is how
-                // GameBanana multi-variant downloads are labelled too, falling
-                // back to the VPK filename stem.
-                seed: source.archiveFolder || localSourceFileStem(source.fileName),
-                // The dialog already read a bare VPK's imprint and sends the
-                // label the user saw, so only archive members are read here.
-                imprint: isVpk ? null : readImprintSummary(source.path),
-            })),
+            sourceVpks.map((source, index) => {
+                // Label seed: the author's meaningful folder inside the archive
+                // (never Deadlock install-path boilerplate like `addons/`),
+                // falling back to the archive stem (for single-VPK archives) or
+                // the VPK filename stem.
+                const rawSingleFolder = meaningfulArchiveFolder(source.archiveDir ?? source.archiveFolder);
+                const singleFolderSeed = rawSingleFolder && normalizeArchiveFolderKey(rawSingleFolder) !== normalizeArchiveFolderKey(trimmedName)
+                    ? rawSingleFolder
+                    : undefined;
+                const folderSeed = sourceVpks.length > 1
+                    ? distinguishingFolders[index].join(' ')
+                    : singleFolderSeed;
+                return {
+                    seed: folderSeed || (
+                        !isVpk && sourceVpks.length === 1 && archiveFileStem
+                            ? archiveFileStem
+                            : localSourceFileStem(source.fileName)
+                    ),
+                    // The dialog already read a bare VPK's imprint and sends the
+                    // label the user saw, so only archive members are read here.
+                    imprint: isVpk ? null : readImprintSummary(source.path),
+                };
+            }),
             trimmedName,
             requestedVariantLabel,
             joinId,

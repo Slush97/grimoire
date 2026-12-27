@@ -356,9 +356,9 @@ export default function VariantPickerModal({
     const enabledCount = variants.filter((v) => v.enabled).length;
 
     const variantDisplayName = (v: Mod) =>
-        v.variantLabel ??
-        v.fileDescription ??
-        v.sourceFileName ??
+        v.variantLabel?.trim() ||
+        v.fileDescription?.trim() ||
+        v.sourceFileName?.trim() ||
         v.fileName;
 
     const startRename = (v: Mod) => {
@@ -489,7 +489,7 @@ export default function VariantPickerModal({
         const conflictDetails = conflictsByVariantId[v.id] ?? [];
         const primaryTitle = variantDisplayName(v);
         const showSecondaryFileName =
-            !!v.variantLabel || !!v.fileDescription || !!v.sourceFileName;
+            !!v.variantLabel?.trim() || !!v.fileDescription?.trim() || !!v.sourceFileName?.trim();
         const heroes = variantHeroes.get(v.id) ?? [];
 
         return (

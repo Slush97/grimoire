@@ -225,4 +225,60 @@ describe('category taxonomy metadata migration', () => {
         expect(sound.globalType).toBe('hud');
         expect(sound.lockerHero).toBe('Vindicta');
     });
+
+    it('clears auto-stamped boilerplate archive variantLabels on linked mods while keeping manual renames and real variants', () => {
+        const rows: ModMetadataMap = {
+            addonsBasic: {
+                modName: 'Holliday Remodel',
+                gameBananaId: 500,
+                gameBananaFileId: 1,
+                fileDescription: 'Original Holliday color scheme',
+                sourceFileName: 'holliday_basic_colors_791e6',
+                archiveVpkPath: 'addons/holliday_remodel_dir.vpk',
+                variantLabel: 'Addons',
+            },
+            wrapperMatch: {
+                modName: 'Holliday Remodel',
+                gameBananaId: 500,
+                gameBananaFileId: 2,
+                fileDescription: 'Duststorm Ranger color scheme',
+                archiveVpkPath: 'Holliday_Remodel/holliday_remodel_dir.vpk',
+                variantLabel: 'Holliday Remodel',
+            },
+            manualRename: {
+                modName: 'Holliday Remodel',
+                gameBananaId: 500,
+                gameBananaFileId: 3,
+                fileDescription: 'Midnight Marshal color scheme',
+                archiveVpkPath: 'addons/holliday_remodel_dir.vpk',
+                variantLabel: 'Addons',
+                variantLabelSource: 'manual',
+            },
+            realVariant: {
+                modName: 'Tailed Infernus',
+                gameBananaId: 666996,
+                gameBananaFileId: 10,
+                vpkIndex: 0,
+                fileDescription: 'Main file',
+                archiveVpkPath: 'Tailed_mod_Beard/pak83_dir.vpk',
+                variantLabel: 'Tailed Mod Beard',
+            },
+            localAddons: {
+                modName: 'Local Skin',
+                localImport: true,
+                sourceFileName: 'skin',
+                variantLabel: 'Addons',
+            },
+        };
+        put(rows);
+
+        const migrated = loadMetadata();
+        expect(migrated.addonsBasic).not.toHaveProperty('variantLabel');
+        expect(migrated.addonsBasic.fileDescription).toBe('Original Holliday color scheme');
+        expect(migrated.wrapperMatch).not.toHaveProperty('variantLabel');
+        expect(migrated.manualRename.variantLabel).toBe('Addons');
+        expect(migrated.manualRename.variantLabelSource).toBe('manual');
+        expect(migrated.realVariant.variantLabel).toBe('Tailed Mod Beard');
+        expect(migrated.localAddons.variantLabel).toBe('Addons');
+    });
 });

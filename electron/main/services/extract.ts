@@ -1,5 +1,5 @@
 import { accessSync, chmodSync, constants, existsSync, mkdirSync, readdirSync, copyFileSync, unlinkSync, writeFileSync, readFileSync, rmdirSync } from 'fs';
-import { join, extname, basename, dirname } from 'path';
+import { join, extname, basename, relative } from 'path';
 import { randomBytes } from 'crypto';
 import { isUtf8 } from 'buffer';
 import AdmZip from 'adm-zip';
@@ -143,6 +143,9 @@ export interface ExtractedVpk {
     /** Immediate parent folder inside the archive, when present. Multi-variant
      *  mods use these folders as the per-variant label. */
     archiveFolder?: string;
+    /** Full normalized relative directory inside the archive (forward-slash
+     *  separated, e.g. `Beard/game/citadel/addons`), when nested in folders. */
+    archiveDir?: string;
 }
 
 /**
@@ -154,6 +157,11 @@ export interface ExtractedVpk {
 function archiveParentFolder(entryName: string): string | undefined {
     const parts = entryName.split(/[\\/]/).filter(Boolean);
     return parts.length >= 2 ? parts[parts.length - 2] : undefined;
+}
+
+function archiveRelativeDir(entryName: string): string | undefined {
+    const parts = entryName.split(/[\\/]/).filter(Boolean);
+    return parts.length >= 2 ? parts.slice(0, -1).join('/') : undefined;
 }
 
 /**
@@ -252,7 +260,12 @@ function extractZip(archivePath: string, destDir: string, accept: (fileName: str
         // VPKs from sibling variant folders.
         const destPath = join(destDir, uniqueDestName(fileName, taken));
         writeFileSync(destPath, entry.getData());
-        extracted.push({ path: destPath, fileName, archiveFolder: archiveParentFolder(entry.entryName) });
+        extracted.push({
+            path: destPath,
+            fileName,
+            archiveFolder: archiveParentFolder(entry.entryName),
+            archiveDir: archiveRelativeDir(entry.entryName),
+        });
     }
 
     return extracted;
@@ -311,7 +324,12 @@ async function extractRar(archivePath: string, destDir: string, accept: (fileNam
             const fileName = basename(file.fileHeader.name);
             const destPath = join(destDir, uniqueDestName(fileName, taken));
             writeFileSync(destPath, Buffer.from(file.extraction));
-            extractedVpks.push({ path: destPath, fileName, archiveFolder: archiveParentFolder(file.fileHeader.name) });
+            extractedVpks.push({
+                path: destPath,
+                fileName,
+                archiveFolder: archiveParentFolder(file.fileHeader.name),
+                archiveDir: archiveRelativeDir(file.fileHeader.name),
+            });
         }
 
         if (extractedVpks.length > 0) {
@@ -434,11 +452,12 @@ function copyVpksToDest(vpks: string[], destDir: string, rootDir: string): Extra
         const fileName = basename(vpk);
         const destPath = join(destDir, uniqueDestName(fileName, taken));
         copyFileSync(vpk, destPath);
-        const parent = dirname(vpk);
+        const relPath = relative(rootDir, vpk);
         copied.push({
             path: destPath,
             fileName,
-            archiveFolder: parent === rootDir ? undefined : basename(parent),
+            archiveFolder: archiveParentFolder(relPath),
+            archiveDir: archiveRelativeDir(relPath),
         });
     }
 

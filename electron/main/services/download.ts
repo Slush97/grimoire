@@ -6,6 +6,11 @@ import { BrowserWindow } from 'electron';
 import { assertVpkSafety } from './modSafety';
 import { getDisabledPath } from './deadlock';
 import { extractArchive, isArchive, checkOneClickOptOut, scanSuspiciousFiles, type ExtractedVpk } from './extract';
+import {
+    meaningfulArchiveFolder,
+    resolveArchiveVariantLabels,
+    resolveDistinguishingFolders,
+} from './archiveVariantLabel';
 import { getCursorPacks, installCursorArchive, setActiveCursorPack, type CursorPackSource } from './cursorPacks';
 import { buildVpkIndexBySize } from './vpkVariantIndex';
 import { randomUUID } from 'crypto';
@@ -664,10 +669,12 @@ interface RenamedVpk {
     fileName: string;
     /** The archive variant folder this VPK came from, if any. */
     archiveFolder?: string;
+    /** Full normalized relative directory inside the archive, if any. */
+    archiveDir?: string;
     /** The VPK's original basename inside the archive. Combined with
-     *  archiveFolder this is a cross-machine-stable identity (unlike fileName,
-     *  which gets a random suffix on collision), used to stamp a deterministic
-     *  vpkIndex so shared profiles restore the right sibling. */
+     *  archiveDir/archiveFolder this is a cross-machine-stable identity (unlike
+     *  fileName, which gets a random suffix on collision), used to stamp a
+     *  deterministic vpkIndex so shared profiles restore the right sibling. */
     sourceFileName: string;
 }
 
@@ -700,15 +707,6 @@ async function installAsCursorMod(
     return true;
 }
 
-/** Title-case a variant folder for display: `Tailed_mod_Beard` -> `Tailed Mod Beard`. */
-function prettifyVariant(folder: string): string {
-    return folder
-        .replace(/[_-]+/g, ' ')
-        .replace(/\s+/g, ' ')
-        .trim()
-        .replace(/\b\w/g, (c) => c.toUpperCase());
-}
-
 async function assertDownloadSafety(
     path: string,
     options: Parameters<typeof assertVpkSafety>[1],
@@ -738,12 +736,18 @@ async function renameVpksToAvoidConflicts(
         ? new Set((await fs.readdir(targetPath)).map((n) => n.toLowerCase()))
         : new Set<string>();
     const renamedFiles: RenamedVpk[] = [];
+    const distinguishingFolders = resolveDistinguishingFolders(extractedVpks);
 
-    for (const { path: vpkPath, fileName, archiveFolder } of extractedVpks) {
+    for (let i = 0; i < extractedVpks.length; i++) {
+        const { path: vpkPath, fileName, archiveFolder, archiveDir } = extractedVpks[i];
         // Prefer the extracted VPK's own descriptive name; for bare pakNN
-        // downloads fall back to the variant folder (so sibling variants get
-        // distinct, readable names) and then the mod's GameBanana name.
-        const finalFileName = makeDisabledFileName(fileName, taken, nameHint, archiveFolder);
+        // downloads fall back to a meaningful variant folder (skipping Deadlock
+        // install-path boilerplate like `addons/` or `game/citadel/addons/`)
+        // and then the mod's GameBanana name.
+        const variantHint = distinguishingFolders[i].length > 0
+            ? distinguishingFolders[i].join('_')
+            : meaningfulArchiveFolder(archiveDir ?? archiveFolder);
+        const finalFileName = makeDisabledFileName(fileName, taken, nameHint, variantHint);
         taken.add(finalFileName.toLowerCase());
 
         if (finalFileName !== fileName) {
@@ -751,10 +755,29 @@ async function renameVpksToAvoidConflicts(
         }
 
         await moveFileWithoutOverwrite(vpkPath, join(targetPath, finalFileName));
-        renamedFiles.push({ fileName: finalFileName, archiveFolder, sourceFileName: fileName });
+        renamedFiles.push({ fileName: finalFileName, archiveFolder, archiveDir, sourceFileName: fileName });
     }
 
     return renamedFiles;
+}
+
+function indexRenamedArchiveVpks(
+    renamed: readonly RenamedVpk[],
+    variantByFile: Map<string, string>,
+    archivePathByFile: Map<string, string>,
+): Map<string, string> {
+    const stableKeyByFile = new Map<string, string>();
+    const resolvedLabels = resolveArchiveVariantLabels(renamed);
+    for (let i = 0; i < renamed.length; i++) {
+        const r = renamed[i];
+        const label = resolvedLabels[i];
+        if (label) variantByFile.set(r.fileName, label);
+        const archiveDir = r.archiveDir ?? r.archiveFolder;
+        // Archive directory + original basename: stable across machines/redownloads.
+        stableKeyByFile.set(r.fileName, `${archiveDir ?? ''}\u0000${r.sourceFileName}`);
+        archivePathByFile.set(r.fileName, archiveDir ? `${archiveDir}/${r.sourceFileName}` : r.sourceFileName);
+    }
+    return stableKeyByFile;
 }
 
 async function collectVpkFileSizes(
@@ -1051,13 +1074,7 @@ async function executeDownload(
 
         // Rename VPKs to avoid conflicts
         const renamed = await renameVpksToAvoidConflicts(deadlockPath, targetPath, extractedVpks, details.name, abort);
-        const stableKeyByFile = new Map<string, string>();
-        for (const r of renamed) {
-            if (r.archiveFolder) variantByFile.set(r.fileName, prettifyVariant(r.archiveFolder));
-            // Archive folder + original basename: stable across machines/redownloads.
-            stableKeyByFile.set(r.fileName, `${r.archiveFolder ?? ''}\u0000${r.sourceFileName}`);
-            archivePathByFile.set(r.fileName, r.archiveFolder ? `${r.archiveFolder}/${r.sourceFileName}` : r.sourceFileName);
-        }
+        const stableKeyByFile = indexRenamedArchiveVpks(renamed, variantByFile, archivePathByFile);
         installedVpks = renamed.map((r) => r.fileName);
 
         // Multi-VPK archive (Warden Remodel et al). Previously kept only
@@ -1532,13 +1549,7 @@ async function executeOneClickDownload(
         }
 
         const renamed = await renameVpksToAvoidConflicts(deadlockPath, targetPath, extractedVpks, oneClickModName, abort);
-        const stableKeyByFile = new Map<string, string>();
-        for (const r of renamed) {
-            if (r.archiveFolder) variantByFile.set(r.fileName, prettifyVariant(r.archiveFolder));
-            // Archive folder + original basename: stable across machines/redownloads.
-            stableKeyByFile.set(r.fileName, `${r.archiveFolder ?? ''}\u0000${r.sourceFileName}`);
-            archivePathByFile.set(r.fileName, r.archiveFolder ? `${r.archiveFolder}/${r.sourceFileName}` : r.sourceFileName);
-        }
+        const stableKeyByFile = indexRenamedArchiveVpks(renamed, variantByFile, archivePathByFile);
         installedVpks = renamed.map((r) => r.fileName);
 
         // Multi-VPK 1-Click archive: prompt the user instead of silently
