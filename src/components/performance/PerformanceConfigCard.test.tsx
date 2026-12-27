@@ -272,6 +272,41 @@ describe('PerformanceConfigCard', () => {
       expect(api.removePerformanceConfig).toHaveBeenCalled();
       expect(powerSwitch().checked).toBe(false);
     });
+
+    it('renders staged controls in a muted inactive style while off, and lights them up when on', async () => {
+      await render({ performanceConfigPresetId: ULTRA.id });
+      await click(button('performance.advanced'));
+
+      const group = host.querySelector('[role="radiogroup"]')!;
+      const selectedCard = card('ultraPotato')!;
+      const inactiveSections = [...host.querySelectorAll('[data-state="inactive"]')];
+
+      expect(group.getAttribute('data-state')).toBe('inactive');
+      expect(group.className).toContain('opacity-60');
+      expect(group.className).toContain('grayscale');
+      expect(selectedCard.className).toContain('border-dashed');
+      expect(selectedCard.className).not.toContain('border-accent');
+      expect(selectedCard.className).not.toContain('bg-accent/5');
+      // Preset grid, Shadows variant row, and expanded Advanced panel all recede while off.
+      expect(inactiveSections).toHaveLength(3);
+
+      await click(powerSwitch());
+
+      expect(group.getAttribute('data-state')).toBe('active');
+      expect(group.className).not.toContain('opacity-60');
+      expect(group.className).not.toContain('grayscale');
+      expect(card('ultraPotato')?.className).toContain('border-accent');
+      expect(card('ultraPotato')?.className).toContain('bg-accent/5');
+      expect(host.querySelectorAll('[data-state="inactive"]')).toHaveLength(0);
+    });
+
+    it('keeps recovery notices at full contrast while off', async () => {
+      status = { ...NOT_APPLIED, state: 'wiped', appliedPresetId: 'sqooky-default' };
+      await render();
+      const noticeButton = button('performance.restore');
+      expect(noticeButton).toBeTruthy();
+      expect(noticeButton?.closest('[data-state="inactive"]')).toBeNull();
+    });
   });
 
   it('tells the app-wide banner to re-check after writing', async () => {
