@@ -15,7 +15,9 @@ const mocks = vi.hoisted(() => ({
         openRequest: vi.fn(),
     },
     cancelAll: vi.fn(), cancelTarget: vi.fn(), cancelRequest: vi.fn(), toast: vi.fn(),
+    app: { settings: { gameBananaFileServer: null as string | null } },
 }));
+vi.mock('../stores/appStore', () => ({ useAppStore: (select: (state: typeof mocks.app) => unknown) => select(mocks.app) }));
 vi.mock('../lib/downloadActivity', async importOriginal => ({
     ...await importOriginal<typeof import('../lib/downloadActivity')>(),
     useDownloadActivity: () => mocks.activity,
@@ -86,6 +88,27 @@ describe('cancel all queued downloads', () => {
         expect(frame.dataset.downloadView).toBe('expanded');
         await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="downloadQueue.collapse"]')!.click());
         expect(frame.dataset.downloadView).toBe('collapsed');
+    });
+
+    it('labels the server as chosen only when it is the one the user picked', async () => {
+        let emitStatus!: (status: unknown) => void;
+        window.electronAPI.onDownloadServerStatus = ((callback: (status: unknown) => void) => {
+            emitStatus = callback;
+            return vi.fn();
+        }) as unknown as ElectronAPI['onDownloadServerStatus'];
+        mocks.app.settings.gameBananaFileServer = 'filecache20';
+        await act(async () => root.render(<DownloadQueueIndicator />));
+        const status = (server: string) => act(async () => emitStatus({
+            jobId: 'job-1', modId: 1, fileId: 1, server, phase: 'selected',
+        }));
+
+        await status('filecache20');
+        expect(host.textContent).toContain('downloadQueue.serverChosen');
+        // A fallback to another mirror is GameBanana's pick, not the user's.
+        await status('filecache36');
+        expect(host.textContent).toContain('downloadQueue.serverAutomatic');
+        expect(host.textContent).not.toContain('downloadQueue.serverChosen');
+        mocks.app.settings.gameBananaFileServer = null;
     });
 
     it('keeps keyboard focus in the active view when opening and collapsing', async () => {

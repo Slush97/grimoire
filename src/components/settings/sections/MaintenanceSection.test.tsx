@@ -37,6 +37,7 @@ describe('MaintenanceSection', () => {
         status: 'healthy',
         availableServers: 13,
         totalServers: 13,
+        servers: [],
         needsProbe: true,
         testedServers: [],
       })),

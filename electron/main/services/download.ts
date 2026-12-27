@@ -632,6 +632,7 @@ export async function downloadFile(
                 try {
                     candidates = await gameBananaFileServerSelector.getCandidates(
                         canonicalUrl.toString(), selectionSignal, redirectHost,
+                        loadSettings().gameBananaFileServer,
                     );
                 } catch (error) {
                     if (selectionSignal?.aborted) throw error;

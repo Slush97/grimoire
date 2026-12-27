@@ -606,6 +606,8 @@ export interface GameBananaFileServerDiagnostics {
     directoryCheckedAt?: number;
     directoryExpiresAt?: number;
     preferredServer?: string;
+    /** Online mirrors from the last directory check, in name order. */
+    servers: string[];
     needsProbe: boolean;
     localProbeCheckedAt?: number;
     testedServers: Array<{

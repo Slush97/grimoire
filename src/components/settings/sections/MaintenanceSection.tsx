@@ -227,7 +227,17 @@ export default function MaintenanceSection() {
         </div>
       </Card>
 
-      <FilterItem id="settings-download-servers"><DownloadServersCard key={downloadRouteVersion} /></FilterItem>
+      <FilterItem id="settings-download-servers"><DownloadServersCard
+        key={downloadRouteVersion}
+        chosenServer={settings?.gameBananaFileServer}
+        onChosenServerChange={settings
+          ? async (server) => {
+            await saveSettings({ ...settings, gameBananaFileServer: server });
+            const { settings: persisted, settingsError } = useAppStore.getState();
+            return settingsError === null && persisted?.gameBananaFileServer === server;
+          }
+          : undefined}
+      /></FilterItem>
       <FilterItem id="settings-download-proxy"><DownloadProxyCard onSaved={() => setDownloadRouteVersion((version) => version + 1)} /></FilterItem>
 
       <Card id="settings-maintenance-settings-sections-modDatabaseCache-card" title={<Tx k="settings.sections.modDatabaseCache" fallback="Mod Database Cache" />} icon={Database}>
