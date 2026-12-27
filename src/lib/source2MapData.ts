@@ -2,6 +2,20 @@ import { z } from 'zod';
 
 const number = z.number().finite();
 const vec3 = z.tuple([number, number, number]);
+// World-space cubic Bezier knots with offsets to their two handles. The
+// compiled mover and all of its children also start in Source world space.
+export const mapTrainSchema = z.object({
+  nodes: z.array(z.object({ origin: vec3, incoming: vec3, outgoing: vec3 })).min(3).max(512),
+  speed: number.positive(),
+  cars: z.array(z.object({
+    matrix: z.array(number).length(16), offset: number.nonnegative(),
+    instances: z.array(number.int().nonnegative()),
+    particles: z.array(z.object({ id: z.string(), delay: number.nonnegative() })),
+    light: number.int().nonnegative().optional(),
+  })).min(1).max(64),
+});
+export type HideoutTrain = z.infer<typeof mapTrainSchema>;
+
 export const probeVolumeSchema = z.object({
   matrix: z.array(number).length(16), min: vec3, max: vec3, size: vec3, offset: vec3,
   fade: vec3, priority: number, handshake: number,

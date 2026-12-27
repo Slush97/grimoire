@@ -1,4 +1,6 @@
 import * as THREE from 'three';
+import type { HideoutSpot } from './hideoutSpots';
+import { SOURCE_TO_GLTF } from './hideoutTransform';
 
 const SIZE = 32;
 const FACES: [THREE.Vector3Tuple, THREE.Vector3Tuple][] = [
@@ -16,6 +18,98 @@ export const ROOM_CLEARANCE_SIZE = SIZE;
 
 /** Room surfaces that bound the viewer camera: every hideout mesh but the world cards. */
 export const HIDEOUT_ROOM_LAYER = 29;
+
+// Large world draws span the entire room. Restrict their index to triangles
+// overlapping the stance once, instead of testing the same hundreds of
+// thousands of triangles against each of the five rays. The original draw
+// stays untouched, including its bounding box and shared vertex attributes.
+function underStance(mesh: THREE.Mesh, area: THREE.Box3): THREE.Mesh | null {
+  const { geometry, material } = mesh;
+  const { index } = geometry;
+  if (!index || index.count < 3000 || Array.isArray(material)) return mesh;
+  const { min, max } = area.clone().applyMatrix4(mesh.matrixWorld.clone().invert());
+  const p = geometry.getAttribute('position');
+  const indices: number[] = [];
+  const end = Math.min(index.count, geometry.drawRange.start + geometry.drawRange.count);
+  for (let i = geometry.drawRange.start; i < end; i += 3) {
+    const a = index.getX(i), b = index.getX(i + 1), c = index.getX(i + 2);
+    if (Math.max(p.getX(a), p.getX(b), p.getX(c)) < min.x || Math.min(p.getX(a), p.getX(b), p.getX(c)) > max.x
+      || Math.max(p.getZ(a), p.getZ(b), p.getZ(c)) < min.z || Math.min(p.getZ(a), p.getZ(b), p.getZ(c)) > max.z
+      || Math.max(p.getY(a), p.getY(b), p.getY(c)) < min.y || Math.min(p.getY(a), p.getY(b), p.getY(c)) > max.y) continue;
+    indices.push(a, b, c);
+  }
+  if (!indices.length) return null;
+  const local = new THREE.BufferGeometry().setAttribute('position', p).setIndex(indices);
+  local.boundingBox = geometry.boundingBox;
+  local.boundingSphere = geometry.boundingSphere;
+  const subset = new THREE.Mesh(local, material);
+  subset.matrixWorld.copy(mesh.matrixWorld);
+  subset.layers.mask = mesh.layers.mask;
+  return subset;
+}
+
+/** Several unparented helpers have their origins inside a snowdrift. Only
+ * lift buried feet. The map also perches helpers on sleds, books and sofas. */
+export function settleHideoutHelpers(helpers: THREE.Object3D[], snow: THREE.Mesh[]) {
+  const reach = 8 * 0.0254;
+  const ray = new THREE.Raycaster(new THREE.Vector3(), new THREE.Vector3(0, -1, 0), 0, reach);
+  const area = new THREE.Box3(), bounds = new THREE.Box3();
+  for (const helper of helpers) {
+    ray.ray.origin.copy(helper.position);
+    ray.ray.origin.y += reach;
+    area.set(helper.position, ray.ray.origin);
+    for (const mesh of snow) {
+      if (!mesh.geometry.boundingBox) mesh.geometry.computeBoundingBox();
+      bounds.copy(mesh.geometry.boundingBox!).applyMatrix4(mesh.matrixWorld);
+      if (!bounds.intersectsBox(area)) continue;
+      const subset = underStance(mesh, area);
+      const hit = subset && ray.intersectObject(subset, false)[0];
+      if (hit) helper.position.y = Math.max(helper.position.y, hit.point.y);
+    }
+  }
+}
+
+/** Measure before rotating or scaling the room. The spawn itself can be
+ * buried in a drift, so cast from above it. Require support under both sides
+ * of the stance and reject furniture or a drop to a different floor. */
+export function hideoutSurface(root: THREE.Object3D, spot: HideoutSpot, layer: number, receivers?: Set<THREE.Material>): HideoutSpot | null {
+  const [x, y, z] = spot.anchor;
+  const yaw = THREE.MathUtils.degToRad(spot.heading);
+  const sin = Math.sin(yaw), cos = Math.cos(yaw);
+  const ray = new THREE.Raycaster(new THREE.Vector3(), new THREE.Vector3(0, -1, 0), 0, 80 * 0.0254);
+  ray.layers.set(layer);
+  if (receivers) ray.layers.enable(HIDEOUT_ROOM_LAYER);
+  const area = new THREE.Box3().setFromCenterAndSize(new THREE.Vector3(x, y, z).applyMatrix4(SOURCE_TO_GLTF),
+    new THREE.Vector3(36, 80, 36).multiplyScalar(0.0254));
+  const bounds = new THREE.Box3(), candidates: THREE.Mesh[] = [];
+  root.traverse(object => {
+    if (!(object instanceof THREE.Mesh) || !object.layers.test(ray.layers)) return;
+    if (!object.geometry.boundingBox) object.geometry.computeBoundingBox();
+    bounds.copy(object.geometry.boundingBox).applyMatrix4(object.matrixWorld);
+    if (!bounds.intersectsBox(area)) return;
+    const candidate = underStance(object, area);
+    if (candidate) candidates.push(candidate);
+  });
+  const heights: number[] = [];
+  // Include heels and toes. On the snowbank beside the desk, the surface
+  // rises another half inch between the middle and the front of a boot.
+  for (const [across, forward] of [[0, 0], [-15, -7], [-15, 7], [15, -7], [15, 7]]) {
+    ray.ray.origin.set(x - across * sin + forward * cos, y + across * cos + forward * sin, z + 40).applyMatrix4(SOURCE_TO_GLTF);
+    const hits = ray.intersectObjects<THREE.Mesh>(candidates, false);
+    const hit = hits.find(({ object, face }) => object.layers.isEnabled(layer) && face
+      && face.normal.clone().applyNormalMatrix(new THREE.Matrix3().getNormalMatrix(object.matrixWorld)).y > 0.75);
+    if (!hit) return null;
+    heights.push(hit.point.y / 0.0254);
+    if (receivers) for (const { object, face, distance } of hits) {
+      if (!face || Math.abs(distance - hit.distance) > 0.0254) continue;
+      receivers.add(Array.isArray(object.material) ? object.material[face.materialIndex] : object.material);
+    }
+  }
+  const floor = Math.max(...heights);
+  if (floor - Math.min(...heights) > 4) return null;
+  // Allow a millimetre of travel in the skinned sole during idle animation.
+  return { anchor: [x, y, floor + 0.05], heading: spot.heading };
+}
 
 /**
  * How far to move the hero away from the camera, along the view axis, to stand midway

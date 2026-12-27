@@ -33,9 +33,10 @@ export function source2LightmapNormalMatrix(heading: number): THREE.Matrix3 {
 
 export function applySource2Lightmap(material: THREE.MeshStandardMaterial, options: {
   direction: THREE.Texture; heading: number; exposure: number; reflections?: boolean;
+  normalFromViewer?: THREE.Matrix3;
   shadows?: THREE.Texture; pointShadowChannels?: THREE.Vector4[]; linearOutput?: boolean;
 }): void {
-  const normalMatrix = source2LightmapNormalMatrix(options.heading);
+  const normalMatrix = options.normalFromViewer ?? source2LightmapNormalMatrix(options.heading);
   material.onBeforeCompile = (shader) => {
     shader.uniforms.source2LightmapDirection = { value: options.direction };
     shader.uniforms.source2NormalFromViewer = { value: normalMatrix };
@@ -79,10 +80,13 @@ export function applySource2Lightmap(material: THREE.MeshStandardMaterial, optio
   material.customProgramCacheKey = () => `source2-sh2-luminance-v2:${options.reflections}:${!!options.shadows}:${!!options.linearOutput}`;
 }
 
-export function applySource2MapProbe(material: THREE.Material, heading: number): void {
+export function source2MapProbeRotation(heading: number): THREE.Matrix3 {
   // PMREM's image-cubemap import mirrors X. Undo that mirror while converting
   // the viewer's heading and Y-up basis back to the probe's Source world axes.
-  const rotation = source2LightmapNormalMatrix(heading).premultiply(new THREE.Matrix3().set(-1, 0, 0, 0, 1, 0, 0, 0, 1));
+  return source2LightmapNormalMatrix(heading).premultiply(new THREE.Matrix3().set(-1, 0, 0, 0, 1, 0, 0, 0, 1));
+}
+
+export function applySource2MapProbe(material: THREE.Material, heading: number, rotation = source2MapProbeRotation(heading)): void {
   const compile = material.onBeforeCompile;
   const key = material.customProgramCacheKey();
   material.onBeforeCompile = (shader, renderer) => {

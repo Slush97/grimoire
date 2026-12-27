@@ -250,6 +250,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
         ipcRenderer.invoke('export-soul-model', metaKey, cacheKey, entry, options),
     exportAnimationModPreview: (metaKey: string) => ipcRenderer.invoke('export-animation-mod-preview', metaKey),
     getHeroShaderNoise: () => ipcRenderer.invoke('get-hero-shader-noise'),
+    pickStudioMotion: () => ipcRenderer.invoke('studio:pickMotion'),
+    studioAttachments: (hero) => ipcRenderer.invoke('studio:attachments', hero),
+    saveStudioCapture: (format, bytes) => ipcRenderer.invoke('studio:save', format, bytes),
     getHeroPoseInfo: (heroName: string, skinSources?: unknown[]) =>
         ipcRenderer.invoke('get-hero-pose-info', heroName, skinSources),
     getSkinEditInfo: (source) => ipcRenderer.invoke('foundry:skinEditInfo', source),

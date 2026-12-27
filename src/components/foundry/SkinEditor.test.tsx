@@ -31,7 +31,9 @@ beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   localStorage.clear();
   host = document.createElement('div'); document.body.append(host); root = createRoot(host);
-  useAppStore.setState({ mods: [mod('saved.vpk', 'Mina custom', { hero: 'Mina', sources: [], edits }), mod('other.vpk', 'Other Mina')], loadMods: reload });
+  // Recovery tests start on the original, with two installed alternatives.
+  useAppStore.setState({ mods: [mod('saved.vpk', 'Mina custom', { hero: 'Mina', sources: [], edits }), mod('other.vpk', 'Other Mina')]
+    .map(item => ({ ...item, enabled: false })), loadMods: reload });
   resume.mockResolvedValue({ skinSources: [], edits, name: 'Mina custom', overlay: { metaKey: 'saved.vpk', priority: 1 }, missing: 0 });
   save.mockResolvedValue({ renamed: {}, overlay: { metaKey: 'saved.vpk', priority: 1 } });
   Object.defineProperty(window, 'electronAPI', { configurable: true, value: {
@@ -53,6 +55,59 @@ async function historyKey(redo = false, target: Element = host.querySelector('se
 }
 
 describe('Door Stuck skin recovery', () => {
+  it('opens on every enabled visual layer, preserves a custom stack by content and excludes priority-root files', async () => {
+    const body = { ...mod('body.vpk', 'Mina body'), priority: 13 };
+    const cap = { ...mod('cap.vpk', 'Hat'), sha256: 'c'.repeat(64), bodyModelHeroes: ['Mina'], priority: 7 };
+    const alt = { ...mod('extra.vpk', 'Mina accessory'), sha256: 'd'.repeat(64), priority: 24, enabled: false };
+    const global = { ...mod('grimoire/priority.vpk', 'Priority'), priorityMod: true };
+    useAppStore.setState({ mods: [cap, global, body, alt] });
+    await mount();
+    const sources = [{ metaKey: 'body.vpk', priority: 13 }, { metaKey: 'cap.vpk', priority: 7 }];
+    expect(window.electronAPI.getSkinEditInfo).toHaveBeenLastCalledWith({ heroName: 'Mina', skinSources: sources });
+    expect(host.textContent).toContain('foundry.skin.globalUnsupported');
+    await act(async () => { host.querySelector<HTMLButtonElement>('[aria-label="foundry.stack.title"]')!.click(); });
+    const dialog = document.querySelector('[role=dialog]')!;
+    expect(dialog.textContent).not.toContain('Priority');
+    await act(async () => { dialog.querySelector<HTMLInputElement>('input:not(:checked)')!.click(); });
+    await act(async () => { [...dialog.querySelectorAll('button')].find(b => b.textContent === 'common.actions.apply')!.click(); });
+    expect(window.electronAPI.getSkinEditInfo).toHaveBeenLastCalledWith({ heroName: 'Mina', skinSources: [
+      { metaKey: 'extra.vpk', priority: 24 }, ...sources,
+    ] });
+    await act(async () => { host.querySelector<HTMLButtonElement>('button[aria-label="#ef4444"]')!.click(); });
+    const custom = previewEdits();
+    act(() => root.unmount()); root = createRoot(host);
+    useAppStore.setState({ mods: [cap, body, { ...alt, metaKey: 'renamed.vpk', priority: 2 }] });
+    await mount();
+    expect(window.electronAPI.getSkinEditInfo).toHaveBeenLastCalledWith({ heroName: 'Mina', skinSources: [
+      ...sources, { metaKey: 'renamed.vpk', priority: 2 },
+    ] });
+    expect(previewEdits()).toEqual(custom);
+    await choose('vanilla');
+    expect(previewEdits()).toEqual([]);
+  });
+
+  it('completes an equipped Locker link with a cap found only in the asset scan', async () => {
+    const body = { ...mod('body.vpk', 'Mina'), priority: 69 };
+    const cap = { ...mod('cap.vpk', 'Cap'), lockerHero: undefined, bodyModelHeroes: ['Mina'], priority: 63 };
+    useAppStore.setState({ mods: [body, cap] });
+    const linked = [{ metaKey: 'body.vpk', priority: 69 }];
+    await act(async () => root.render(<SkinEditor heroName="Mina" initialSkinSources={linked} />));
+    expect(window.electronAPI.getSkinEditInfo).toHaveBeenLastCalledWith({ heroName: 'Mina',
+      skinSources: [...linked, { metaKey: 'cap.vpk', priority: 63 }] });
+  });
+
+  it('resumes an equipped overlay with its companion layers and previews only the resolved originals', async () => {
+    useAppStore.setState({ mods: [mod('saved.vpk', 'Saved', { hero: 'Mina', sources: [], edits }),
+      { ...mod('other.vpk', 'Other Mina'), priority: 11 }] });
+    const body = { metaKey: 'other.vpk', priority: 11 };
+    const overlay = { metaKey: 'saved.vpk', priority: 1 };
+    resume.mockResolvedValueOnce({ skinSources: [body], edits, name: 'Saved', overlay, missing: 0 });
+    await mount();
+    expect(resume).toHaveBeenCalledWith({ heroName: 'Mina', skinSources: [body, overlay] });
+    expect(window.electronAPI.getSkinEditInfo).toHaveBeenCalledWith({ heroName: 'Mina', skinSources: [body] });
+    expect(previewEdits()).toEqual(edits);
+  });
+
   it('combines finish and transparency and resets both with undo support', async () => {
     await mount();
     const click = async (text: string) => {
@@ -272,7 +327,7 @@ describe('Door Stuck skin recovery', () => {
   });
   it('clears the hover tint when selecting a part collapses the part picker', async () => {
     await mount();
-    await act(async () => { host.querySelector<HTMLButtonElement>('button[aria-expanded="false"]')!.click(); });
+    await act(async () => { host.querySelector<HTMLButtonElement>('button[aria-controls][aria-expanded="false"]')!.click(); });
     const pick = host.querySelector<HTMLButtonElement>('button[title="Head.vmat"]')!;
     await act(async () => { pick.dispatchEvent(new MouseEvent('pointerover', { bubbles: true })); });
     expect(host.querySelector('[data-testid="preview"]')?.getAttribute('data-highlight')).toBe('head.vmat');
@@ -289,7 +344,7 @@ describe('Door Stuck skin recovery', () => {
   });
   it('keeps edits across a skin switch and a full unmount', async () => {
     await mount();
-    await act(async () => { host.querySelector<HTMLButtonElement>('button[aria-expanded="false"]')!.click(); });
+    await act(async () => { host.querySelector<HTMLButtonElement>('button[aria-controls][aria-expanded="false"]')!.click(); });
     await act(async () => { host.querySelector<HTMLButtonElement>('button[aria-label="foundry.skin.hidePart"]')!.click(); });
     const pending = previewEdits(); expect(pending).toHaveLength(1);
     await choose('other.vpk'); expect(previewEdits()).toEqual([]);
@@ -299,7 +354,7 @@ describe('Door Stuck skin recovery', () => {
   });
   it('remembers a linked skin and follows its content identity after its slot changes', async () => {
     await act(async () => root.render(<SkinEditor heroName="Mina" initialSkinSources={[{ metaKey: 'other.vpk', priority: 1 }]} />));
-    await act(async () => { host.querySelector<HTMLButtonElement>('button[aria-expanded="false"]')!.click(); });
+    await act(async () => { host.querySelector<HTMLButtonElement>('button[aria-controls][aria-expanded="false"]')!.click(); });
     await act(async () => { host.querySelector<HTMLButtonElement>('button[aria-label="foundry.skin.hidePart"]')!.click(); });
     const pending = previewEdits();
     act(() => root.unmount()); root = createRoot(host);

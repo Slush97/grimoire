@@ -1,9 +1,9 @@
 // Ported from ValveResourceFormat (MIT): ValveResourceFormat/Particles/Upgrade/ParticleFormatUpgrader.cs,
 // UpgradeKV.cs, Vpcf61ToVpcf62.cs, Vpcf62ToVpcf63.cs, Vpcf63ToVpcf64.cs, Vpcf64ToVpcf65.cs,
-// Vpcf65ToVpcf66.cs and the FillTransformInput helper of Vpcf45ToVpcf46.cs.
+// Vpcf65ToVpcf66.cs, Vpcf66ToVpcf67.cs and the FillTransformInput helper of Vpcf45ToVpcf46.cs.
 //
 // VRF replays the vpcf format-conversion chain from the stored KV3 format to the newest one before it
-// reads a definition. Deadlock stores vpcf61 through vpcf66, so only the steps from vpcf61 on are
+// reads a definition. Deadlock stores vpcf61 through vpcf67, so only the steps from vpcf61 on are
 // ported. A definition stored in an older format, or whose format is unknown (VRF then replays the
 // whole chain from its first step), gets the ported steps and an 'unsupported-upgrade' diagnostic.
 
@@ -18,12 +18,17 @@ interface ParticleUpgradeStep {
 }
 
 /** The newest format the chain produces. */
-export const LATEST_FORMAT = 'vpcf66';
+export const LATEST_FORMAT = 'vpcf67';
+
+/** Older vpkmerge builds return the KV3 GUID without a name. Retain unknown IDs for diagnostics. */
+export function particleFormatName(format: string | null): string | null {
+  return format?.toLowerCase() === 'c726819c-1f3b-4d66-8945-f1bf0f03be4e' ? 'vpcf67' : format;
+}
 
 /** The oldest format whose upgrade steps are ported. */
 export const OLDEST_PORTED_FORMAT = 'vpcf61';
 
-/** The chain position each format enters at: generic, vpcf1, ..., vpcf66. */
+/** A future version starts past every known step. Replaying older conversions can corrupt it. */
 function chainIndex(format: string): number {
   if (format === 'generic') {
     return 0;
@@ -31,7 +36,7 @@ function chainIndex(format: string): number {
 
   const match = /^vpcf(\d+)$/.exec(format);
   const version = match ? Number(match[1]) : NaN;
-  return Number.isInteger(version) && version >= 1 && version <= 66 ? version : -1;
+  return Number.isInteger(version) && version >= 1 ? version : -1;
 }
 
 /**
@@ -40,7 +45,8 @@ function chainIndex(format: string): number {
  */
 export function upgradeToLatest(root: KVObject, storedFormat: string | null, diagnostics: ParticleDiagnostics, system?: string): KVObject {
   const upgraded = deepClone(root);
-  const index = storedFormat === null ? -1 : chainIndex(storedFormat);
+  const format = particleFormatName(storedFormat);
+  const index = format === null ? -1 : chainIndex(format);
   const startIndex = index < 0 ? 0 : index;
   const firstPorted = chainIndex(OLDEST_PORTED_FORMAT);
 
@@ -495,4 +501,18 @@ const vpcf65ToVpcf66: ParticleUpgradeStep = {
   },
 };
 
-const STEPS: readonly ParticleUpgradeStep[] = [vpcf61ToVpcf62, vpcf62ToVpcf63, vpcf63ToVpcf64, vpcf64ToVpcf65, vpcf65ToVpcf66];
+const vpcf66ToVpcf67: ParticleUpgradeStep = {
+  fromFormat: 'vpcf66',
+  apply(root) {
+    walkObjects(root, (node) => {
+      if (node._class !== 'C_OP_LightningSnapshotGenerator') return;
+      const start = takeInt(node, 'm_nCPStartPnt', 0);
+      const end = takeInt(node, 'm_nCPEndPnt', 1);
+      const path = mergeObject(node, 'm_PathParams');
+      path.m_nStartControlPointNumber = start | 0;
+      path.m_nEndControlPointNumber = end | 0;
+    });
+  },
+};
+
+const STEPS: readonly ParticleUpgradeStep[] = [vpcf61ToVpcf62, vpcf62ToVpcf63, vpcf63ToVpcf64, vpcf64ToVpcf65, vpcf65ToVpcf66, vpcf66ToVpcf67];

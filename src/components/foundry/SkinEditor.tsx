@@ -15,7 +15,8 @@ import { WorkshopWorkbench } from './WorkshopWorkbench';
 import { SkinPaintPanel, SkinRegionEditor, type PaintTool } from './SkinRegionControls';
 import { adjustSkinPixels, hasRegionEdit, hasSkinPartEdit, keepSkinPartEdit, ORIGINAL_SKIN_COLOR } from '../../lib/skinColorAdjustments';
 import { useAppStore } from '../../stores/appStore';
-import { canonicalHeroName, inferHeroFromTitle, isLockerManagedMod } from '../../lib/lockerUtils';
+import { fallbackSkinMetaKey, initialSkinStack, skinChoiceId, skinSourcesFor, sortedSkinSources, useHeroVisualMods } from '../../lib/heroModStack';
+import { HeroModStackPicker } from './HeroModStackPicker';
 import { editedPartCount, materialBasename } from '../../lib/skinParts';
 import { isGlobalSkinSource, regionMaskKey, STROKE_PATH_LENGTH } from '../../lib/skinEditSchema';
 import { DEFAULT_COLOR_RANGE, hasRegionSelection, isClearRegion, isFinishRegion, isGlowRegion, newRegionId, regionKind, removeRegion, compactLegacySeeds } from '../../lib/skinRegions';
@@ -34,6 +35,7 @@ import type { SkinEditInfo, SkinEditProgress, SkinEditResume, SkinPart, SkinPart
 const MASK_EDGE = 2048;
 
 const NO_SOURCES: HeroPoseSkinSource[] = [];
+const MAX_SKIN_SOURCES = 64;
 const NO_EDITS: SkinPartEdit[] = [];
 const NO_SEEDS: SkinRegionSeed[] = [];
 /** The save schema's limits per part and per area. */
@@ -44,35 +46,39 @@ export default function SkinEditor({ heroName, initialSkinSources = NO_SOURCES, 
 }) {
   const { t } = useTranslation();
   const mods = useAppStore((state) => state.mods);
-  const available = useMemo(() => mods.filter((mod) => !isGlobalSkinSource(mod) && (
-    (isLockerManagedMod(mod) && canonicalHeroName(mod.lockerHero ?? inferHeroFromTitle(mod.name) ?? '') === canonicalHeroName(heroName))
-    || mod.merged?.sources.some((source) => canonicalHeroName(inferHeroFromTitle(source.modName) ?? '') === canonicalHeroName(heroName))
-  )), [mods, heroName]);
-  const identity = (mod: (typeof mods)[number]) => mod.sha256 ?? mod.metaKey;
+  const visual = useHeroVisualMods(heroName);
+  const available = useMemo(() => visual.filter(mod => !isGlobalSkinSource(mod)), [visual]);
+  const equipped = useMemo(() => skinSourcesFor(available.filter(mod => mod.enabled)), [available]);
+  const equippedGlobal = initialSkinSources.some(isGlobalSkinSource) || visual.some(mod => isGlobalSkinSource(mod)
+    && (mod.enabled || initialSkinSources.some(source => source.metaKey === mod.metaKey)));
+  const linked = initialSkinSources.filter(source => !isGlobalSkinSource(source)
+    && !mods.some(mod => mod.metaKey === source.metaKey && isGlobalSkinSource(mod)));
+  const identity = (mod: (typeof mods)[number]) => skinChoiceId(mod, available);
   const targetKey = (sources: HeroPoseSkinSource[]) => JSON.stringify([...new Set(sources.flatMap((source) => {
     const mod = mods.find((item) => item.metaKey === source.metaKey);
     return mod?.skinEdit?.sources ?? [mod ? identity(mod) : source.metaKey];
   }))].sort());
   const [lastSelection, setLastSelection] = useFoundryDraft<string | string[]>(`skin:${heroName}:selection`,
-    z.union([z.string().max(500), z.array(z.string().max(500)).max(64)]), 'vanilla');
-  const equippedGlobal = initialSkinSources.some(isGlobalSkinSource);
-  const equippedEditable = initialSkinSources.length > 0 && !equippedGlobal;
+    z.union([z.string().max(500), z.array(z.string().max(500)).max(MAX_SKIN_SOURCES)]), 'equipped');
+  const identities = (sources: HeroPoseSkinSource[]) => sources.map(source => {
+    const mod = available.find(item => item.metaKey === source.metaKey);
+    return mod ? identity(mod) : source.metaKey;
+  });
+  const begin = (requested: HeroPoseSkinSource[], session: number) => ({
+    requested, sources: requested, session, draftKey: targetKey(requested), resume: null as SkinEditResume | null,
+    resuming: requested.some(source => mods.some(mod => mod.metaKey === source.metaKey && mod.skinEdit)),
+  });
   const [selection, setSelection] = useState(() => {
+    if (linked.length || lastSelection === 'equipped') {
+      const starting = initialSkinStack(available, equipped, linked);
+      return begin(starting.length <= MAX_SKIN_SOURCES ? starting : NO_SOURCES, 0);
+    }
     const ids = typeof lastSelection === 'string' ? [lastSelection] : lastSelection;
-    const remembered = ids.flatMap((id) => {
-      const mod = available.find((item) => identity(item) === id);
-      return mod ? [{ metaKey: mod.metaKey, priority: mod.priority }] : [];
-    });
-    const value = equippedEditable || remembered.length > 1 ? 'equipped' : remembered[0]?.metaKey ?? 'vanilla';
-    const sources = equippedEditable ? initialSkinSources : remembered.length ? remembered : NO_SOURCES;
-    return { value, equipped: equippedEditable ? initialSkinSources : remembered, sources, requested: sources, draftKey: targetKey(sources), session: 0, resume: null as SkinEditResume | null,
-      resuming: sources.some((source) => mods.some((mod) => mod.metaKey === source.metaKey && mod.skinEdit)) };
+    const remembered = ids.flatMap(id => available.find(mod => identity(mod) === id) ?? []);
+    return begin(skinSourcesFor(remembered), 0);
   });
   const rememberLinkedSkin = useEffectEvent(() => {
-    if (equippedEditable) setLastSelection(initialSkinSources.map((source) => {
-      const mod = mods.find((item) => item.metaKey === source.metaKey);
-      return mod ? identity(mod) : source.metaKey;
-    }));
+    if (linked.length) setLastSelection(selection.requested === equipped ? 'equipped' : identities(selection.requested));
   });
   useEffect(() => { rememberLinkedSkin(); }, [heroName]);
   const [resumeError, setResumeError] = useState<string | null>(null);
@@ -81,23 +87,15 @@ export default function SkinEditor({ heroName, initialSkinSources = NO_SOURCES, 
     let cancelled = false;
     window.electronAPI.resumeSkinEdit({ heroName, skinSources: selection.requested }).then((resume) => {
       if (!cancelled) setSelection((current) => ({ ...current, resuming: false, resume,
-        equipped: current.value === 'equipped' ? resume.skinSources : current.equipped,
-        sources: resume.skinSources, session: current.session + 1 }));
+        sources: sortedSkinSources(resume.skinSources), session: current.session + 1 }));
     }).catch((reason: unknown) => { if (!cancelled) setResumeError(String(reason)); });
     return () => { cancelled = true; };
   }, [selection.resuming, selection.requested, heroName]);
-  const select = (value: string) => {
+  const select = (next?: HeroPoseSkinSource[]) => {
+    const sources = next ?? equipped;
     setResumeError(null);
-    const picked = available.find((mod) => mod.metaKey === value);
-    setLastSelection(picked ? identity(picked) : value === 'equipped' ? selection.equipped.map((source) => {
-      const mod = mods.find((item) => item.metaKey === source.metaKey);
-      return mod ? identity(mod) : source.metaKey;
-    }) : value);
-    setSelection((current) => {
-      const sources = value === 'equipped' ? current.equipped : picked ? [{ metaKey: picked.metaKey, priority: picked.priority }] : NO_SOURCES;
-      return { ...current, value, session: current.session + 1, sources, requested: sources, draftKey: targetKey(sources), resume: null,
-        resuming: sources.some((source) => mods.some((mod) => mod.metaKey === source.metaKey && mod.skinEdit)) };
-    });
+    setLastSelection(!next ? 'equipped' : next.length ? identities(next) : 'vanilla');
+    setSelection(current => begin(sources, current.session + 1));
   };
   // Saving can enable and repack mods; follow them so the session stays on the same skin.
   const followSave = (renamed: Record<string, HeroPoseSkinSource>, edits: SkinPartEdit[], name: string, overlay: HeroPoseSkinSource) => {
@@ -108,23 +106,34 @@ export default function SkinEditor({ heroName, initialSkinSources = NO_SOURCES, 
         ? sources.map((source) => renamed[source.metaKey] ?? source) : sources;
       const sources = remap(current.sources);
       const resume = { skinSources: sources, overlay, edits, name, missing: 0 };
-      return { ...current, value: overlay.metaKey, equipped: remap(current.equipped), sources, resume };
+      return { ...current, requested: [overlay], sources, resume };
     });
   };
   const resumed = selection.resume;
-  const sourceControl = <label className="flex min-w-0 max-w-sm items-center gap-2 text-xs text-text-secondary">
-    <span>{t('foundry.skin.source')}</span>
-    <Select inputSize="sm" value={selection.value} onChange={(event) => select(event.target.value)}>
-      <option value="vanilla">{t('foundry.skin.originalGame')}</option>
-      {(equippedEditable || selection.equipped.length > 1) && <option value="equipped">{t('foundry.skin.equipped')}</option>}
-      {available.map((mod) => <option key={mod.metaKey} value={mod.metaKey}>{mod.name}</option>)}
-    </Select>
-  </label>;
+  const selected = selection.requested;
+  const value = selected.length === 0 ? 'vanilla' : selected.length === 1 ? selected[0].metaKey
+    : selected.length === equipped.length && selected.every((s, i) => s.metaKey === equipped[i].metaKey) ? 'equipped' : 'stack';
+  const sourceControl = <>
+    <HeroModStackPicker compact available={available} sources={selected} equipped={equipped} change={select} limit={MAX_SKIN_SOURCES} />
+    <label className="flex min-w-0 max-w-xs items-center gap-2 text-xs text-text-secondary">
+      <span>{t('foundry.skin.source')}</span>
+      <Select inputSize="sm" value={value} onChange={event => {
+        const key = event.target.value;
+        select(key === 'equipped' ? undefined : skinSourcesFor(available.filter(mod => mod.metaKey === key)));
+      }}>
+        <option value="vanilla">{t('foundry.skin.originalGame')}</option>
+        {equipped.length > 1 && <option value="equipped" disabled={equipped.length > MAX_SKIN_SOURCES}>{t('foundry.skin.equipped')}</option>}
+        {value === 'stack' && <option value="stack" disabled>{t('foundry.stack.layers')}</option>}
+        {available.map(mod => <option key={mod.metaKey} value={mod.metaKey}>{mod.name}</option>)}
+      </Select>
+    </label>
+  </>;
   if (selection.resuming) {
     return <>{sourceControl}{resumeError ? <p role="alert" title={skinEditErrorDetail(resumeError)} className="text-sm text-state-danger">{skinEditErrorMessage(resumeError, t)}</p>
       : <p role="status" className="text-xs text-text-secondary">{t('foundry.skin.loading')}</p>}</>;
   }
   return <>
+    {equipped.length > MAX_SKIN_SOURCES && <p role="status" className="text-xs text-state-warning">{t('foundry.stack.limit', { count: MAX_SKIN_SOURCES })}</p>}
     {equippedGlobal && <p role="status" className="text-xs text-state-warning">{t('foundry.skin.globalUnsupported')}</p>}
     {!!resumed?.missing && <p role="status" className="text-xs text-state-warning">{t('foundry.skin.sourceMissing', { count: resumed.missing })}</p>}
     <SkinEditorSession key={selection.session} draftKey={`skin:${heroName}:${selection.draftKey}`} heroName={heroName} sources={selection.sources} initialEdits={resumed?.edits} initialName={resumed?.name}
@@ -426,7 +435,8 @@ export function SkinEditorSession({ heroName, sources, draftKey = `skin:${heroNa
     {unsupportedSurface && <p role="status" className="text-xs text-state-warning">{t('foundry.skin.ghostUnsupported')}</p>}
     <WorkshopWorkbench preview={
         !formAvailable ? <p role="status" className="p-4 text-sm text-text-secondary">{t('foundry.skin.formUnavailable', { form: t(form.labelKey) })}</p>
-        : <SharedHeroViewer heroName={form.previewHero} sceneSurface="doorStuck" skinSources={sources} partEdits={comparison === 'original' ? NO_EDITS : edits}
+        : <SharedHeroViewer heroName={form.previewHero} sceneSurface="doorStuck" skinSources={sources}
+            fallbackSkinMetaKey={fallbackSkinMetaKey(sources)} partEdits={comparison === 'original' ? NO_EDITS : edits}
             focusMaterial={formParts.some((part) => part.material === focusMaterial) ? focusMaterial : null}
             onPreviewCapture={receiveCapture}
             onRegionBaker={setBaker}

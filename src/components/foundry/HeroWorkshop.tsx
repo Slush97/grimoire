@@ -1,8 +1,9 @@
-import { useEffect, useMemo, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
 import { z } from 'zod';
 import { useFoundryDraft } from '../../lib/useFoundryDraft';
 import {
   ArrowLeft,
+  Clapperboard,
   Sparkles,
   Swords,
   Zap,
@@ -26,6 +27,9 @@ import MovementFxEditor from './MovementFxEditor';
 import SkinEditor from './SkinEditor';
 import { SegmentedControl } from '../common/ui';
 import type { HeroPoseSkinSource } from '../../types/portrait';
+import { FanSpinner } from '../common/PreviewLoader';
+
+const AnimationStudio = lazy(() => import('../studio/AnimationStudio'));
 
 interface HeroWorkshopProps {
   hero: HeroInfo;
@@ -37,7 +41,7 @@ interface HeroWorkshopProps {
   onBack: () => void;
   skinSources?: HeroPoseSkinSource[];
 }
-type SectionId = 'appearance' | 'abilities' | 'mechanics' | 'voice' | 'icons';
+type SectionId = 'appearance' | 'abilities' | 'mechanics' | 'studio' | 'voice' | 'icons';
 
 
 /**
@@ -57,7 +61,7 @@ type SectionId = 'appearance' | 'abilities' | 'mechanics' | 'voice' | 'icons';
  */
 export default function HeroWorkshop({ hero, heroNames, onBack, previous, next, onNavigate, skinSources }: HeroWorkshopProps) {
   const { t } = useTranslation();
-  const [section, setSection] = useFoundryDraft<SectionId>('workshop:section', z.enum(['appearance', 'abilities', 'mechanics', 'voice', 'icons']), 'appearance');
+  const [section, setSection] = useFoundryDraft<SectionId>('workshop:section', z.enum(['appearance', 'abilities', 'mechanics', 'studio', 'voice', 'icons']), 'appearance');
   const [renderStep, setRenderStep] = useState(0);
   const [nameFailed, setNameFailed] = useState(false);
   const [currentHero, setCurrentHero] = useState(hero.codename);
@@ -71,8 +75,8 @@ export default function HeroWorkshop({ hero, heroNames, onBack, previous, next, 
   useEffect(() => {
     if (linkedSkin) { setSection('appearance'); setAppearanceTool('parts'); }
   }, [linkedSkin, setSection, setAppearanceTool]);
-  // Both edit on the hero model, so the section nav moves up beside the hero.
-  const editingSkin = section === 'appearance' || section === 'mechanics';
+  // Model workbenches keep the section nav beside the hero.
+  const editingSkin = section === 'appearance' || section === 'mechanics' || section === 'studio';
 
   // A single-hero roster so the reused browse panels are pre-scoped to this hero
   // (they each carry their own hero filter; handing them one hero pins it).
@@ -82,6 +86,7 @@ export default function HeroWorkshop({ hero, heroNames, onBack, previous, next, 
     { id: 'appearance', label: t('foundry.workshop.appearance', 'Appearance'), icon: Sparkles },
     { id: 'abilities', label: t('foundry.workshop.abilities', 'Abilities'), icon: Swords },
     { id: 'mechanics', label: t('foundry.workshop.mechanics'), icon: Zap },
+    { id: 'studio', label: t('foundry.workshop.studio'), icon: Clapperboard },
     { id: 'voice', label: t('foundry.workshop.voice', 'Voice'), icon: Volume2 },
     { id: 'icons', label: t('foundry.workshop.icons', 'Icons & Textures'), icon: ImageIcon },
   ];
@@ -197,6 +202,10 @@ export default function HeroWorkshop({ hero, heroNames, onBack, previous, next, 
             <SoundBrowse heroes={scopedRoster} heroNames={heroNames} only="gameplay" />
           ) : section === 'mechanics' ? (
             <MovementFxEditor heroName={hero.name} skinSources={skinSources} />
+          ) : section === 'studio' ? (
+            <Suspense fallback={<FanSpinner className="m-auto h-8 w-8" />}>
+              <AnimationStudio key={hero.name} heroName={hero.name} heroNames={heroNames} skinSources={skinSources} />
+            </Suspense>
           ) : section === 'voice' ? (
             <SoundBrowse heroes={scopedRoster} heroNames={heroNames} only="voice" />
           ) : section === 'icons' ? (

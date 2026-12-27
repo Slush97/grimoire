@@ -1072,6 +1072,9 @@ export interface ElectronAPI {
     /** Saves a room frame next to the hideout scene cache `key`, served back at `grimoire-hero://s/<key>/snapshots/<name>`. */
     saveHideoutSnapshot: (key: string, name: string, bytes: Uint8Array) => Promise<void>;
     getHeroShaderNoise: () => Promise<string>;
+    pickStudioMotion: () => Promise<import('../lib/studio/files').MotionFile | null>;
+    studioAttachments: (hero: string) => Promise<import('./modelAttachment').ModelAttachment[]>;
+    saveStudioCapture: (format: import('../lib/studio/files').CaptureFormat, bytes: Uint8Array) => Promise<boolean>;
     getHeroPoseInfo: (
         heroName: string,
         skinSources?: HeroPoseSkinSource[]

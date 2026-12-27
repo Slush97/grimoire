@@ -83,7 +83,11 @@ const near = (vector: THREE.Vector3, saved: readonly number[], distance: number)
 const header = (pose: Pose): HideoutSnapshotHeader => ({ version: HIDEOUT_SNAPSHOT_VERSION, ...pose });
 const samePose = (a: Pose, b: Pose) => hideoutSnapshotMatches(header(a), b.view, b.projection, b.placement, b.width, b.height, 0);
 
-export interface HideoutRoom { meshes: readonly THREE.Object3D[]; lights: readonly THREE.Light[] }
+export interface HideoutRoom {
+  meshes: readonly THREE.Object3D[];
+  lights: readonly THREE.Light[];
+  contactCount?: THREE.IUniform<number>;
+}
 
 /** Renders the room alone, as the post pipeline's scene pass would (4x MSAA,
  *  half float), and reads back its color and depth. Other lights in the scene,
@@ -120,7 +124,11 @@ async function captureRoom(gl: THREE.WebGLRenderer, scene: THREE.Scene, camera: 
     camera.layers.set(CAPTURE_LAYER);
     gl.autoClear = true;
     gl.setRenderTarget(target);
-    gl.render(scene, camera);
+    // Keep the saved background independent of the current hero's pose.
+    const contacts = room.contactCount;
+    const count = contacts?.value ?? 0;
+    if (contacts) contacts.value = 0;
+    try { gl.render(scene, camera); } finally { if (contacts) contacts.value = count; }
     for (const { light, intensity } of dimmed) light.intensity = intensity;
     dimmed.length = 0;
     camera.layers.mask = layers;

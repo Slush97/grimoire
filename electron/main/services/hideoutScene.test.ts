@@ -3,8 +3,21 @@ import { mkdtempSync, mkdirSync, writeFileSync, existsSync, readdirSync } from '
 import { tmpdir } from 'os';
 import { join } from 'path';
 
+function sceneGlb(json: Buffer) {
+  const padded = Buffer.concat([json, Buffer.alloc((4 - json.length % 4) % 4, 0x20)]);
+  const glb = Buffer.alloc(28 + padded.length);
+  glb.write('glTF', 0, 'ascii');
+  glb.writeUInt32LE(2, 4);
+  glb.writeUInt32LE(glb.length, 8);
+  glb.writeUInt32LE(padded.length, 12);
+  glb.writeUInt32LE(0x4e4f534a, 16);
+  padded.copy(glb, 20);
+  glb.writeUInt32LE(0x004e4942, 24 + padded.length);
+  return glb;
+}
+
 const h = vi.hoisted(() => ({ userData: '', binary: '', version: 'vpkmerge 0.25.0', failing: new Set<string>(), exported: [] as string[], overrides: false,
-  props: false, clipExports: [] as string[][], rigged: new Set<string>(),
+  props: false, clipExports: [] as string[][], rigged: new Set<string>(), extraEntities: [] as Record<string, unknown>[],
   requests: [] as { entry: string; out: string; pose?: string; materialOverrides?: { meshIndex: number; drawCallIndex: number; material: string }[] }[] }));
 vi.mock('electron', () => ({ app: { getPath: () => h.userData } }));
 vi.mock('./modMerger', async () => {
@@ -21,16 +34,7 @@ vi.mock('./modMerger', async () => {
         ? '{"asset":{"version":"2.0"},"scenes":[{"nodes":[]}],"accessors":[{"max":[4.8]}],"animations":[{"samplers":[{"input":0}]}]}'
         : skinned ? '{"asset":{"version":"2.0"},"scenes":[{"nodes":[]}],"skins":[{"joints":[0]}]}'
         : '{"asset":{"version":"2.0"},"scenes":[{"nodes":[]}]} ');
-      const padded = Buffer.concat([json, Buffer.alloc((4 - json.length % 4) % 4, 0x20)]);
-      const glb = Buffer.alloc(28 + padded.length);
-      glb.write('glTF', 0, 'ascii');
-      glb.writeUInt32LE(2, 4);
-      glb.writeUInt32LE(glb.length, 8);
-      glb.writeUInt32LE(padded.length, 12);
-      glb.writeUInt32LE(0x4e4f534a, 16);
-      padded.copy(glb, 20);
-      glb.writeUInt32LE(0x004e4942, 24 + padded.length);
-      write(out, glb);
+      write(out, sceneGlb(json));
   };
   return {
     vpkmergeBinaryPath: () => h.binary,
@@ -43,6 +47,10 @@ vi.mock('./modMerger', async () => {
         // Like the real exporter, an unposed rigged model keeps its skin and a pose bakes it away.
         return JSON.stringify(requests.map(request => { try { exportOne(request.entry, request.out, false, h.rigged.has(request.entry) && !request.pose); return null; } catch { return 'export failed'; } }));
       }
+      if (h.extraEntities.length && args[1] === 'maps/dl_hideout/ents.vents_c') return JSON.stringify({ m_entityKeyValues: [
+        { keyValues3Data: { values: { classname: 'info_team_spawn', targetname: 'player_spawn', origin: [1, 2, 3] } } },
+        ...h.extraEntities.map(values => ({ keyValues3Data: { values } })),
+      ] });
       if (h.props && args[1] === 'maps/dl_hideout/ents.vents_c') return JSON.stringify({ m_entityKeyValues: [
         { keyValues3Data: { values: { classname: 'info_team_spawn', targetname: 'player_spawn', origin: [1, 2, 3] } } },
         ...[[0, 0], [10, 0]].map(origin => ({ keyValues3Data: { values: { classname: 'prop_dynamic', model: 'models/ghost.vmdl', origin: [...origin, 0], renderamt: 255,
@@ -78,6 +86,28 @@ describe('hideout scene cache', () => {
     mkdirSync(join(dl, 'game', 'citadel', 'maps'), { recursive: true });
     writeFileSync(join(dl, 'game', 'citadel', 'maps', 'dl_hideout.vpk'), 'map');
     writeFileSync(join(dl, 'game', 'citadel', 'pak01_dir.vpk'), 'base');
+  });
+
+  it('discovers original alpha and snow inputs and deduplicates them in the scene bundle', async () => {
+    const { createHideoutBundle, hideoutOverlayEntries } = await import('./hideoutBundle');
+    const materials = [
+      { shader: 'citadel_overlay.vfx', texture_slots: { g_tColor: 'paint.vtex' } },
+      { shader: 'environment_blend.vfx', ints: { F_SNOW_TRAILS: 1, F_UV_OVERLAY: 1 },
+        texture_slots: { g_tColorOverlay: 'paint.vtex', g_tNormalRoughnessOverlay: 'packed.vtex', g_tRevealMask2: 'blend.vtex' } },
+      { shader: 'pbr.vfx', texture_slots: { g_tColor: 'ordinary.vtex' } },
+    ].map(morphic => ({ extras: { morphic } }));
+    const bytes = sceneGlb(Buffer.from(JSON.stringify({ materials })));
+    const name = 'overlays.glb';
+    writeFileSync(join(dl, name), bytes);
+    const entries = await hideoutOverlayEntries(dl, [name]);
+    expect(entries).toEqual(new Set(['paint.vtex', 'packed.vtex', 'blend.vtex']));
+    const overlays = new Map([...entries].map(entry => [entry, Buffer.from(entry)]));
+    const bundle = createHideoutBundle([{ name, bytes }], overlays);
+    expect(bundle.stats.images).toBe(3);
+    const document = JSON.parse(bundle.bytes.toString('utf8', 20, 20 + bundle.bytes.readUInt32LE(12)));
+    expect(document.materials[0]).toMatchObject({ alphaMode: 'BLEND', pbrMetallicRoughness: { baseColorTexture: { index: 0 } } });
+    expect(document.materials[1].extras.morphic.textures).toEqual({ g_tColorOverlay: 0, g_tNormalRoughnessOverlay: 1, g_tRevealMask2: 2 });
+    expect(createHideoutBundle([{ name, bytes }]).stats.images).toBe(0);
   });
 
   it('keeps a failed export for the session, then retries it on open and reuses the models that exported', async () => {
@@ -151,6 +181,42 @@ describe('hideout scene cache', () => {
       expect((await loadHideoutScene(dl)).instances.filter(instance => instance.animation)).toHaveLength(2);
       expect(h.clipExports).toEqual([]);
     } finally { h.props = false; }
+  });
+
+  it('caches one familiar clip for the room and moving riders, with indices into the final instance list', async () => {
+    const { loadHideoutScene } = await import('./hideoutScene');
+    const prop = { classname: 'prop_dynamic', renderamt: 255, origin: [10, 0, 0] };
+    const helper = { classname: 'info_citadel_familiar_helper', origin: [5, 0, 0] };
+    const mover = { classname: 'func_mover', path_name: 'track', speed: 100, origin: [10, 0, 0] };
+    const path = { classname: 'path_mover', targetname: 'track', hammerUniqueId: 'pf:17', closed_loop: true };
+    h.extraEntities = [
+      helper, { ...helper, origin: [0, 20, 31], parentname: 'car' },
+      { ...prop, model: 'models/abilities/familiar/familiar_helper_npc.vmdl', parentname: 'lead', origin: [0, 0, 42],
+        StartingAnim: 'hideout_helper_idle', StartingAnimationLoopMode: 'ANIM_LOOP_MODE_LOOPING' },
+      { ...prop, model: 'models/winter/winter_01_toy_locomotive_01.vmdl', parentname: 'lead' },
+      { ...prop, model: 'models/winter/winter_01_toy_wagon_01.vmdl', targetname: 'car', parentname: 'second' },
+      { ...mover, targetname: 'lead' }, { ...mover, targetname: 'second', origin: [10, 40, 0], follow_other_mover_entity: 'lead' }, path,
+      ...[2, 0, 1].map(i => ({ classname: 'path_node_mover', path_Index: i, path_uniqueid: 'pf:17',
+        origin: [i * 40, i * i, 0], in_tangent_local: [-6, 0, 0], out_tangent_local: [6, 0, 0] })),
+    ];
+    h.clipExports = [];
+    try {
+      writeFileSync(h.binary, 'winter scene export with moving train');
+      const scene = await loadHideoutScene(dl);
+      const helpers = scene.instances.filter(instance => instance.animation?.clip === 'hideout_helper_idle');
+      expect(helpers).toHaveLength(3);
+      expect(new Set(helpers.map(instance => instance.model)).size).toBe(1);
+      expect(h.clipExports).toHaveLength(1);
+      expect(scene.train?.cars.map(car => car.offset)).toEqual([0, 40]);
+      expect(scene.train?.cars.map(car => car.instances.map(index => scene.instances[index].matrix[14]))).toEqual([[0, 42], [0, 31]]);
+      expect((await loadHideoutScene(dl)).train).toEqual(JSON.parse(JSON.stringify(scene.train)));
+      h.extraEntities = [helper];
+      writeFileSync(h.binary, 'regular hideout with no holiday entities');
+      const regular = await loadHideoutScene(dl);
+      expect(regular.train).toBeUndefined();
+      expect(regular.instances.filter(instance => instance.animation?.clip === 'hideout_helper_idle')).toHaveLength(1);
+      expect(regular.failures).toEqual([]);
+    } finally { h.extraEntities = []; }
   });
 
   it('exports a separate material-aware variant and reuses matching overrides', async () => {

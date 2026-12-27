@@ -6,7 +6,7 @@ import { readVpkEntryBytes } from './vpk';
 import { runVpkmergeStdout } from './modMerger';
 import type { HeroAnimationInfo } from '../../../src/lib/heroAnimationCatalog';
 
-type AnimationMetadata = Pick<HeroAnimationInfo, 'additive' | 'rootMotion'>;
+type AnimationMetadata = Pick<HeroAnimationInfo, 'additive' | 'rootMotion' | 'motion' | 'hasEvents'>;
 
 /** Exact model/source/timing associations from the installed production catalog. */
 const PRODUCTION_CLIP_ALIASES: Readonly<Record<string, Readonly<Record<string, string>>>> = {
@@ -38,6 +38,20 @@ export function heroAnimationMetadataPaths(entry: string, name: string): string[
   return paths;
 }
 
+/** A static pose consumes no words in any frame. A root sample alone is present
+ * even in a held pose. Keep event presence independent of the motion category. */
+function classifyMotion(raw: Record<string, unknown>, frames: number, rootMotion: boolean): Pick<AnimationMetadata, 'motion' | 'hasEvents'> {
+  const tracks = raw.m_trackCompressionSettings;
+  if (!Array.isArray(tracks) || !tracks.length) return {};
+  const keys = ['m_bIsRotationStatic', 'm_bIsTranslationStatic', 'm_bIsScaleStatic'];
+  if (!tracks.every(track => track && keys.every(key => typeof track[key] === 'boolean'))) return {};
+  const hasEvents = Array.isArray(raw.m_events) && raw.m_events.length > 0;
+  if (tracks.some(track => keys.some(key => !track[key]))) return { motion: 'animated', hasEvents };
+  const offsets = raw.m_compressedPoseOffsets;
+  if (!Array.isArray(offsets) || offsets.length !== frames || !offsets.every(offset => offset === 0)) return {};
+  return { motion: rootMotion ? 'root-driven' : hasEvents ? 'event-bearing' : 'held', hasEvents };
+}
+
 /** NmClip and embedded legacy clips may share names but contain different
  * animation data. Only use compiled flags when frame count and duration agree. */
 export function parseHeroAnimationMetadata(raw: unknown, clip: HeroAnimationInfo): AnimationMetadata | null {
@@ -49,12 +63,14 @@ export function parseHeroAnimationMetadata(raw: unknown, clip: HeroAnimationInfo
   const root = r.m_rootMotion as Record<string, unknown> | undefined;
   const linear = root?.m_flAverageLinearVelocity;
   const angular = root?.m_flAverageAngularVelocityRadians;
-  return { additive: r.m_bIsAdditive, rootMotion: (typeof linear === 'number' && Number.isFinite(linear) && Math.abs(linear) > 0.01)
-    || (typeof angular === 'number' && Number.isFinite(angular) && Math.abs(angular) > 0.001) };
+  const rootMotion = (typeof linear === 'number' && Number.isFinite(linear) && Math.abs(linear) > 0.01)
+    || (typeof angular === 'number' && Number.isFinite(angular) && Math.abs(angular) > 0.001)
+    || (Array.isArray(root?.m_transforms) && root.m_transforms.length > 1);
+  return { additive: r.m_bIsAdditive, rootMotion, ...classifyMotion(r, clip.frameCount, rootMotion) };
 }
 
-/** Read the selected model's neighboring compiled clips. A missing modern
- * asset does not invent metadata for its legacy counterpart. */
+/** Annotate matching catalog candidates before the rigged-clip pass copies them.
+ * Keep the existing flag map for callers that merge additive and travel exclusions. */
 export async function readHeroAnimationMetadata(vpk: string, base: string, entry: string, clips: readonly HeroAnimationInfo[]): Promise<Map<string, AnimationMetadata>> {
   const metadata = new Map<string, AnimationMetadata>();
   if (!/^models\/heroes[^/]*\/[a-zA-Z0-9_./-]+\.vmdl_c$/.test(entry) || entry.includes('..')) return metadata;
@@ -72,7 +88,14 @@ export async function readHeroAnimationMetadata(vpk: string, base: string, entry
         try {
           const raw: unknown = JSON.parse(await runVpkmergeStdout(['soundevents', file]));
           const flags = parseHeroAnimationMetadata(raw, clip);
-          if (flags) { metadata.set(clip.name, flags); return; }
+          if (flags) {
+            metadata.set(clip.name, flags);
+            if (flags.motion) {
+              clip.motion = flags.motion;
+              clip.hasEvents = flags.hasEvents;
+            }
+            return;
+          }
         } catch {
           // Older exporters may not decode this graph generation. The reviewed
           // catalog remains the fallback; missing flags are not invented.

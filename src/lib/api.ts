@@ -395,6 +395,11 @@ export async function exportRiggedHeroPose(
   return window.electronAPI.exportRiggedHeroPose(heroName, skinSources, fallbackSkinMetaKey, meshGroup);
 }
 
+export const pickStudioMotion = () => window.electronAPI.pickStudioMotion();
+export const studioAttachments = (hero: string) => window.electronAPI.studioAttachments(hero);
+export const saveStudioCapture = (format: import('./studio/files').CaptureFormat, bytes: Uint8Array) =>
+  window.electronAPI.saveStudioCapture(format, bytes);
+
 /** Whether a hero's ambient FX descriptor bundle is cached/current. */
 export async function getHeroEffectInfo(heroName: string, skinSources?: HeroPoseSkinSource[]): Promise<HeroEffectInfo> {
   return window.electronAPI.getHeroEffectInfo(heroName, skinSources);

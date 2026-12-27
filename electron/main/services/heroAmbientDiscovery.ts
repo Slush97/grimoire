@@ -10,7 +10,7 @@
 // - scripts/abilities.vdata: the primary weapon's `m_PassiveWeaponParticle` (Rem, Graves, Baba), and the
 //   particles its code spawns itself (Celeste's `m_BatonFlameParticle`) through their authored preview
 //   system (see CODE_SPAWNED_WEAPON_PARTICLES);
-// - animation events: AE_CL_CREATE_PARTICLE_EFFECT(_CFG) and AE_CL_STOP_PARTICLE_EFFECT of the clips of the
+// - animation events: CNmParticleEvent, AE_CL_CREATE_PARTICLE_EFFECT(_CFG) and AE_CL_STOP_PARTICLE_EFFECT of the clips of the
 //   model's `ui` animation graph (what hero select, the shop and the reveal play) and of any clips the
 //   viewer plays, from AnimGraph2 clips (.vnmclip) and from the embedded legacy animations (ANIM blocks).
 
@@ -21,15 +21,34 @@ import { parseKv3Text } from './kv3Text';
 import { resourceBlocks } from './particleModelExport';
 import type { PackageStack } from './heroParticleSources';
 
-/** The most animation clips read for events. */
-const MAX_EVENT_CLIPS = 48;
+const EVENT_LIMITS = { graphs: 128, depth: 16, resources: 4096, bytes: 64 * 1024 * 1024, previewClips: 48, allClips: 512 };
+
+/** Authored data retained alongside the host's normalized clip trigger. */
+export interface AnimationParticleEvent {
+    path: string;
+    graphPath?: string;
+    ordinal: number;
+    type: 'Create' | 'Create_CFG';
+    duration: number;
+    relevance: string;
+    target: string;
+    tags: string;
+    effectForConfig: string;
+    stopImmediately: boolean;
+    detachFromOwner: boolean;
+    playEndCap: boolean;
+}
+
+export interface DiscoveredEffect extends BundleEffect {
+    particleEvent?: AnimationParticleEvent;
+}
 
 export interface AmbientDiscovery {
     /** The heroes.vdata entry the hero was found under (`hero_atlas`). */
     heroKey: string;
     /** The body model, compiled path. */
     modelEntry: string;
-    effects: BundleEffect[];
+    effects: DiscoveredEffect[];
     /** What was looked at and not found, for the report and diagnostics. */
     notes: string[];
 }
@@ -39,8 +58,10 @@ export interface DiscoveryOptions {
     context?: 'showcase' | 'match';
     /** The model the viewer shows, when it pins one; otherwise heroes.vdata's m_strModelName. */
     modelEntry?: string;
-    /** Clips the viewer plays, by the names `vpkmerge model clips` reports. */
+    /** Viewer clip names or exact compiled paths. Exact paths bypass graph and embedded lookup. */
     clips?: readonly string[];
+    /** Inspect the whole reachable graph for one model, including inactive gameplay alternatives. */
+    allAnimationClips?: boolean;
     /** Skip animation events (they cost a decode per clip). */
     skipAnimationEvents?: boolean;
 }
@@ -77,14 +98,19 @@ function attachmentOf(type: KVValue | undefined, point: KVValue | undefined, off
 
 export async function discoverAmbientEffects(stack: PackageStack, heroName: string, options: DiscoveryOptions = {}): Promise<AmbientDiscovery> {
     const notes: string[] = [];
-    const effects: BundleEffect[] = [];
+    const effects: DiscoveredEffect[] = [];
+    const seen = new Set<string>();
     const add: AddEffect = (effect) => {
         if (!/^particles\/[a-zA-Z0-9_./-]+\.vpcf$/.test(effect.system) || effect.system.includes('..')) {
             notes.push(`Skipped invalid system path ${effect.system} (${effect.evidence})`);
             return;
         }
-        const key = JSON.stringify([effect.system, effect.source, effect.clip?.name ?? null, effect.clip?.start ?? null]);
-        if (effects.some((existing) => JSON.stringify([existing.system, existing.source, existing.clip?.name ?? null, existing.clip?.start ?? null]) === key)) return;
+        // Repeated authored events can have identical timing, system and attachments.
+        const key = effect.particleEvent
+            ? JSON.stringify([effect.particleEvent.path, effect.particleEvent.ordinal])
+            : JSON.stringify([effect.system, effect.source, effect.clip?.name, effect.clip?.start, effect.clip && effect.evidence]);
+        if (seen.has(key)) return;
+        seen.add(key);
         effects.push({ attachment: null, attachmentCp1: null, ...effect, id: `${effects.length}` });
     };
 
@@ -173,7 +199,7 @@ export async function discoverAmbientEffects(stack: PackageStack, heroName: stri
     }
 
     if (!options.skipAnimationEvents) {
-        await discoverAnimationEvents(stack, modelEntry, model, options.clips ?? [], add, notes);
+        await discoverAnimationEvents(stack, modelEntry, model, options, add, notes);
     }
 
     return { heroKey, modelEntry, effects, notes };
@@ -181,20 +207,25 @@ export async function discoverAmbientEffects(stack: PackageStack, heroName: stri
 
 interface ClipEvent {
     className: string;
+    ordinal?: number;
     /** Normalized time in the clip, 0 to 1. */
     time: number;
     data: KVObject;
 }
 
-type AddEffect = (effect: Omit<BundleEffect, 'id' | 'attachment' | 'attachmentCp1'> & Partial<Pick<BundleEffect, 'attachment' | 'attachmentCp1'>>) => void;
+type AddEffect = (effect: Omit<DiscoveredEffect, 'id' | 'attachment' | 'attachmentCp1'> & Partial<Pick<BundleEffect, 'attachment' | 'attachmentCp1'>>) => void;
 
 function clipStem(path: string): string {
     return source(path).split('/').pop()!.replace(/\.vnmclip$/, '');
 }
 
 /** The particle events of one clip, as effects that start and stop with it. */
-function addClipEffects(clipName: string, evidence: string, events: ClipEvent[], add: AddEffect): void {
+function addClipEffects(clipName: string, evidence: string, events: ClipEvent[], add: AddEffect, graphPath?: string): void {
     for (const event of events) {
+        if (event.className === 'CNmParticleEvent' && event.ordinal !== undefined) {
+            addTypedEffect(event.data, evidence, graphPath, event.ordinal, add);
+            continue;
+        }
         if (event.className !== 'AE_CL_CREATE_PARTICLE_EFFECT' && event.className !== 'AE_CL_CREATE_PARTICLE_EFFECT_CFG') continue;
         const name = getString(event.data, 'name');
         if (!name) continue;
@@ -213,40 +244,137 @@ function addClipEffects(clipName: string, evidence: string, events: ClipEvent[],
     }
 }
 
-async function discoverAnimationEvents(stack: PackageStack, modelEntry: string, model: KVObject, clips: readonly string[], add: AddEffect, notes: string[]): Promise<void> {
-    // AnimGraph2 clips: those the ui graph lists, then those of the other graphs the viewer plays
-    const clipPaths = new Map<string, string>();
-    const wanted = new Set(clips.map((clip) => clip.toLowerCase()));
-    for (const reference of (getArray(model, 'm_animGraph2Refs') ?? []).filter(isCollection)) {
-        const graphPath = getString(reference, 'm_hGraph');
-        if (!graphPath) continue;
-        const isUi = getString(reference, 'm_sIdentifier') === 'ui';
-        if (!isUi && wanted.size === 0) continue;
-        const graph = await stack.decode(compiled(graphPath)).catch(() => null);
-        for (const resource of graph ? getArray(graph, 'm_resources') ?? [] : []) {
-            if (typeof resource !== 'string' || !resource.endsWith('.vnmclip')) continue;
-            const stem = clipStem(resource);
-            if (isUi || wanted.has(stem.toLowerCase())) clipPaths.set(stem, compiled(resource));
-        }
+function percent(event: KVObject, key: string): number {
+    const value = getSubCollection(event, key)?.m_flValue ?? event[key];
+    return typeof value === 'number' && Number.isFinite(value) ? value : 0;
+}
+
+function directAttachment(row: KVObject, cp: 0 | 1): EffectAttachment | null {
+    const mode = getString(row, `m_attachmentType${cp}`);
+    return mode === 'PATTACH_INVALID' ? null : attachmentOf(mode, row[`m_attachmentPoint${cp}`], row[`m_attachmentOffset${cp}`]);
+}
+
+function addNmClipEffects(clip: KVObject, path: string, graphPath: string | undefined, add: AddEffect): void {
+    const events: ClipEvent[] = [];
+    for (const [ordinal, row] of (getArray(clip, 'm_events') ?? []).entries()) {
+        if (!isCollection(row)) continue;
+        const typed = row._class === 'CNmParticleEvent';
+        events.push({
+            ordinal, time: percent(row, 'm_flStartTime'),
+            className: typed ? 'CNmParticleEvent' : getString(row, 'm_animEventClassName', ''),
+            data: typed ? row : getSubCollection(row, 'm_KV') ?? {},
+        });
+    }
+    addClipEffects(clipStem(path), path, events, add, graphPath);
+}
+
+function addTypedEffect(row: KVObject, path: string, graphPath: string | undefined, ordinal: number, add: AddEffect): void {
+    const system = getString(row, 'm_hParticleSystem');
+    const type = row.m_type;
+    if (!system || (type !== 'Create' && type !== 'Create_CFG')) return;
+    const start = percent(row, 'm_flStartTime');
+    const duration = percent(row, 'm_flDuration');
+    const stopImmediately = row.m_bStopImmediately === true;
+    const playEndCap = row.m_bPlayEndCap === true;
+    const detachFromOwner = row.m_bDetachFromOwner === true;
+    add({
+        system: source(system), source: 'anim-event', evidence: `${path} m_events[${ordinal}] CNmParticleEvent ${type}`,
+        configuration: type === 'Create_CFG' ? getString(row, 'm_config') : null,
+        attachment: type === 'Create' ? directAttachment(row, 0) : null,
+        attachmentCp1: type === 'Create' ? directAttachment(row, 1) : null,
+        particleEvent: {
+            path, graphPath, ordinal, type, duration, stopImmediately, playEndCap, detachFromOwner,
+            relevance: getString(row, 'm_relevance', ''), target: getString(row, 'm_target', ''),
+            tags: getString(row, 'm_tags', ''), effectForConfig: getString(row, 'm_effectForConfig', ''),
+        },
+        clip: {
+            name: clipStem(path), start, stopOnClipChange: duration > 0 && !detachFromOwner,
+            stops: duration > 0 ? [{ time: Math.min(1, start + duration), immediately: stopImmediately, endCap: playEndCap }] : [],
+        },
+    });
+}
+
+function animationPath(value: KVValue | undefined): string | null {
+    if (typeof value !== 'string') return null;
+    const path = compiled(value);
+    return /^[a-zA-Z0-9_][a-zA-Z0-9_./+-]*\.vnm(?:graph|var|clip)_c$/.test(path) && !path.includes('..') ? path : null;
+}
+
+async function discoverAnimationEvents(stack: PackageStack, modelEntry: string, model: KVObject, options: DiscoveryOptions, add: AddEffect, notes: string[]): Promise<void> {
+    const budget = { remainingBytes: EVENT_LIMITS.bytes };
+    const all = options.allAnimationClips;
+    const wanted = new Set<string>();
+    const clipPaths = new Map<string, string | undefined>();
+    for (const clip of options.clips ?? []) {
+        const path = animationPath(clip);
+        if (path?.endsWith('.vnmclip_c')) clipPaths.set(path, undefined);
+        else wanted.add(clip.toLowerCase());
     }
 
-    // Decode a bounded batch together, then add events in authored order. Each decode launches a CLI.
-    const entries = [...clipPaths].slice(0, MAX_EVENT_CLIPS);
-    for (let offset = 0; offset < entries.length; offset += 4) {
-      const batch = entries.slice(offset, offset + 4);
-      const decoded = await Promise.all(batch.map(([, path]) => stack.decode(path).catch(() => null)));
-      for (const [index, [stem, path]] of batch.entries()) {
-        const clip = decoded[index];
-        if (!clip) continue;
-        const events = (getArray(clip, 'm_events') ?? []).filter(isCollection).map((event): ClipEvent => ({
-            className: getString(event, 'm_animEventClassName') ?? '',
-            time: Number(getSubCollection(event, 'm_flStartTime')?.m_flValue ?? 0),
-            data: getSubCollection(event, 'm_KV') ?? {},
-        }));
-        addClipEffects(stem, path, events, add);
-      }
+    // Visit UI roots first so a shared graph keeps its UI provenance. A resource slot is
+    // relative to its owning graph. Different paths can have the same basename.
+    const visited = new Set<string>();
+    const queue: { path: string; ui: boolean; depth: number }[] = [];
+    const limits = new Set<string>();
+    let resources = 0;
+    const enqueue = (path: string, ui: boolean, depth: number) => {
+        if (visited.has(path)) return;
+        if (depth > EVENT_LIMITS.depth) { limits.add('depth'); return; }
+        if (visited.size >= EVENT_LIMITS.graphs) { limits.add('graphs'); return; }
+        visited.add(path);
+        queue.push({ path, ui, depth });
+    };
+    if (all || wanted.size || !clipPaths.size) {
+        for (const ref of getArray(model, 'm_animGraph2Refs') ?? []) {
+            if (!isCollection(ref)) continue;
+            const ui = getString(ref, 'm_sIdentifier', '').toLowerCase() === 'ui';
+            const path = animationPath(ref.m_hGraph);
+            if (path && (all || ui || wanted.size)) enqueue(path, ui, 0);
+        }
+        queue.sort((a, b) => Number(b.ui) - Number(a.ui));
     }
-    if (clipPaths.size > MAX_EVENT_CLIPS) notes.push(`Read events of ${MAX_EVENT_CLIPS} of ${clipPaths.size} clips.`);
+    const decode = (path: string) => stack.decode(path, budget).catch((error: unknown) => {
+        notes.push(`${path} unreadable: ${String(error)}`);
+        return null;
+    });
+    for (let offset = 0; offset < queue.length && budget.remainingBytes > 0;) {
+        const batch = queue.slice(offset, offset + 4);
+        offset += batch.length;
+        const graphs = await Promise.all(batch.map(({ path }) => decode(path)));
+        for (const [index, graph] of graphs.entries()) {
+            if (!graph) continue;
+            const { path, ui, depth } = batch[index];
+            const data = getSubCollection(graph, 'm_dataSet') ?? graph;
+            for (const ref of getArray(data, 'm_resources') ?? []) {
+                if (++resources > EVENT_LIMITS.resources) { limits.add('resources'); break; }
+                const child = animationPath(ref);
+                if (!child) continue;
+                if (!child.endsWith('.vnmclip_c')) enqueue(child, ui, depth + 1);
+                else if ((all || ui || wanted.has(clipStem(child).toLowerCase())) && !clipPaths.has(child)) clipPaths.set(child, path);
+            }
+        }
+        if (resources > EVENT_LIMITS.resources) break;
+    }
+
+    // Decode bounded batches, then publish in resource order regardless of subprocess timing.
+    const candidates = [...clipPaths];
+    const requested = (path: string) => !clipPaths.get(path) || wanted.has(clipStem(path).toLowerCase());
+    // Keep requested clips ahead of incidental UI clips when the preview budget is full.
+    if (!all && candidates.length > EVENT_LIMITS.previewClips) {
+        candidates.sort(([a], [b]) => Number(requested(b)) - Number(requested(a)));
+    }
+    const entries = candidates.slice(0, all ? EVENT_LIMITS.allClips : EVENT_LIMITS.previewClips);
+    for (let offset = 0; offset < entries.length && budget.remainingBytes > 0; offset += 4) {
+        const batch = entries.slice(offset, offset + 4);
+        const decoded = await Promise.all(batch.map(([path]) => decode(path)));
+        for (const [index, clip] of decoded.entries()) {
+            const [path, graph] = batch[index];
+            if (clip) addNmClipEffects(clip, path, graph, add);
+        }
+    }
+    if (clipPaths.size > entries.length) notes.push(`Read events of ${entries.length} of ${clipPaths.size} clips.`);
+    if (!budget.remainingBytes) limits.add('bytes');
+    if (limits.size) notes.push(`Animation discovery limit reached: ${[...limits].join(', ')}.`);
 
     // Legacy embedded animations, for the clips the viewer plays
     if (wanted.size === 0) return;

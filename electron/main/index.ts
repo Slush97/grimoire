@@ -123,6 +123,7 @@ import './ipc/discord';
 import './ipc/saltIngest';
 import './ipc/servers';
 import './ipc/foundry';
+import './ipc/studio';
 import './ipc/performanceConfig';
 import './ipc/forge';
 import './ipc/modInterchange';

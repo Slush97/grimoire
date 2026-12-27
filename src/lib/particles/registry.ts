@@ -24,6 +24,7 @@ import { CreateWithinSphereTransform } from './initializers/createWithinSphereTr
 import { DistanceToCPInit } from './initializers/distanceToCPInit';
 import { InheritVelocity } from './initializers/inheritVelocity';
 import { InitFloat } from './initializers/initFloat';
+import { InitFromCPSnapshot } from './initializers/initFromCPSnapshot';
 import { InitFromParentKilled } from './initializers/initFromParentKilled';
 import { InitSkinnedPositionFromCPSnapshot } from './initializers/initSkinnedPositionFromCPSnapshot';
 import { InitVec } from './initializers/initVec';
@@ -72,6 +73,7 @@ import { RemapVelocityToVector } from './operators/remapVelocityToVector';
 import { SetChildControlPoints } from './operators/setChildControlPoints';
 import { LockToBone } from './operators/lockToBone';
 import { PositionLock } from './operators/positionLock';
+import { SetFromCPSnapshot } from './operators/setFromCPSnapshot';
 import { SnapshotRigidSkinToBones } from './operators/snapshotRigidSkinToBones';
 import { RampScalarLinearSimple } from './operators/rampScalarLinearSimple';
 import { RemapDirectionToCPToVector } from './operators/remapDirectionToCPToVector';
@@ -139,6 +141,7 @@ const PORTED: Record<FunctionKind, Readonly<Record<string, Factory>>> = {
     C_INIT_CreateSequentialPathV2: (parse) => new CreateSequentialPathV2(parse),
     C_INIT_CreateOnModel: (parse) => new CreateOnModel(parse),
     C_INIT_CreateWithinBox: (parse) => new CreateWithinBox(parse),
+    C_INIT_InitFromCPSnapshot: (parse) => new InitFromCPSnapshot(parse),
     C_INIT_InitSkinnedPositionFromCPSnapshot: (parse) => new InitSkinnedPositionFromCPSnapshot(parse),
     C_INIT_CreateWithinSphereTransform: (parse) => new CreateWithinSphereTransform(parse),
     C_INIT_InitFloat: (parse) => new InitFloat(parse),
@@ -194,6 +197,7 @@ const PORTED: Record<FunctionKind, Readonly<Record<string, Factory>>> = {
     C_OP_NormalLock: (parse) => new NormalLock(parse),
     C_OP_LockToBone: (parse) => new LockToBone(parse),
     C_OP_PositionLock: (parse) => new PositionLock(parse),
+    C_OP_SetFromCPSnapshot: (parse) => new SetFromCPSnapshot(parse),
     C_OP_SnapshotRigidSkinToBones: (parse) => new SnapshotRigidSkinToBones(parse),
     C_OP_RampScalarLinearSimple: (parse) => new RampScalarLinearSimple(parse),
     C_OP_SetFloat: (parse) => new SetFloat(parse),

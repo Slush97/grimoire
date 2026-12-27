@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { KVObject } from '../../../src/lib/particles/kv';
 import { discoverAmbientEffects } from './heroAmbientDiscovery';
 import type { PackageStack } from './heroParticleSources';
@@ -10,6 +10,93 @@ function stack(entries: Record<string, KVObject>): PackageStack {
         decodeLoose: async () => ({}),
     } as unknown as PackageStack;
 }
+
+describe('nested animation particle events', () => {
+    const root = 'animgraphs/hero.vnmgraph+dynamo.vnmgraph_c';
+    const child = 'animgraphs/reload.vnmgraph+dynamo.vnmgraph_c';
+    const a = 'models/heroes_wip/dynamo/clips/reload_idle.vnmclip_c';
+    const b = 'models/heroes_wip/other/clips/reload_idle.vnmclip_c';
+    const cfg = {
+        _class: 'CNmParticleEvent', m_type: 'Create_CFG', m_config: 'preview', m_attachmentType0: 'PATTACH_INVALID',
+        m_hParticleSystem: 'particles/abilities/dynamo/dynamo_anim_reload_steam.vpcf',
+        m_flStartTime: { m_flValue: 0.125 }, m_flDuration: { m_flValue: 0.5 }, m_relevance: 'ClientOnly', m_target: 'Self',
+        m_bStopImmediately: true, m_bDetachFromOwner: true, m_bPlayEndCap: true,
+    };
+    const direct = {
+        ...cfg, m_type: 'Create', m_attachmentType0: 'PATTACH_POINT_FOLLOW', m_attachmentPoint0: 'attach_book_dash_fx',
+        m_attachmentType1: 'PATTACH_POINT', m_attachmentPoint1: 'chamber_fx', m_flDuration: { m_flValue: 0 }, m_relevance: 'ServerOnly',
+    };
+    function graph(entries: Record<string, KVObject>, identifier = '') {
+        return stack({
+            'scripts/heroes.vdata_c': { hero_dynamo: { m_strModelName: 'models/dynamo.vmdl' } },
+            'models/dynamo.vmdl_c': { m_animGraph2Refs: [{ m_sIdentifier: identifier, m_hGraph: root }] },
+            [root]: { m_resources: [child.slice(0, -2), child, '../unsafe.vnmgraph'] },
+            [child]: { m_resources: [root, a, b, a, 'models/unrelated.vnmclip'] },
+            ...entries,
+        });
+    }
+
+    it('handles cyclic graphs, source paths with duplicate stems, repeated rows, and mixed event order', async () => {
+        const source = graph({
+            [a]: { m_events: [
+                { _class: 'CNmTaggedSoundEvent' },
+                { _class: 'CNmLegacyEvent', m_animEventClassName: 'AE_CL_CREATE_PARTICLE_EFFECT', m_KV: { name: 'particles/a.vpcf' } },
+                cfg, cfg,
+            ] },
+            [b]: { m_events: [direct] },
+        });
+        const decode = vi.spyOn(source, 'decode');
+        const result = await discoverAmbientEffects(source, 'Dynamo', { clips: ['RELOAD_IDLE'] });
+        expect(decode.mock.calls.map(([path]) => path)).toEqual(['scripts/heroes.vdata_c', 'models/dynamo.vmdl_c', root, child, a, b]);
+        expect(result.effects.map(e => e.particleEvent?.ordinal)).toEqual([undefined, 2, 3, 0]);
+        expect(result.effects[1]).toMatchObject({
+            attachment: null, attachmentCp1: null, configuration: 'preview',
+            particleEvent: { path: a, graphPath: child, duration: 0.5, relevance: 'ClientOnly', target: 'Self', type: 'Create_CFG',
+                stopImmediately: true, detachFromOwner: true, playEndCap: true },
+            clip: { name: 'reload_idle', start: 0.125, stops: [{ time: 0.625, immediately: true, endCap: true }], stopOnClipChange: false },
+        });
+        expect(result.effects[3]).toMatchObject({
+            configuration: null, attachment: { type: 'point_follow', point: 'attach_book_dash_fx' },
+            attachmentCp1: { type: 'point', point: 'chamber_fx' },
+            particleEvent: { path: b, graphPath: child, type: 'Create', relevance: 'ServerOnly' }, clip: { stops: [] },
+        });
+    });
+
+    it('decodes an exact path without loading any graph or same-named embedded clip', async () => {
+        const source = graph({ [b]: { m_events: [direct] } }, 'UI');
+        const decode = vi.spyOn(source, 'decode');
+        const result = await discoverAmbientEffects(source, 'Dynamo', { clips: [b] });
+        expect(decode.mock.calls.map(([path]) => path)).toEqual(['scripts/heroes.vdata_c', 'models/dynamo.vmdl_c', b]);
+        expect(result.effects[0].particleEvent?.path).toBe(b);
+    });
+
+    it('walks UI variations by default and opts into inactive gameplay branches for inspection', async () => {
+        const entries = { [child]: { m_dataSet: { m_resources: [a] } }, [a]: { m_events: [cfg] } };
+        expect((await discoverAmbientEffects(graph(entries), 'Dynamo')).effects).toEqual([]);
+        expect((await discoverAmbientEffects(graph(entries, 'UI'), 'Dynamo')).effects).toHaveLength(1);
+        expect((await discoverAmbientEffects(graph(entries), 'Dynamo', { allAnimationClips: true })).effects).toHaveLength(1);
+    });
+
+    it('bounds long chains, broad graphs and the number of inspected clips', async () => {
+        const chain: Record<string, KVObject> = { [root]: { m_resources: ['g0.vnmgraph'] } };
+        for (let i = 0; i < 25; i++) chain[`g${i}.vnmgraph_c`] = { m_resources: [`g${i + 1}.vnmgraph`] };
+        expect((await discoverAmbientEffects(graph(chain, 'UI'), 'Dynamo')).notes.join()).toContain('depth');
+        const resources = Array.from({ length: 160 }, (_, i) => `g${i}.vnmgraph`);
+        const broad = graph({ [root]: { m_resources: resources } }, 'UI');
+        const decode = vi.spyOn(broad, 'decode');
+        expect((await discoverAmbientEffects(broad, 'Dynamo')).notes.join()).toContain('graphs');
+        expect(decode.mock.calls.filter(([path]) => path.endsWith('.vnmgraph_c'))).toHaveLength(128);
+        const many = graph({ [root]: { m_resources: resources.map((_, i) => `c${i}.vnmclip`) } }, 'UI');
+        expect((await discoverAmbientEffects(many, 'Dynamo')).notes.join()).toContain('48 of 160');
+    });
+
+    it('reserves room for a requested clip even after a long UI resource list', async () => {
+        const ui = Array.from({ length: 50 }, (_, i) => `ui${i}.vnmclip`);
+        const source = graph({ [root]: { m_resources: [...ui, child] }, [a]: { m_events: [cfg] } }, 'UI');
+        const result = await discoverAmbientEffects(source, 'Dynamo', { clips: ['reload_idle'] });
+        expect(result.effects.map(effect => effect.particleEvent?.path)).toEqual([a]);
+    });
+});
 
 const keyValues = `<!-- kv3 encoding:text:version{e21c7f3c-8a33-41c5-9977-a76d3a32aa0d} format:vmdlkeys4:version{9f5c1002-f19f-470c-bd42-c3c26c063d33} -->
 {
