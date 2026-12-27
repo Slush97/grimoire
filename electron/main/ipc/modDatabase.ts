@@ -1,10 +1,10 @@
 import { ipcMain } from 'electron';
-import { initDatabase, getModById, getModCount, wipeDatabase, getModsNsfwStatus, updateModNsfw, getModsDownloadCounts, updateModDownloadCount, getHiddenContentPreviews } from '../services/modDatabase';
+import { getModById, getModCount, wipeDatabase, getModsNsfwStatus, updateModNsfw, getModsDownloadCounts, updateModDownloadCount, getHiddenContentPreviews } from '../services/modDatabase';
 import { searchMods, getCategories, getSectionStats, type SearchOptions } from '../services/searchService';
 import { syncAllSections, syncSingleSection, syncCatalogHead, getSyncStatus, needsSync, isSyncInProgress } from '../services/syncService';
 
-// Initialize database on module load
-initDatabase();
+// Database initializes lazily on the first service call so importing IPC
+// handlers before app.whenReady() never blocks main-process startup.
 
 // Sync handlers
 ipcMain.handle('sync-all-mods', async () => {

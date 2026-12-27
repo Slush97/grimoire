@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Database, HardDrive, RefreshCw, Trash2, Wrench } from 'lucide-react';
 import { useAppStore } from '../../../stores/appStore';
+import { useCatalogStore } from '../../../stores/catalogStore';
 import { cleanupAddons } from '../../../lib/api';
 import { getActiveDeadlockPath } from '../../../lib/appSettings';
 import { Badge, Button, Card } from '../../common/ui';
@@ -119,6 +120,7 @@ export default function MaintenanceSection() {
     } catch (err) {
       console.error('Sync failed:', err);
     } finally {
+      void useCatalogStore.getState().refresh('settings-sync');
       setIsSyncing(false);
       setSyncProgress(null);
     }
@@ -130,6 +132,8 @@ export default function MaintenanceSection() {
     setWipeResult(null);
     try {
       await window.electronAPI.wipeModCache();
+      useCatalogStore.getState().invalidate();
+      useAppStore.getState().setBrowseSession(null);
       const status = await window.electronAPI.getSyncStatus();
       setSyncStatus(status);
       setWipeResult(t('settings.cache.cleared'));
@@ -223,7 +227,17 @@ export default function MaintenanceSection() {
         </div>
       </Card>
 
-      <FilterItem id="settings-download-servers"><DownloadServersCard key={downloadRouteVersion} /></FilterItem>
+      <FilterItem id="settings-download-servers"><DownloadServersCard
+        key={downloadRouteVersion}
+        chosenServer={settings?.gameBananaFileServer}
+        onChosenServerChange={settings
+          ? async (server) => {
+            await saveSettings({ ...settings, gameBananaFileServer: server });
+            const { settings: persisted, settingsError } = useAppStore.getState();
+            return settingsError === null && persisted?.gameBananaFileServer === server;
+          }
+          : undefined}
+      /></FilterItem>
       <FilterItem id="settings-download-proxy"><DownloadProxyCard onSaved={() => setDownloadRouteVersion((version) => version + 1)} /></FilterItem>
 
       <Card id="settings-maintenance-settings-sections-modDatabaseCache-card" title={<Tx k="settings.sections.modDatabaseCache" fallback="Mod Database Cache" />} icon={Database}>

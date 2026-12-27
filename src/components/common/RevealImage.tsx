@@ -10,6 +10,44 @@ import { MenuItem, MenuSeparator } from './menu';
 // back, a route revisit) shows them at once instead of fading them in again.
 const revealedSrcs = new Set<string>();
 
+// Batch pending -> instant DOM dataset flips after sibling useLayoutEffects
+// complete so image reveals never interleave style writes with layout reads.
+const pendingRevealInstants = new Map<HTMLImageElement, string>();
+let revealFlushScheduled = false;
+
+function matchesLoadedSrc(img: HTMLImageElement, expectedSrc: string): boolean {
+  if (!img.complete || img.naturalWidth <= 0) return false;
+  if (img.getAttribute('src') !== expectedSrc) return false;
+  if (img.currentSrc) {
+    try {
+      const resolved = new URL(expectedSrc, img.baseURI || document.baseURI).href;
+      if (img.currentSrc !== expectedSrc && img.currentSrc !== resolved) return false;
+    } catch {
+      if (img.currentSrc !== expectedSrc) return false;
+    }
+  }
+  return true;
+}
+
+function scheduleRevealInstant(img: HTMLImageElement, expectedSrc: string): void {
+  pendingRevealInstants.set(img, expectedSrc);
+  if (revealFlushScheduled) return;
+  revealFlushScheduled = true;
+  queueMicrotask(() => {
+    revealFlushScheduled = false;
+    for (const [node, expected] of pendingRevealInstants) {
+      if (
+        node.isConnected &&
+        (node.dataset.reveal === 'pending' || node.dataset.reveal === 'cached') &&
+        matchesLoadedSrc(node, expected)
+      ) {
+        node.dataset.reveal = 'instant';
+      }
+    }
+    pendingRevealInstants.clear();
+  });
+}
+
 // Period of the placeholder sweep in index.css (skeletonSweepLocal).
 const SWEEP_MS = 1900;
 
@@ -70,10 +108,12 @@ export function RevealImage({
   // A new src starts clean, so coming back to one that failed earlier refetches it.
   if (failure && failure.src !== src) setFailure(null);
   // Fixed after mount so React never rewrites the attribute the DOM owns.
+  // Already-revealed URLs start in 'cached' (no skeleton sweep or fade), and
+  // flip to 'instant' via batched microtask once complete or on load.
   const [initialState] = useState<RevealState>(() => (revealedSrcs.has(src) ? 'cached' : 'pending'));
   // A negative delay that lines this box's sweep up with the document clock,
   // so every waiting image in view sweeps in step however late it mounted.
-  const [phase] = useState(() => `${-Math.round(performance.now() % SWEEP_MS)}ms`);
+  const [phase] = useState(() => (initialState === 'pending' ? `${-Math.round(performance.now() % SWEEP_MS)}ms` : ''));
 
   const sources = fallbackSrc ? [src, fallbackSrc] : [src];
   const failures = failure?.src === src ? failure.count : 0;
@@ -94,9 +134,11 @@ export function RevealImage({
   useLayoutEffect(() => {
     const img = imgRef.current;
     if (!img) return;
-    if (img.complete && img.naturalWidth > 0) {
+    if (matchesLoadedSrc(img, shownSrc)) {
       revealedSrcs.add(shownSrc);
-      if (img.dataset.reveal === 'pending' || img.dataset.reveal === 'cached') img.dataset.reveal = 'instant';
+      if (img.dataset.reveal === 'pending' || img.dataset.reveal === 'cached') {
+        scheduleRevealInstant(img, shownSrc);
+      }
     }
     // A new src on a shown image keeps it shown: Chromium paints the old
     // picture until the new one has loaded, so there is nothing to hide.
@@ -125,19 +167,21 @@ export function RevealImage({
       decoding={decoding ?? 'async'}
       fetchPriority={priority ? 'high' : rest.fetchPriority}
       data-reveal={initialState}
-      style={skeleton ? ({ ...style, '--reveal-phase': phase } as CSSProperties) : style}
+      style={skeleton && phase ? ({ ...style, '--reveal-phase': phase } as CSSProperties) : style}
       className={`${skeleton ? 'reveal-img reveal-img--skeleton' : 'reveal-img'} ${className}`}
       onLoad={(e) => {
         const img = e.currentTarget;
+        const expectedSrc = shownSrc;
         const shown = img.currentSrc || img.src;
         const reveal = () => {
-          revealedSrcs.add(shownSrc);
-          if ((img.currentSrc || img.src) === shown && img.dataset.reveal === 'pending') img.dataset.reveal = 'in';
+          if ((img.currentSrc || img.src) !== shown || img.getAttribute('src') !== expectedSrc) return;
+          revealedSrcs.add(expectedSrc);
+          if (img.dataset.reveal === 'pending') img.dataset.reveal = 'in';
         };
         if (img.dataset.reveal === 'pending') {
           Promise.race([img.decode(), new Promise((resolve) => setTimeout(resolve, DECODE_TIMEOUT_MS))]).then(reveal, reveal);
         } else {
-          revealedSrcs.add(shownSrc);
+          if (img.getAttribute('src') === expectedSrc) revealedSrcs.add(expectedSrc);
           if (img.dataset.reveal === 'cached') img.dataset.reveal = 'instant';
         }
         onLoad?.(e);

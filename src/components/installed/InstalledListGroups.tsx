@@ -17,9 +17,10 @@ interface GridProps {
   gridClassName: string;
   gridStyle?: CSSProperties;
   scrollRef: RefObject<HTMLDivElement | null>;
+  scrollElement?: HTMLDivElement | null;
   viewMode: 'grid' | 'compact';
   revealEntryKey?: string | null;
-  renderEntry: (entry: ModEntry, occurrenceKey: string) => ReactNode;
+  renderEntry: (entry: ModEntry, occurrenceKey: string, cardWidth?: number) => ReactNode;
 }
 interface ListGroupsProps extends GridProps {
   groups: readonly InstalledListGroup[];
@@ -74,7 +75,7 @@ function ListHeaderGrip({ group, disabled, onManage }: {
     {...attributes} {...listeners} />;
 }
 
-function ListSection({ group, collapsed, onToggle, onManage, dragDisabled, active, dragHeight, placement, arrival, gridClassName, gridStyle, scrollRef, viewMode, revealEntryKey, renderEntry }: GridProps & {
+function ListSection({ group, collapsed, onToggle, onManage, dragDisabled, active, dragHeight, placement, arrival, gridClassName, gridStyle, scrollRef, scrollElement, viewMode, revealEntryKey, renderEntry }: GridProps & {
   group: InstalledListGroup;
   collapsed: boolean;
   onToggle: () => void;
@@ -120,12 +121,12 @@ function ListSection({ group, collapsed, onToggle, onManage, dragDisabled, activ
   const itemKey = useCallback((item: ListItem) => item.kind === 'slot' ? item.key : installedListEntryKey(group.id, item), [group.id]);
   const sortableItems = useMemo(() => items.map(itemKey), [items, itemKey]);
   const slotHeight = group.entries.length ? dragHeight || 160 : Math.min(dragHeight || 160, 72);
-  const renderItem = (item: ListItem, renderContent: boolean) => item.kind === 'slot'
+  const renderItem = (item: ListItem, renderContent: boolean, cardWidth?: number) => item.kind === 'slot'
     ? <InstalledListDropSlot groupId={group.id} index={slotIndex ?? 0} height={slotHeight} over={!!over} />
     : <InstalledListEntryDrag id={itemKey(item)} entry={item} disabled={dragDisabled}
       arriving={incomingKey === entryDisabledPreferenceKey(item)} arrivalFrom={arrivalFrom}
       slot={item === sourceEntry && slotIndex !== null ? { groupId: group.id, index: slotIndex, over: !!over } : null}>
-      {renderContent && renderEntry(item, itemKey(item))}
+      {renderContent && renderEntry(item, itemKey(item), cardWidth)}
     </InstalledListEntryDrag>;
   return <section ref={setNodeRef} data-mod-list={group.id} data-drop-active={over || undefined} data-drop-complete={landed || undefined}
     className={'rounded-sm ' + (over ? 'outline outline-2 outline-offset-4 outline-accent' : '')}>
@@ -157,6 +158,7 @@ function ListSection({ group, collapsed, onToggle, onManage, dragDisabled, activ
             <InstalledVirtualGrid
               entries={items}
               scrollRef={scrollRef}
+              scrollElement={scrollElement}
               gridClassName={gridClassName}
               gridStyle={gridStyle}
               viewMode={viewMode}
@@ -175,7 +177,7 @@ function ListSection({ group, collapsed, onToggle, onManage, dragDisabled, activ
   </section>;
 }
 
-function InstalledListGroupsView({ groups, collapsed, showEmpty, onToggle, onManage, onMove, onReorder, dragDisabled, gridClassName, gridStyle, scrollRef, viewMode, revealEntryKey, renderEntry }: ListGroupsProps) {
+function InstalledListGroupsView({ groups, collapsed, showEmpty, onToggle, onManage, onMove, onReorder, dragDisabled, gridClassName, gridStyle, scrollRef, scrollElement, viewMode, revealEntryKey, renderEntry }: ListGroupsProps) {
   const { t } = useTranslation();
   const [active, setActive] = useState<ModListDrag | null>(null);
   const [dragHeight, setDragHeight] = useState(0);
@@ -329,7 +331,7 @@ function InstalledListGroupsView({ groups, collapsed, showEmpty, onToggle, onMan
         {visibleGroups.map((group) => <ListSection key={group.id} group={group} collapsed={collapsed.has(group.id)}
           onToggle={() => onToggle(group.id)} onManage={onManage} dragDisabled={dragDisabled} active={active}
           dragHeight={dragHeight} placement={placement} arrival={arrival} gridClassName={gridClassName} gridStyle={gridStyle}
-          scrollRef={scrollRef} viewMode={viewMode} revealEntryKey={revealEntryKey} renderEntry={renderEntry} />)}
+          scrollRef={scrollRef} scrollElement={scrollElement} viewMode={viewMode} revealEntryKey={revealEntryKey} renderEntry={renderEntry} />)}
       </div>}
     {createPortal(<DragOverlay adjustScale={false} zIndex={30} dropAnimation={arrival || reducedMotion ? null : { duration: 180 }}
       style={{ pointerEvents: 'none', ...(active?.kind === 'list' ? { width: 220 } : {}) }}>
