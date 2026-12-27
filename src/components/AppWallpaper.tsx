@@ -78,7 +78,7 @@ export default function AppWallpaper({ src, opacity, blur, overlay }: AppWallpap
               e.currentTarget.pause();
             }
           }}
-          className="pointer-events-none fixed -inset-6 z-0 h-[calc(100%+3rem)] w-[calc(100%+3rem)] object-cover"
+          className="pointer-events-none fixed -inset-6 z-0 h-[calc(100%+3rem)] w-[calc(100%+3rem)] max-w-none object-cover"
           style={mediaStyle}
         />
       ) : (
@@ -87,7 +87,7 @@ export default function AppWallpaper({ src, opacity, blur, overlay }: AppWallpap
           alt=""
           src={src}
           draggable={false}
-          className="pointer-events-none fixed -inset-6 z-0 h-[calc(100%+3rem)] w-[calc(100%+3rem)] select-none object-cover"
+          className="pointer-events-none fixed -inset-6 z-0 h-[calc(100%+3rem)] w-[calc(100%+3rem)] max-w-none select-none object-cover"
           style={mediaStyle}
         />
       )}

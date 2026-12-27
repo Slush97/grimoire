@@ -405,6 +405,56 @@ body {
   background-size: 100vw 100vh;
 }
 
+/* When a custom wallpaper is active, sticky headers cannot fake transparency by
+   repainting --color-bg-primary (which blocks the wallpaper behind them). Use a
+   feathered frosted scrim on ::before that dissolves cleanly along the left,
+   right, and bottom edges so there are no hard seams next to the sidebar or
+   scrollbar while cards scrolling underneath stay readable across all themes. */
+[data-has-wallpaper='true'] .app-sticky-header {
+  isolation: isolate;
+  background-color: transparent;
+  background-image: none;
+  border-bottom-color: transparent;
+  backdrop-filter: none;
+}
+
+[data-has-wallpaper='true'] .app-sticky-header::before {
+  content: '';
+  position: absolute;
+  inset: 0 0 -14px 0;
+  z-index: -1;
+  pointer-events: none;
+  background: linear-gradient(
+    to bottom,
+    rgb(from var(--color-bg-primary) r g b / 0.38) 0%,
+    rgb(from var(--color-bg-primary) r g b / 0.14) 72%,
+    transparent 100%
+  );
+  backdrop-filter: blur(8px);
+  mask-image:
+    linear-gradient(to bottom, black 0%, black 68%, transparent 100%),
+    linear-gradient(to right, transparent 0%, black 32px, black calc(100% - 32px), transparent 100%);
+  mask-composite: intersect;
+}
+
+[data-has-wallpaper='true'] *:not(.scrollbar-glass) {
+  scrollbar-color: rgb(from var(--color-hl) r g b / 0.28) transparent;
+}
+
+[data-has-wallpaper='true'] *:not(.scrollbar-glass)::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+[data-has-wallpaper='true'] *:not(.scrollbar-glass)::-webkit-scrollbar-thumb {
+  background: rgb(from var(--color-hl) r g b / 0.28);
+  border-color: transparent;
+  background-clip: padding-box;
+}
+
+[data-has-wallpaper='true'] *:not(.scrollbar-glass)::-webkit-scrollbar-thumb:hover {
+  background: var(--color-accent);
+}
+
 /* Themed scrollbars */
 * {
   scrollbar-width: thin;

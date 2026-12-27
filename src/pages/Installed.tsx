@@ -3432,7 +3432,7 @@ function InstalledPage({ viewportRef, toolbarRef }: {
       <InstalledSkinPreview hideNsfw={installedHideNsfwPreviews} />
       <div
         ref={toolbarRef}
-        className={`sticky top-0 z-30 -mx-4 mb-4 border-b border-hl/5 px-4 py-3 sm:-mx-6 sm:px-6 ${
+        className={`app-sticky-header sticky top-0 z-30 -mx-4 mb-4 border-b border-hl/5 px-4 py-3 sm:-mx-6 sm:px-6 ${
           settings?.sidebarTransparent
             ? 'app-background-fixed'
             : 'bg-bg-primary/95 backdrop-blur supports-[backdrop-filter]:bg-bg-primary/80'

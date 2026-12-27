@@ -2394,7 +2394,7 @@ export default function Browse() {
       {/* Match Installed's translucent toolbar and fixed app background when
           the transparent-sidebar option is enabled. */}
       <div
-        className={`sticky top-0 z-40 px-4 py-3 sm:px-6 border-b border-border ${
+        className={`app-sticky-header sticky top-0 z-40 px-4 py-3 sm:px-6 border-b border-border ${
           settings?.sidebarTransparent
             ? 'app-background-fixed'
             : 'bg-bg-primary/95 backdrop-blur supports-[backdrop-filter]:bg-bg-primary/80'

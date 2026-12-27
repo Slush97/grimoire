@@ -322,9 +322,14 @@ export default function Layout() {
     );
   }
 
+  const hasWallpaper = Boolean(wallpaper && wallpaperOpacity > 0);
+
   return (
-    <div className="flex h-screen flex-col">
-      {wallpaper && wallpaperOpacity > 0 && (
+    <div
+      className="flex h-screen flex-col"
+      data-has-wallpaper={hasWallpaper ? 'true' : undefined}
+    >
+      {hasWallpaper && wallpaper && (
         <AppWallpaper
           src={wallpaper}
           opacity={wallpaperOpacity}
