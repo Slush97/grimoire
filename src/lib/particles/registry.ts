@@ -6,7 +6,10 @@
 //
 // To port a class: add its file under the kind's folder (see operators/decay.ts) and its entry here.
 
+import { BoxConstraint } from './constraints/boxConstraint';
 import { ConstrainDistance } from './constraints/constrainDistance';
+import { ConstrainDistanceToPath } from './constraints/constrainDistanceToPath';
+import { RopeSpringConstraint } from './constraints/ropeSpringConstraint';
 import { WorldTraceConstraint } from './constraints/worldTraceConstraint';
 import { ContinuousEmitter } from './emitters/continuousEmitter';
 import { InstantaneousEmitter } from './emitters/instantaneousEmitter';
@@ -16,6 +19,7 @@ import { AttractToControlPoint } from './forces/attractToControlPoint';
 import { CurlNoiseForce } from './forces/curlNoiseForce';
 import { TwistAroundAxis } from './forces/twistAroundAxis';
 import type { ParticleFunction } from './functions';
+import { CreateAlongPath } from './initializers/createAlongPath';
 import { CreateFromParentParticles } from './initializers/createFromParentParticles';
 import { CreateOnModel } from './initializers/createOnModel';
 import { CreateSequentialPathV2 } from './initializers/createSequentialPathV2';
@@ -24,18 +28,22 @@ import { CreateWithinSphereTransform } from './initializers/createWithinSphereTr
 import { DistanceToCPInit } from './initializers/distanceToCPInit';
 import { InheritVelocity } from './initializers/inheritVelocity';
 import { InitFloat } from './initializers/initFloat';
+import { InitFloatCollection } from './initializers/initFloatCollection';
 import { InitFromParentKilled } from './initializers/initFromParentKilled';
 import { InitSkinnedPositionFromCPSnapshot } from './initializers/initSkinnedPositionFromCPSnapshot';
 import { InitVec } from './initializers/initVec';
 import { InitialVelocityNoise } from './initializers/initialVelocityNoise';
 import { NormalAlignToCP } from './initializers/normalAlignToCP';
+import { Orient2DRelToCP } from './initializers/orient2DRelToCP';
 import { PositionOffset } from './initializers/positionOffset';
+import { PositionPlaceOnGround } from './initializers/positionPlaceOnGround';
 import { PositionWarpScalar } from './initializers/positionWarpScalar';
 import { RandomColor } from './initializers/randomColor';
 import { RandomSequence } from './initializers/randomSequence';
 import { RandomYawFlip } from './initializers/randomYawFlip';
 import { RemapInitialDirectionToTransformToVector } from './initializers/remapInitialDirectionToTransformToVector';
 import { RemapInitialTransformDirectionToRotation } from './initializers/remapInitialTransformDirectionToRotation';
+import { RemapParticleCountToScalar } from './initializers/remapParticleCountToScalar';
 import { RemapTransformOrientationToRotations as InitRemapTransformOrientationToRotations } from './initializers/remapTransformOrientationToRotations';
 import { RemapTransformToVector } from './initializers/remapTransformToVector';
 import { RingWave } from './initializers/ringWave';
@@ -51,7 +59,9 @@ import { CycleScalar } from './operators/cycleScalar';
 import { AlphaDecay } from './operators/alphaDecay';
 import { Decay } from './operators/decay';
 import { FadeAndKill } from './operators/fadeAndKill';
+import { DistanceBetweenTransforms } from './operators/distanceBetweenTransforms';
 import { DistanceToTransform } from './operators/distanceToTransform';
+import { EndCapDecay } from './operators/endCapDecay';
 import { EndCapTimedDecay } from './operators/endCapTimedDecay';
 import { FadeOutRandom } from './operators/fadeOutRandom';
 import { FadeInSimple, FadeOutSimple } from './operators/fadeSimple';
@@ -67,13 +77,18 @@ import { NormalLock } from './operators/normalLock';
 import { OrientTo2dDirection } from './operators/orientTo2dDirection';
 import { OscillateVector } from './operators/oscillateVector';
 import { OscillateVectorSimple } from './operators/oscillateVectorSimple';
+import { OscillateScalar } from './operators/oscillateScalar';
 import { OscillateScalarSimple } from './operators/oscillateScalarSimple';
 import { RemapVelocityToVector } from './operators/remapVelocityToVector';
 import { SetChildControlPoints } from './operators/setChildControlPoints';
 import { LockToBone } from './operators/lockToBone';
+import { PinParticleToCP } from './operators/pinParticleToCP';
 import { PositionLock } from './operators/positionLock';
 import { SnapshotRigidSkinToBones } from './operators/snapshotRigidSkinToBones';
+import { RampScalarLinear } from './operators/rampScalarLinear';
 import { RampScalarLinearSimple } from './operators/rampScalarLinearSimple';
+import { RampScalarSpline } from './operators/rampScalarSpline';
+import { RemapCrossProductOfTwoVectorsToVector } from './operators/remapCrossProductOfTwoVectorsToVector';
 import { RemapDirectionToCPToVector } from './operators/remapDirectionToCPToVector';
 import { RemapSpeed } from './operators/remapSpeed';
 import { RemapTransformOrientationToRotations } from './operators/remapTransformOrientationToRotations';
@@ -90,11 +105,14 @@ import { SpinUpdate } from './operators/spinUpdate';
 import { SpinYaw } from './operators/spinYaw';
 import { VectorNoise } from './operators/vectorNoise';
 import type { ParticleDefinitionParser } from './parser';
+import { ControlPointToRadialScreenSpace } from './preEmission/controlPointToRadialScreenSpace';
 import { RemapSpeedtoCP } from './preEmission/remapSpeedtoCP';
+import { RepeatedTriggerChildGroup } from './preEmission/repeatedTriggerChildGroup';
 import { SetControlPointFieldToScalarExpression } from './preEmission/setControlPointFieldToScalarExpression';
 import { SetControlPointOrientation } from './preEmission/setControlPointOrientation';
 import { SetControlPointRotation } from './preEmission/setControlPointRotation';
 import { SetControlPointToVectorExpression } from './preEmission/setControlPointToVectorExpression';
+import { SetCPOrientationToPointAtCP } from './preEmission/setCPOrientationToPointAtCP';
 import { SetParentControlPointsToChildCP } from './preEmission/setParentControlPointsToChildCP';
 import { SetSingleControlPointPosition } from './preEmission/setSingleControlPointPosition';
 import { SetControlPointPositions } from './preEmission/setControlPointPositions';
@@ -107,6 +125,9 @@ type Factory = (parse: ParticleDefinitionParser) => ParticleFunction;
 /** The classes this runtime implements, by kind. */
 const PORTED: Record<FunctionKind, Readonly<Record<string, Factory>>> = {
   preEmission: {
+    C_OP_ControlPointToRadialScreenSpace: (parse) => new ControlPointToRadialScreenSpace(parse),
+    C_OP_RepeatedTriggerChildGroup: (parse) => new RepeatedTriggerChildGroup(parse),
+    C_OP_SetCPOrientationToPointAtCP: (parse) => new SetCPOrientationToPointAtCP(parse),
     C_OP_SetControlPointPositions: (parse) => new SetControlPointPositions(parse),
     C_OP_SetControlPointFieldToScalarExpression: (parse) => new SetControlPointFieldToScalarExpression(parse),
     C_OP_SetControlPointOrientation: (parse) => new SetControlPointOrientation(parse),
@@ -124,6 +145,11 @@ const PORTED: Record<FunctionKind, Readonly<Record<string, Factory>>> = {
     C_OP_NoiseEmitter: (parse) => new NoiseEmitter(parse),
   },
   initializer: {
+    C_INIT_CreateAlongPath: (parse) => new CreateAlongPath(parse),
+    C_INIT_InitFloatCollection: (parse) => new InitFloatCollection(parse),
+    C_INIT_Orient2DRelToCP: (parse) => new Orient2DRelToCP(parse),
+    C_INIT_PositionPlaceOnGround: (parse) => new PositionPlaceOnGround(parse),
+    C_INIT_RemapParticleCountToScalar: (parse) => new RemapParticleCountToScalar(parse),
     C_INIT_DistanceToCPInit: (parse) => new DistanceToCPInit(parse),
     C_INIT_CreateFromParentParticles: (parse) => new CreateFromParentParticles(parse),
     C_INIT_RemapInitialTransformDirectionToRotation: (parse) => new RemapInitialTransformDirectionToRotation(parse),
@@ -153,6 +179,13 @@ const PORTED: Record<FunctionKind, Readonly<Record<string, Factory>>> = {
     C_INIT_VelocityRandom: (parse) => new VelocityRandom(parse),
   },
   operator: {
+    C_OP_DistanceBetweenTransforms: (parse) => new DistanceBetweenTransforms(parse),
+    C_OP_EndCapDecay: (parse) => new EndCapDecay(parse),
+    C_OP_OscillateScalar: (parse) => new OscillateScalar(parse),
+    C_OP_PinParticleToCP: (parse) => new PinParticleToCP(parse),
+    C_OP_RampScalarLinear: (parse) => new RampScalarLinear(parse),
+    C_OP_RampScalarSpline: (parse) => new RampScalarSpline(parse),
+    C_OP_RemapCrossProductOfTwoVectorsToVector: (parse) => new RemapCrossProductOfTwoVectorsToVector(parse),
     C_OP_SetAttributeToScalarExpression: (parse) => new OperateScalarExpression(parse),
     C_OP_FadeOut: (parse) => new FadeOutRandom(parse),
     C_OP_InheritFromParentParticlesV2: (parse) => new InheritFromParentParticlesV2(parse),
@@ -207,8 +240,12 @@ const PORTED: Record<FunctionKind, Readonly<Record<string, Factory>>> = {
     C_OP_CurlNoiseForce: (parse) => new CurlNoiseForce(parse),
   },
   constraint: {
+    C_OP_BoxConstraint: (parse) => new BoxConstraint(parse),
     C_OP_ConstrainDistance: (parse) => new ConstrainDistance(parse),
-    C_OP_WorldTraceConstraint: (parse) => new WorldTraceConstraint(parse),},
+    C_OP_ConstrainDistanceToPath: (parse) => new ConstrainDistanceToPath(parse),
+    C_OP_RopeSpringConstraint: (parse) => new RopeSpringConstraint(parse),
+    C_OP_WorldTraceConstraint: (parse) => new WorldTraceConstraint(parse),
+  },
 };
 
 /** Every class ValveResourceFormat registers, by kind (generated from ParticleControllerFactory.cs). */
