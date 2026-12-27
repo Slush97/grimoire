@@ -611,9 +611,9 @@ function InstalledEntryCardCore({
         // Display friendly names for enabled files when possible.
         enabledCount: entry.enabledVariants.length,
         enabledLabels: entry.enabledVariants.map((variant) =>
-          variant.variantLabel ??
-          variant.fileDescription ??
-          variant.sourceFileName ??
+          variant.variantLabel?.trim() ||
+          variant.fileDescription?.trim() ||
+          variant.sourceFileName?.trim() ||
           variant.fileName
         ),
         onOpenPicker: () => onOpenPicker(entry.groupKey),

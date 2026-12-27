@@ -69,6 +69,32 @@ describe('extractArchive (multi-variant VPK folders)', () => {
     const pak83 = extracted.filter((e) => e.fileName === 'pak83_dir.vpk');
     expect(pak83).toHaveLength(2);
   });
+
+  it('preserves the full relative archiveDir when variants nest Deadlock install folders', async () => {
+    const nestedRoot = mkdtempSync(join(tmpdir(), 'extract-nested-test-'));
+    try {
+      const nestedDest = join(nestedRoot, 'out');
+      mkdirSync(nestedDest, { recursive: true });
+      const zip = new AdmZip();
+      zip.addFile('Duststorm_Ranger/game/citadel/addons/pak01_dir.vpk', Buffer.from('DUST'));
+      zip.addFile('Midnight_Marshal/game/citadel/addons/pak01_dir.vpk', Buffer.from('MIDNIGHT'));
+      zip.addFile('root_dir.vpk', Buffer.from('ROOT'));
+      const zipPath = join(nestedRoot, 'nested.zip');
+      zip.writeZip(zipPath);
+
+      const result = await extractArchive(zipPath, nestedDest);
+      const byDir = Object.fromEntries(
+        result.map((e) => [e.archiveDir ?? '(root)', readFileSync(e.path, 'utf8')])
+      );
+      expect(byDir).toEqual({
+        'Duststorm_Ranger/game/citadel/addons': 'DUST',
+        'Midnight_Marshal/game/citadel/addons': 'MIDNIGHT',
+        '(root)': 'ROOT',
+      });
+    } finally {
+      rmSync(nestedRoot, { recursive: true, force: true });
+    }
+  });
 });
 
 function rawZip(declaredSize: number, compressed = deflateRawSync(Buffer.from('123456789'))): Buffer {
@@ -257,6 +283,29 @@ describe('archives with duplicate entry names', () => {
     await expect(listArchiveContents(zipPath)).resolves.toEqual(['pak01_dir.vpk', 'pak01_dir.vpk', 'setup.exe']);
     await expect(scanSuspiciousFiles(zipPath)).resolves.toEqual(['setup.exe']);
     await expect(checkOneClickOptOut(zipPath)).resolves.toEqual({ disabled: false });
+  });
+
+  it('preserves full nested archiveDir through 7-Zip extraction (copyVpksToDest)', async () => {
+    const nestedRoot = mkdtempSync(join(tmpdir(), 'extract-7z-nested-'));
+    try {
+      const nestedZip = join(nestedRoot, 'dup-nested.zip');
+      const nestedDest = join(nestedRoot, 'out');
+      mkdirSync(nestedDest, { recursive: true });
+      const dup = Buffer.from('Beard/game/citadel/addons/pak01_dir.vpk');
+      writeFileSync(nestedZip, storedZip([
+        { name: dup, data: Buffer.from('FIRST') },
+        { name: dup, data: Buffer.from('BEARD') },
+        { name: Buffer.from('NoBeard/game/citadel/addons/pak01_dir.vpk'), data: Buffer.from('NOBEARD') },
+      ]));
+      const files = await extractArchive(nestedZip, nestedDest);
+      const byDir = Object.fromEntries(files.map((e) => [e.archiveDir, readFileSync(e.path, 'utf8')]));
+      expect(byDir).toEqual({
+        'Beard/game/citadel/addons': 'BEARD',
+        'NoBeard/game/citadel/addons': 'NOBEARD',
+      });
+    } finally {
+      rmSync(nestedRoot, { recursive: true, force: true });
+    }
   });
 });
 

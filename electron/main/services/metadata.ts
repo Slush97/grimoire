@@ -7,6 +7,7 @@ import { resolveVpkIdentity } from './vpkIdentity';
 import { getMetadataPath as metadataPathForMode } from '../utils/paths';
 import { isDevModeEnabled } from './settings';
 import { normalizeCategoryLabel } from '../../../src/lib/categoryPaths';
+import { hasBogusArchiveVariantLabel } from './archiveVariantLabel';
 
 export interface ModMetadata {
     movementFx?: import('../../../src/lib/movementFx').MovementFxChoice;
@@ -27,6 +28,8 @@ export interface ModMetadata {
     isArchived?: boolean;   // True when the downloaded GameBanana file is from the archived files list
     sha256?: string;       // SHA-256 hash of the installed VPK file contents
     variantLabel?: string;  // User-provided label to disambiguate variants of the same mod
+    /** Marks a user-entered rename via set-variant-label so auto-cleanup never touches it. */
+    variantLabelSource?: 'manual';
     fileDescription?: string;  // GameBanana file "header" (_sDescription) — author's per-file label, used as fallback when the user hasn't named the variant
     sourceFileName?: string;   // Original GameBanana filename stem (e.g. "galaxy_rem_gold") — used as a label fallback when the author didn't set a file header
     /** User-defined variant group. Downloaded and imported members retain their
@@ -163,6 +166,9 @@ export function sanitizeLinkedModMetadata(metadata: ModMetadata): ModMetadata {
         remove('lockerHero');
         remove('lockerHeroSource');
         remove('lockerHeroVpkChecked');
+    }
+    if (hasBogusArchiveVariantLabel(result)) {
+        remove('variantLabel');
     }
     return result;
 }

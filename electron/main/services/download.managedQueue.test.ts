@@ -968,4 +968,156 @@ describe('managed download FIFO', () => {
             await Promise.allSettled([first, removed, third]);
         }
     });
+
+    it('keeps GameBanana fileDescription instead of stamping Addons for single-VPK archives inside addons/', async () => {
+        harness.fetchModDetails.mockResolvedValue({
+            name: 'Holliday Remodel',
+            files: [
+                {
+                    id: 791,
+                    fileName: 'holliday_basic_colors_791e6.rar',
+                    description: 'Original Holliday color scheme',
+                    downloadUrl: `${harness.baseUrl}/791`,
+                    fileSize: 11,
+                },
+                {
+                    id: 767,
+                    fileName: 'holliday_duststorm_ranger_7670a.rar',
+                    description: 'Duststorm Ranger color scheme',
+                    downloadUrl: `${harness.baseUrl}/767`,
+                    fileSize: 11,
+                },
+            ],
+        });
+        harness.extractArchive
+            .mockImplementationOnce(async (_archive: string, workDir: string) => {
+                const path = join(workDir, 'holliday_remodel_dir.vpk');
+                await fs.writeFile(path, 'basic-vpk');
+                return [{ path, fileName: 'holliday_remodel_dir.vpk', archiveFolder: 'addons', archiveDir: 'addons' }];
+            })
+            .mockImplementationOnce(async (_archive: string, workDir: string) => {
+                const path = join(workDir, 'pak01_dir.vpk');
+                await fs.writeFile(path, 'duststorm-vpk');
+                return [{ path, fileName: 'pak01_dir.vpk', archiveFolder: 'addons', archiveDir: 'game/citadel/addons' }];
+            });
+
+        const first = await downloadMod('/game', {
+            modId: 801,
+            fileId: 791,
+            fileName: 'holliday_basic_colors_791e6.rar',
+            modName: 'Holliday Remodel',
+        }, mainWindow);
+        const second = await downloadMod('/game', {
+            modId: 801,
+            fileId: 767,
+            fileName: 'holliday_duststorm_ranger_7670a.rar',
+            modName: 'Holliday Remodel',
+        }, mainWindow);
+
+        expect(first.installedVpks).toEqual(['holliday_remodel_dir.vpk']);
+        // Bare pak01_dir.vpk inside game/citadel/addons must not become addons_dir.vpk.
+        expect(second.installedVpks[0]).toMatch(/^holliday_remodel_[0-9a-f]{4}_dir\.vpk$/);
+        expect(harness.setModMetadataWithHash).toHaveBeenCalledTimes(2);
+        expect(harness.setModMetadataWithHash.mock.calls[0][1]).toMatchObject({
+            fileDescription: 'Original Holliday color scheme',
+            sourceFileName: 'holliday_basic_colors_791e6',
+            archiveVpkPath: 'addons/holliday_remodel_dir.vpk',
+            variantLabel: undefined,
+        });
+        expect(harness.setModMetadataWithHash.mock.calls[1][1]).toMatchObject({
+            fileDescription: 'Duststorm Ranger color scheme',
+            sourceFileName: 'holliday_duststorm_ranger_7670a',
+            archiveVpkPath: 'game/citadel/addons/pak01_dir.vpk',
+            variantLabel: undefined,
+        });
+    });
+
+    it('uses outer variant folders and distinct VPK stems instead of Addons for multi-VPK archives (Browse and 1-Click)', async () => {
+        const pickedLabels: Array<Record<string, string>> = [];
+        harness.send.mockImplementation((channel, data) => {
+            if (channel === 'multi-vpk-pick') {
+                pickedLabels.push(data.vpkLabels);
+                queueMicrotask(() => resolveMultiVpkPick(data.requestId, { selected: data.vpkFileNames }));
+            }
+        });
+        harness.fetchModDetails.mockResolvedValue({
+            name: 'Holliday Pack',
+            files: [{
+                id: 802,
+                fileName: 'holliday_pack.zip',
+                description: 'All color schemes',
+                downloadUrl: `${harness.baseUrl}/802`,
+                fileSize: 11,
+            }],
+        });
+        harness.extractArchive
+            .mockImplementationOnce(async (_archive: string, workDir: string) => {
+                const dust = join(workDir, 'pak01_dir.vpk');
+                const midnight = join(workDir, 'pak01_dir_2.vpk');
+                await fs.writeFile(dust, 'dust');
+                await fs.writeFile(midnight, 'midnight-longer');
+                return [
+                    { path: dust, fileName: 'pak01_dir.vpk', archiveFolder: 'addons', archiveDir: 'Duststorm_Ranger/game/citadel/addons' },
+                    { path: midnight, fileName: 'pak01_dir.vpk', archiveFolder: 'addons', archiveDir: 'Midnight_Marshal/game/citadel/addons' },
+                ];
+            })
+            .mockImplementationOnce(async (_archive: string, workDir: string) => {
+                const a = join(workDir, 'holliday_red_dir.vpk');
+                const b = join(workDir, 'holliday_blue_dir.vpk');
+                await fs.writeFile(a, 'red');
+                await fs.writeFile(b, 'blue');
+                return [
+                    { path: a, fileName: 'holliday_red_dir.vpk', archiveFolder: 'addons', archiveDir: 'addons' },
+                    { path: b, fileName: 'holliday_blue_dir.vpk', archiveFolder: 'addons', archiveDir: 'addons' },
+                ];
+            });
+
+        const browseResult = await downloadMod('/game', {
+            modId: 802,
+            fileId: 802,
+            fileName: 'holliday_pack.zip',
+            modName: 'Holliday Pack',
+        }, mainWindow);
+        expect(browseResult.installedVpks).toEqual(['duststorm_ranger_dir.vpk', 'midnight_marshal_dir.vpk']);
+        expect(pickedLabels[0]).toEqual({
+            'duststorm_ranger_dir.vpk': 'Duststorm Ranger',
+            'midnight_marshal_dir.vpk': 'Midnight Marshal',
+        });
+        expect(harness.setModMetadataWithHash.mock.calls.slice(0, 2).map(([, meta]) => ({
+            variantLabel: meta.variantLabel,
+            archiveVpkPath: meta.archiveVpkPath,
+            vpkIndex: meta.vpkIndex,
+        }))).toEqual([
+            { variantLabel: 'Duststorm Ranger', archiveVpkPath: 'Duststorm_Ranger/game/citadel/addons/pak01_dir.vpk', vpkIndex: 0 },
+            { variantLabel: 'Midnight Marshal', archiveVpkPath: 'Midnight_Marshal/game/citadel/addons/pak01_dir.vpk', vpkIndex: 1 },
+        ]);
+
+        const oneClickResult = await downloadModFromUrl('/game', {
+            archiveUrl: `${harness.baseUrl}/802-pack.zip`,
+            modId: 802,
+            enrichedDetails: {
+                id: 802,
+                name: 'Holliday Pack',
+                nsfw: false,
+                files: [{
+                    id: 802,
+                    fileName: '802-pack.zip',
+                    description: 'All color schemes',
+                    downloadUrl: `${harness.baseUrl}/802-pack.zip`,
+                    fileSize: 11,
+                    downloadCount: 0,
+                    isArchived: false,
+                }],
+            },
+        }, mainWindow);
+        expect(oneClickResult.installedVpks).toEqual(['holliday_blue_dir.vpk', 'holliday_red_dir.vpk']);
+        expect(pickedLabels[1]).toEqual({
+            'holliday_blue_dir.vpk': 'Holliday Blue',
+            'holliday_red_dir.vpk': 'Holliday Red',
+        });
+        expect(harness.setModMetadataWithHash.mock.calls.slice(2).map(([, meta]) => meta.variantLabel)).toEqual([
+            'Holliday Blue',
+            'Holliday Red',
+        ]);
+    });
 });
