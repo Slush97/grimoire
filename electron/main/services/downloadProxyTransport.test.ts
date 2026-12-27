@@ -3,7 +3,7 @@ import net, { type Socket } from 'net';
 import { mkdtempSync, readFileSync, rmSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
     createDownloadProxyAgent,
     createSystemDownloadProxyAgent,
@@ -257,6 +257,134 @@ describe('download proxy transport', () => {
             agent.destroy();
             for (const socket of openSockets) socket.destroy();
             await new Promise<void>((resolve) => stalledProxy.close(() => resolve()));
+        }
+    });
+
+    it('destroys the proxy socket on premature CONNECT EOF and early connect errors', async () => {
+        const openSockets = new Set<Socket>();
+        const mode: { current: 'eof' | 'reset' | 'stall' } = { current: 'eof' };
+        const flakyProxy = net.createServer({ allowHalfOpen: true }, (socket) => {
+            openSockets.add(socket);
+            socket.once('close', () => openSockets.delete(socket));
+            socket.once('data', () => {
+                if (mode.current === 'eof') socket.end();
+                else if (mode.current === 'reset') socket.resetAndDestroy();
+                else socket.resume();
+            });
+        });
+        const port = await listen(flakyProxy);
+        const agent = createDownloadProxyAgent(parseDownloadProxyUrl(`http://127.0.0.1:${port}`));
+        const createdSockets: Socket[] = [];
+        const realNetConnect = net.connect.bind(net);
+        const connectSpy = vi.spyOn(net, 'connect').mockImplementation(((...args: Parameters<typeof net.connect>) => {
+            const clientSocket = realNetConnect(...args);
+            createdSockets.push(clientSocket);
+            return clientSocket;
+        }) as typeof net.connect);
+
+        const waitForSocketsClosed = () => new Promise<void>((resolve, reject) => {
+            const deadline = Date.now() + 1_000;
+            const check = () => {
+                if (openSockets.size === 0) resolve();
+                else if (Date.now() > deadline) reject(new Error('Half-open proxy socket leaked'));
+                else setTimeout(check, 10);
+            };
+            check();
+        });
+
+        try {
+            // 1. Premature EOF (server sends FIN only on a half-open socket).
+            mode.current = 'eof';
+            await expect(fetchThroughDownloadProxy(
+                new Request(`http://127.0.0.1:${originPort}/file`),
+                agent,
+            )).rejects.toThrow('Proxy connection ended before receiving CONNECT response');
+            expect(createdSockets.at(-1)?.destroyed).toBe(true);
+            await waitForSocketsClosed();
+
+            // 2. Early socket error (connection reset during CONNECT).
+            mode.current = 'reset';
+            await expect(fetchThroughDownloadProxy(
+                new Request(`http://127.0.0.1:${originPort}/file`),
+                agent,
+            )).rejects.toThrow();
+            expect(createdSockets.at(-1)?.destroyed).toBe(true);
+            await waitForSocketsClosed();
+
+            // 3. Synchronous error inside connect() before socket handoff.
+            mode.current = 'stall';
+            const throwingAgent = createDownloadProxyAgent(parseDownloadProxyUrl(`http://127.0.0.1:${port}`));
+            (throwingAgent as unknown as { proxyHeaders: () => Record<string, string> }).proxyHeaders = () => {
+                throw new Error('proxyHeaders failed');
+            };
+            try {
+                await expect(fetchThroughDownloadProxy(
+                    new Request(`http://127.0.0.1:${originPort}/file`),
+                    throwingAgent,
+                )).rejects.toThrow('proxyHeaders failed');
+                expect(createdSockets.at(-1)?.destroyed).toBe(true);
+                await waitForSocketsClosed();
+            } finally {
+                throwingAgent.destroy();
+            }
+        } finally {
+            connectSpy.mockRestore();
+            agent.destroy();
+            for (const socket of openSockets) socket.destroy();
+            await new Promise<void>((resolve) => flakyProxy.close(() => resolve()));
+        }
+    });
+
+    it('rejects malformed CONNECT status lines and destroys the proxy socket', async () => {
+        const malformedResponses = [
+            'HTTP/1.1  200 OK\r\n\r\n',
+            'HTTP/1.1 000 OK\r\n\r\n',
+            'HTTP/1.1 099 OK\r\n\r\n',
+            'HTTP/1.1 600 OK\r\n\r\n',
+            'HTTP/1.1 abc OK\r\n\r\n',
+        ];
+        let nextResponse = malformedResponses[0];
+        const openSockets = new Set<Socket>();
+        const malformedProxy = net.createServer((socket) => {
+            openSockets.add(socket);
+            socket.once('close', () => openSockets.delete(socket));
+            socket.once('data', () => {
+                socket.write(nextResponse);
+            });
+        });
+        const port = await listen(malformedProxy);
+        const agent = createDownloadProxyAgent(parseDownloadProxyUrl(`http://127.0.0.1:${port}`));
+        const createdSockets: Socket[] = [];
+        const realNetConnect = net.connect.bind(net);
+        const connectSpy = vi.spyOn(net, 'connect').mockImplementation(((...args: Parameters<typeof net.connect>) => {
+            const clientSocket = realNetConnect(...args);
+            createdSockets.push(clientSocket);
+            return clientSocket;
+        }) as typeof net.connect);
+        try {
+            for (const responseText of malformedResponses) {
+                nextResponse = responseText;
+                await expect(fetchThroughDownloadProxy(
+                    new Request(`http://127.0.0.1:${originPort}/file`),
+                    agent,
+                )).rejects.toThrow('No header received from proxy CONNECT response');
+                expect(createdSockets.at(-1)?.destroyed).toBe(true);
+                await new Promise<void>((resolve, reject) => {
+                    const deadline = Date.now() + 1_000;
+                    const check = () => {
+                        if (openSockets.size === 0) resolve();
+                        else if (Date.now() > deadline) reject(new Error(`Socket leaked for response: ${JSON.stringify(responseText)}`));
+                        else setTimeout(check, 10);
+                    };
+                    check();
+                });
+            }
+            expect(originHits).toBe(0);
+        } finally {
+            connectSpy.mockRestore();
+            agent.destroy();
+            for (const socket of openSockets) socket.destroy();
+            await new Promise<void>((resolve) => malformedProxy.close(() => resolve()));
         }
     });
 });

@@ -19,6 +19,7 @@ vi.mock('electron', () => ({
 }));
 
 import { downloadTransfer, DownloadSuspendedError, type DownloadTransferCheckpoint } from './downloadTransfer';
+import { fetchThroughDownloadProxy } from './downloadProxyTransport';
 import { createGameBananaDownloadFetch, fetchGameBananaDownload, getGameBananaDownloadProxyAgent, saveGameBananaDownloadProxyConfig } from './gamebananaDownloadProxy';
 import { createGameBananaFileServerSelector } from './gamebananaFileServers';
 
@@ -486,5 +487,70 @@ describe('GameBanana download connection recovery', () => {
         })));
         const recovered = await createGameBananaDownloadFetch(50)(mirror);
         expect(Buffer.from(await recovered.arrayBuffer())).toEqual(payload);
+    });
+
+    it('falls back to Chromium on a system-proxy 407 with a non-zero Content-Length body', async () => {
+        vi.mocked(https.get).mockRestore();
+        const extraSockets = new Set<Socket>();
+        const proxy407 = net.createServer((socket) => {
+            extraSockets.add(socket);
+            socket.once('close', () => extraSockets.delete(socket));
+            socket.once('data', () => {
+                // Send 407 headers declaring a non-zero body without sending the body so
+                // replaying buffered headers on fakeSocket triggers HPE_INVALID_EOF_STATE.
+                socket.end(
+                    'HTTP/1.1 407 Proxy Authentication Required\r\n' +
+                    'Proxy-Authenticate: Negotiate\r\n' +
+                    'Content-Length: 128\r\n\r\n',
+                );
+            });
+        });
+        await new Promise<void>((resolve) => proxy407.listen(0, '127.0.0.1', resolve));
+        const addr = proxy407.address();
+        if (!addr || typeof addr === 'string') throw new Error('Expected TCP port');
+
+        try {
+            harness.resolveProxy.mockResolvedValue(`PROXY 127.0.0.1:${addr.port}; DIRECT`);
+
+            const systemAgent = await getGameBananaDownloadProxyAgent(mirror);
+            expect(systemAgent).toBeDefined();
+
+            // Verify the proxy fixture actually produces a 407 whose body.cancel() rejects.
+            const raw407 = await fetchThroughDownloadProxy(new Request(mirror), systemAgent!);
+            expect(raw407.status).toBe(407);
+            await expect(raw407.body?.cancel()).rejects.toThrow();
+
+            const probeResponse = await createGameBananaDownloadFetch(1_000)(mirror);
+            expect(Buffer.from(await probeResponse.arrayBuffer())).toEqual(payload);
+            expect(requests.map((request) => request.url)).toEqual([mirror]);
+
+            // Also verify fallback when body.cancel() rejects with HPE_INVALID_EOF_STATE
+            // (not classified as a system-proxy connection failure).
+            const cancelSpy = vi.spyOn(ReadableStream.prototype, 'cancel').mockRejectedValueOnce(
+                Object.assign(new Error('Parse Error: Invalid EOF state'), { code: 'HPE_INVALID_EOF_STATE' }),
+            );
+            try {
+                const eofResponse = await createGameBananaDownloadFetch(1_000)(mirror);
+                expect(Buffer.from(await eofResponse.arrayBuffer())).toEqual(payload);
+                expect(cancelSpy).toHaveBeenCalledTimes(1);
+                expect(requests).toHaveLength(2);
+            } finally {
+                cancelSpy.mockRestore();
+            }
+
+            const destinationPath = join(harness.root, 'system-proxy-407-content-length.zip');
+            await downloadTransfer({
+                candidateUrls: [mirror],
+                destinationPath,
+                agent: systemAgent,
+                onProgress: () => {},
+            });
+            expect(await readFile(destinationPath)).toEqual(payload);
+            expect(requests).toHaveLength(3);
+            await vi.waitFor(() => expect(extraSockets.size).toBe(0));
+        } finally {
+            for (const socket of extraSockets) socket.destroy();
+            await new Promise<void>((resolve) => proxy407.close(() => resolve()));
+        }
     });
 });

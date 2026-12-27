@@ -71,14 +71,17 @@ function readConnectResponse(
         };
         const onEnd = () => {
             cleanup();
+            socket.destroy();
             reject(new Error('Proxy connection ended before receiving CONNECT response'));
         };
         const onClose = () => {
             cleanup();
+            socket.destroy();
             reject(new Error('Proxy connection closed before receiving CONNECT response'));
         };
         const onError = (error: Error) => {
             cleanup();
+            socket.destroy();
             reject(error);
         };
         const onReadable = () => {
@@ -102,8 +105,9 @@ function readConnectResponse(
                 return;
             }
             const firstLine = buffered.subarray(0, endOfHeaders).toString('ascii').split('\r\n')[0] ?? '';
-            const statusCode = Number(firstLine.split(' ')[1]);
-            if (!Number.isInteger(statusCode)) {
+            const rawStatusCode = firstLine.split(' ')[1] ?? '';
+            const statusCode = /^\d{3}$/.test(rawStatusCode) ? Number(rawStatusCode) : NaN;
+            if (!Number.isInteger(statusCode) || statusCode < 100 || statusCode > 599) {
                 cleanup();
                 socket.destroy();
                 reject(new Error('No header received from proxy CONNECT response'));
@@ -161,6 +165,7 @@ class AbortableHttpsProxyAgent extends HttpsProxyAgent<string> {
             return originalDestroy(error);
         }) as typeof req.destroy;
 
+        let handedOff = false;
         try {
             const rawHeaders = typeof this.proxyHeaders === 'function'
                 ? this.proxyHeaders()
@@ -199,8 +204,11 @@ class AbortableHttpsProxyAgent extends HttpsProxyAgent<string> {
                     if (tlsOpts.servername === undefined && opts.host && !net.isIP(opts.host)) {
                         tlsOpts.servername = opts.host;
                     }
-                    return tls.connect(tlsOpts);
+                    const tlsSocket = tls.connect(tlsOpts);
+                    handedOff = true;
+                    return tlsSocket;
                 }
+                handedOff = true;
                 return socket;
             }
             socket.destroy();
@@ -215,6 +223,7 @@ class AbortableHttpsProxyAgent extends HttpsProxyAgent<string> {
             socket.removeListener('timeout', onTimeout);
             this.pendingSockets.delete(socket);
             req.destroy = originalDestroy;
+            if (!handedOff) socket.destroy();
         }
     }
 }

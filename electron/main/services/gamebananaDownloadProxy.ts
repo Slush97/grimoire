@@ -233,7 +233,7 @@ export function createGameBananaDownloadFetch(
                     resolved.agent,
                 );
                 if (response.status === 407) {
-                    await response.body?.cancel();
+                    await response.body?.cancel().catch(() => undefined);
                     console.warn('[download] System proxy requested authentication in Node; retrying with Chromium:', target.hostname);
                     return fetchChromiumGameBananaDownload(request);
                 }
