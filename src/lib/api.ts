@@ -43,6 +43,8 @@ import type {
   SetLocalVariantGroupResult,
 } from '../types/electron';
 import { showToast } from '../stores/toastStore';
+import { useLockerOverviewStore } from '../stores/lockerOverviewStore';
+import { useProfilesStore } from '../stores/profilesStore';
 import type { ChooseModUpdateReplacementArgs, ModUpdateState, StartModUpdatesArgs } from '../types/modUpdates';
 import i18n from '../i18n';
 import { isGameRunningModLockError, VANILLA_WINDOW_LOCK_MESSAGE } from './modLocks';
@@ -277,11 +279,15 @@ export async function applyHeroCard(
   heroName: string,
   sourceFileName: string
 ): Promise<ApplyHeroCardResult> {
-  return window.electronAPI.applyHeroCard(heroName, sourceFileName);
+  const result = await window.electronAPI.applyHeroCard(heroName, sourceFileName);
+  useLockerOverviewStore.getState().invalidate();
+  return result;
 }
 
 export async function revertHeroCard(heroName: string): Promise<ApplyHeroCardResult> {
-  return window.electronAPI.revertHeroCard(heroName);
+  const result = await window.electronAPI.revertHeroCard(heroName);
+  useLockerOverviewStore.getState().invalidate();
+  return result;
 }
 
 export async function getActiveHeroCard(
@@ -300,7 +306,9 @@ export async function applyCustomHeroCard(
   heroName: string,
   uploads: { variant: string; dataUrl: string }[]
 ): Promise<ApplyHeroCardResult> {
-  return window.electronAPI.applyCustomHeroCard(heroName, uploads);
+  const result = await window.electronAPI.applyCustomHeroCard(heroName, uploads);
+  useLockerOverviewStore.getState().invalidate();
+  return result;
 }
 
 /** Export the custom card as a standalone .vpk to a chosen path; returns it. */
@@ -406,14 +414,18 @@ export async function applyHeroSound(
   sourceFileName: string,
   params?: AbilitySoundParams
 ): Promise<ApplyHeroSoundResult> {
-  return window.electronAPI.applyHeroSound(heroName, slot, sourceFileName, params);
+  const result = await window.electronAPI.applyHeroSound(heroName, slot, sourceFileName, params);
+  useLockerOverviewStore.getState().invalidate();
+  return result;
 }
 
 export async function revertHeroSound(
   heroName: string,
   slot: AbilitySlot
 ): Promise<ApplyHeroSoundResult> {
-  return window.electronAPI.revertHeroSound(heroName, slot);
+  const result = await window.electronAPI.revertHeroSound(heroName, slot);
+  useLockerOverviewStore.getState().invalidate();
+  return result;
 }
 
 export async function getActiveHeroSounds(heroName: string): Promise<ActiveHeroSound[]> {
@@ -430,7 +442,9 @@ export async function applyHeroColor(
   saturation: number,
   brightness: number
 ): Promise<ApplyHeroColorResult> {
-  return window.electronAPI.applyHeroColor(heroName, hue, saturation, brightness);
+  const result = await window.electronAPI.applyHeroColor(heroName, hue, saturation, brightness);
+  useLockerOverviewStore.getState().invalidate();
+  return result;
 }
 
 /** Apply the rainbow prism (or a custom gradient) to a hero's ability VFX. In
@@ -445,7 +459,7 @@ export async function applyHeroPrism(
   animated: boolean,
   gradient: string | null
 ): Promise<ApplyHeroPrismResult> {
-  return window.electronAPI.applyHeroPrism(
+  const result = await window.electronAPI.applyHeroPrism(
     heroName,
     hue,
     saturation,
@@ -453,6 +467,8 @@ export async function applyHeroPrism(
     animated,
     gradient
   );
+  useLockerOverviewStore.getState().invalidate();
+  return result;
 }
 
 /** Render a fast PNG swatch of the recolor target as a data URL (live preview). */
@@ -466,7 +482,9 @@ export async function previewHeroColor(
 }
 
 export async function revertHeroColor(heroName: string): Promise<ApplyHeroColorResult> {
-  return window.electronAPI.revertHeroColor(heroName);
+  const result = await window.electronAPI.revertHeroColor(heroName);
+  useLockerOverviewStore.getState().invalidate();
+  return result;
 }
 
 export async function getActiveHeroColor(heroName: string): Promise<ActiveHeroColor | null> {
@@ -485,11 +503,15 @@ export async function applyTrippySkin(
   heroName: string,
   paint: Partial<ActiveTrippySkin>
 ): Promise<ApplyTrippySkinResult> {
-  return window.electronAPI.applyTrippySkin(heroName, paint);
+  const result = await window.electronAPI.applyTrippySkin(heroName, paint);
+  useLockerOverviewStore.getState().invalidate();
+  return result;
 }
 
 export async function revertTrippySkin(heroName: string): Promise<ApplyTrippySkinResult> {
-  return window.electronAPI.revertTrippySkin(heroName);
+  const result = await window.electronAPI.revertTrippySkin(heroName);
+  useLockerOverviewStore.getState().invalidate();
+  return result;
 }
 
 export async function getActiveTrippySkin(heroName: string): Promise<ActiveTrippySkin | null> {
@@ -502,7 +524,9 @@ export async function applyTrippyVfx(
   heroName: string,
   choice: Partial<TrippyVfxChoice>
 ): Promise<ApplyTrippyVfxResult> {
-  return window.electronAPI.applyTrippyVfx(heroName, choice);
+  const result = await window.electronAPI.applyTrippyVfx(heroName, choice);
+  useLockerOverviewStore.getState().invalidate();
+  return result;
 }
 
 export async function getLockerOverview(): Promise<LockerOverview> {
@@ -514,7 +538,8 @@ export async function getLockerCardThumbnails(): Promise<LockerCardThumbnail[]> 
 }
 
 export async function clearLockerOverrides(scope: LockerClearScope): Promise<void> {
-  return window.electronAPI.clearLockerOverrides(scope);
+  await window.electronAPI.clearLockerOverrides(scope);
+  useLockerOverviewStore.getState().invalidate();
 }
 
 export async function setModTags(modId: string, tags: Mod['tagOverrides'] | null): Promise<Mod> {
@@ -1211,12 +1236,16 @@ export interface ModConflict {
 // Conflict detection re-parses every enabled VPK on the main process, so
 // firing it twice for the same store update (Sidebar badge + Installed
 // page) doubled the freeze window. Concurrent callers share the in-flight
-// promise; once it resolves, the next call starts a fresh scan so any
-// state change since then is picked up immediately.
+// promise; mutations or fresh scans retire any pre-mutation promise so a
+// post-mutation caller never reuses outdated results.
 let conflictsInFlight: Promise<ModConflict[]> | null = null;
 
-export async function getConflicts(): Promise<ModConflict[]> {
-  if (conflictsInFlight) return conflictsInFlight;
+export function invalidateConflictsInFlight(): void {
+  conflictsInFlight = null;
+}
+
+export async function getConflicts(opts?: { fresh?: boolean }): Promise<ModConflict[]> {
+  if (!opts?.fresh && conflictsInFlight) return conflictsInFlight;
   const promise = window.electronAPI.getConflicts();
   conflictsInFlight = promise;
   promise.finally(() => {
@@ -1230,11 +1259,15 @@ export async function getIgnoredConflicts(): Promise<string[]> {
 }
 
 export async function ignoreConflict(modA: string, modB: string): Promise<string[]> {
-  return window.electronAPI.ignoreConflict(modA, modB);
+  const result = await window.electronAPI.ignoreConflict(modA, modB);
+  invalidateConflictsInFlight();
+  return result;
 }
 
 export async function unignoreConflict(modA: string, modB: string): Promise<string[]> {
-  return window.electronAPI.unignoreConflict(modA, modB);
+  const result = await window.electronAPI.unignoreConflict(modA, modB);
+  invalidateConflictsInFlight();
+  return result;
 }
 
 export async function getIgnoredConflictFiles(): Promise<Record<string, string[]>> {
@@ -1245,7 +1278,9 @@ export async function ignoreConflictFile(
   ignoreKey: string,
   filePath: string
 ): Promise<Record<string, string[]>> {
-  return window.electronAPI.ignoreConflictFile(ignoreKey, filePath);
+  const result = await window.electronAPI.ignoreConflictFile(ignoreKey, filePath);
+  invalidateConflictsInFlight();
+  return result;
 }
 
 // filePath === null clears the whole pair entry, not just one path.
@@ -1253,7 +1288,9 @@ export async function unignoreConflictFile(
   ignoreKey: string,
   filePath: string | null
 ): Promise<Record<string, string[]>> {
-  return window.electronAPI.unignoreConflictFile(ignoreKey, filePath);
+  const result = await window.electronAPI.unignoreConflictFile(ignoreKey, filePath);
+  invalidateConflictsInFlight();
+  return result;
 }
 
 export async function getIgnoredConflictFilesGlobal(): Promise<string[]> {
@@ -1261,11 +1298,15 @@ export async function getIgnoredConflictFilesGlobal(): Promise<string[]> {
 }
 
 export async function ignoreConflictFileGlobal(filePath: string): Promise<string[]> {
-  return window.electronAPI.ignoreConflictFileGlobal(filePath);
+  const result = await window.electronAPI.ignoreConflictFileGlobal(filePath);
+  invalidateConflictsInFlight();
+  return result;
 }
 
 export async function unignoreConflictFileGlobal(filePath: string): Promise<string[]> {
-  return window.electronAPI.unignoreConflictFileGlobal(filePath);
+  const result = await window.electronAPI.unignoreConflictFileGlobal(filePath);
+  invalidateConflictsInFlight();
+  return result;
 }
 
 export async function getIgnoredConflictMods(): Promise<string[]> {
@@ -1273,11 +1314,15 @@ export async function getIgnoredConflictMods(): Promise<string[]> {
 }
 
 export async function ignoreConflictMod(identity: string): Promise<string[]> {
-  return window.electronAPI.ignoreConflictMod(identity);
+  const result = await window.electronAPI.ignoreConflictMod(identity);
+  invalidateConflictsInFlight();
+  return result;
 }
 
 export async function unignoreConflictMod(identity: string): Promise<string[]> {
-  return window.electronAPI.unignoreConflictMod(identity);
+  const result = await window.electronAPI.unignoreConflictMod(identity);
+  invalidateConflictsInFlight();
+  return result;
 }
 
 /** Build the ignored-list key for a pair of mod ids or stable identities.
@@ -1302,25 +1347,35 @@ export async function getProfiles(): Promise<Profile[]> {
 
 export async function createProfile(name: string, crosshairSettings?: ProfileCrosshairSettings): Promise<Profile> {
   const { useAppStore } = await import('../stores/appStore');
-  return window.electronAPI.createProfile(name, crosshairSettings, useAppStore.getState().captureProfileShuffle());
+  const created = await window.electronAPI.createProfile(name, crosshairSettings, useAppStore.getState().captureProfileShuffle());
+  useAppStore.getState().setActiveProfileId(created.id);
+  useProfilesStore.getState().invalidate();
+  return created;
 }
 
 export async function createProfileFromGameBananaIds(
   name: string,
   gameBananaIds: number[]
 ): Promise<Profile> {
-  return window.electronAPI.createProfileFromGameBananaIds({ name, gameBananaIds });
+  const created = await window.electronAPI.createProfileFromGameBananaIds({ name, gameBananaIds });
+  useProfilesStore.getState().invalidate();
+  return created;
 }
 
 export async function updateProfile(profileId: string, crosshairSettings?: ProfileCrosshairSettings): Promise<Profile> {
   const { useAppStore } = await import('../stores/appStore');
-  return window.electronAPI.updateProfile(profileId, crosshairSettings, useAppStore.getState().captureProfileShuffle());
+  const updated = await window.electronAPI.updateProfile(profileId, crosshairSettings, useAppStore.getState().captureProfileShuffle());
+  useProfilesStore.getState().invalidate();
+  return updated;
 }
 
 export async function applyProfile(profileId: string): Promise<ApplyProfileResult> {
   const result = await withGameRunningWarning(() => window.electronAPI.applyProfile(profileId));
   const { useAppStore } = await import('../stores/appStore');
   useAppStore.getState().restoreProfileShuffle(result.profile.shuffle);
+  useAppStore.getState().setActiveProfileId(profileId);
+  useLockerOverviewStore.getState().invalidate();
+  invalidateConflictsInFlight();
   if (result.profile.locker) {
     const { clearEffectDrafts, foundryDraftScope } = await import('./foundryDrafts');
     try { clearEffectDrafts(localStorage, foundryDraftScope(useAppStore.getState().settings)); } catch { /* Storage may be unavailable. */ }
@@ -1329,19 +1384,26 @@ export async function applyProfile(profileId: string): Promise<ApplyProfileResul
 }
 
 export async function deleteProfile(profileId: string): Promise<void> {
-  return window.electronAPI.deleteProfile(profileId);
+  await window.electronAPI.deleteProfile(profileId);
+  useProfilesStore.getState().invalidate();
 }
 
 export async function renameProfile(profileId: string, newName: string): Promise<Profile> {
-  return window.electronAPI.renameProfile(profileId, newName);
+  const renamed = await window.electronAPI.renameProfile(profileId, newName);
+  useProfilesStore.getState().invalidate();
+  return renamed;
 }
 
 export async function reorderProfiles(orderedIds: string[]): Promise<Profile[]> {
-  return window.electronAPI.reorderProfiles(orderedIds);
+  const reordered = await window.electronAPI.reorderProfiles(orderedIds);
+  useProfilesStore.getState().setProfiles(reordered);
+  return reordered;
 }
 
 export async function removeProfileCrosshair(profileId: string): Promise<Profile> {
-  return window.electronAPI.removeProfileCrosshair(profileId);
+  const updated = await window.electronAPI.removeProfileCrosshair(profileId);
+  useProfilesStore.getState().invalidate();
+  return updated;
 }
 
 // =====================
@@ -1371,7 +1433,9 @@ export async function finalizePortableImport(args: {
   profile: PortableProfile;
   resolved: PortableResolvedMod[];
 }): Promise<Profile> {
-  return window.electronAPI.finalizePortableImport(args);
+  const created = await window.electronAPI.finalizePortableImport(args);
+  useProfilesStore.getState().invalidate();
+  return created;
 }
 
 // =====================

@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ModEntry } from '../../lib/modEntries';
 import { InstalledVirtualGrid } from './InstalledVirtualGrid';
+import { visibleSelectionEntries } from './selection';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -330,5 +331,113 @@ describe('Installed card windowing', () => {
     });
     scroll(1000);
     expect(cell('entry:0')).toBeDefined();
+  });
+
+  it('mounts Disabled section cards immediately when search shrinks the preceding Enabled section from top or deep scroll', async () => {
+    const enabledEntries: ModEntry[] = Array.from({ length: 85 }, (_, index) => ({
+      kind: 'single', key: `enabled:${index}`, mod: {
+        id: `e-${index}`, name: index < 2 ? `Haze Arcane ${index}` : `Other Enabled ${index}`,
+        fileName: `e${index}.vpk`, path: '', metaKey: `e${index}.vpk`, enabled: true, priority: index, size: 1, installedAt: '',
+      },
+    }));
+    const disabledEntries: ModEntry[] = Array.from({ length: 200 }, (_, index) => ({
+      kind: 'single', key: `disabled:${index}`, mod: {
+        id: `d-${index}`, name: index < 14 ? `Haze Arcane Disabled ${index}` : `Other Disabled ${index}`,
+        fileName: `d${index}.vpk`, path: '', metaKey: `d${index}.vpk`, enabled: false, priority: 1000 + index, size: 1, installedAt: '',
+      },
+    }));
+
+    const enabledTop = 100;
+    let disabledTop = 6500;
+    vi.spyOn(HTMLElement.prototype, 'offsetTop', 'get').mockImplementation(function (this: HTMLElement) {
+      if (this.dataset.installedWindowGrid !== undefined) {
+        return this.parentElement?.dataset.section === 'disabled' ? disabledTop : enabledTop;
+      }
+      return 0;
+    });
+
+    const scrollRef = createRef<HTMLDivElement>();
+    scrollRef.current = scroller;
+    const renderSections = (en: ModEntry[], dis: ModEntry[]) => {
+      act(() => root.render(
+        <>
+          {en.length > 0 && (
+            <div data-section="enabled">
+              <InstalledVirtualGrid
+                entries={en}
+                scrollRef={scrollRef}
+                gridClassName="grid gap-4"
+                viewMode="grid"
+                renderEntry={(entry, content) => <div data-shell={entry.key}>{content && <div data-heavy={entry.key} />}</div>}
+              />
+            </div>
+          )}
+          <div data-section="disabled">
+            <InstalledVirtualGrid
+              entries={dis}
+              scrollRef={scrollRef}
+              gridClassName="grid gap-4"
+              viewMode="grid"
+              renderEntry={(entry, content) => <div data-shell={entry.key}>{content && <div data-heavy={entry.key} />}</div>}
+            />
+          </div>
+        </>,
+      ));
+      paint();
+    };
+
+    // Start at top: Enabled mounted, Disabled culled far below the fold.
+    renderSections(enabledEntries, disabledEntries);
+    expect(host.querySelectorAll('[data-section="enabled"] [data-heavy]').length).toBeGreaterThan(0);
+    expect(host.querySelectorAll('[data-section="disabled"] [data-heavy]').length).toBe(0);
+
+    // Search "haze ar" from top: Enabled shrinks to 2, Disabled shrinks to 14 and moves into view.
+    disabledTop = 360;
+    const matchingEnabled = enabledEntries.slice(0, 2);
+    const matchingDisabled = disabledEntries.slice(0, 14);
+    renderSections(matchingEnabled, matchingDisabled);
+    expect(host.querySelectorAll('[data-section="enabled"] [data-heavy]').length).toBe(2);
+    expect(host.querySelectorAll('[data-section="disabled"] [data-heavy]').length).toBeGreaterThan(0);
+    const selectedIds = visibleSelectionEntries(matchingEnabled, matchingDisabled, false, false).flatMap((entry) => entry.ids);
+    expect(selectedIds).toHaveLength(16);
+    expect(selectedIds).toEqual([
+      ...matchingEnabled.map((e) => (e.kind === 'single' ? e.mod.id : '')),
+      ...matchingDisabled.map((e) => (e.kind === 'single' ? e.mod.id : '')),
+    ]);
+
+    // Exact Astra Repro A: scroll to 12,000 px so Enabled is offscreen, paste "haze ar"
+    // WHILE still at 12,000 px (shrinking Enabled to a 1-row grid while offscreen),
+    // then scroll back to 0: Enabled(2) must remount instead of staying cached empty.
+    disabledTop = 6500;
+    renderSections(enabledEntries, disabledEntries);
+    scroll(12000);
+    expect(host.querySelectorAll('[data-section="enabled"] [data-heavy]').length).toBe(0);
+    expect(host.querySelectorAll('[data-section="disabled"] [data-heavy]').length).toBeGreaterThan(0);
+
+    disabledTop = 360;
+    renderSections(matchingEnabled, matchingDisabled);
+    scroll(0);
+    expect(host.querySelectorAll('[data-section="enabled"] [data-heavy]').length).toBe(2);
+    expect(host.querySelectorAll('[data-section="disabled"] [data-heavy]').length).toBeGreaterThan(0);
+
+    // Exact Astra Repro B: 88-mod library (85 enabled + 3 disabled = 1 Disabled row)
+    // starts with Disabled culled below fold; scrolling down must mount all 3 Disabled cards.
+    const threeDisabled = disabledEntries.slice(0, 3);
+    disabledTop = 6500;
+    scroll(0);
+    renderSections(enabledEntries, threeDisabled);
+    expect(host.querySelectorAll('[data-section="disabled"] [data-heavy]').length).toBe(0);
+    scroll(6200);
+    expect(host.querySelectorAll('[data-section="disabled"] [data-heavy]').length).toBe(3);
+
+    // Unmounting Enabled completely (e.g. Status=Disabled filter) also brings Disabled into view.
+    disabledTop = 6500;
+    scroll(0);
+    renderSections(enabledEntries, disabledEntries);
+    expect(host.querySelectorAll('[data-section="disabled"] [data-heavy]').length).toBe(0);
+    disabledTop = 100;
+    renderSections([], disabledEntries);
+    await act(async () => {});
+    expect(host.querySelectorAll('[data-section="disabled"] [data-heavy]').length).toBeGreaterThan(0);
   });
 });

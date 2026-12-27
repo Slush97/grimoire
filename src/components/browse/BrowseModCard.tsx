@@ -1,5 +1,6 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import type { TFunction } from 'i18next';
 import { Download, Eye, ThumbsUp, Volume2, VolumeX, AlertTriangle, Power, Play } from 'lucide-react';
 import type { GameBananaMod } from '../../types/gamebanana';
 import { getModThumbnail, getSoundPreviewUrl, formatDate, isModOutdated } from '../../types/gamebanana';
@@ -13,7 +14,7 @@ import { SkeletonModCard } from '../common/Skeleton';
 import { IconText } from '../common/IconText';
 import { HeroTagLabel } from '../installed/chips';
 import { getHeroRenderPath, getHeroFacePosition } from '../../lib/lockerUtils';
-import { categoryModelForSection } from '../../lib/categoryPaths';
+import { categoryModelForSection, type CategoryPaths } from '../../lib/categoryPaths';
 import { useCategoryStore } from '../../stores/categoryStore';
 import { useAppStore } from '../../stores/appStore';
 import {
@@ -68,10 +69,10 @@ function ReadableBrowseModCard({
   onEnable,
   priority,
   taxonomy,
-}: ModCardProps & { taxonomy: ReturnType<typeof getBrowseCardTaxonomy> }) {
-  const { t } = useTranslation();
-  const revealNsfwOnHover = useAppStore((state) => state.settings?.revealNsfwOnHover ?? false);
-  const alwaysShowNsfwTag = useAppStore((state) => state.settings?.browseAlwaysShowNsfwTag ?? false);
+  t,
+  revealNsfwOnHover,
+  alwaysShowNsfwTag,
+}: ModCardProps & { taxonomy: ReturnType<typeof getBrowseCardTaxonomy>; t: TFunction; revealNsfwOnHover: boolean; alwaysShowNsfwTag: boolean }) {
   const readableCardWidth = cardWidth ?? getReadableCardTargetWidth(cardSize);
   const thumbnail = getModThumbnail(mod);
   const audioPreview = section === 'Sound' ? getSoundPreviewUrl(mod) : undefined;
@@ -288,6 +289,13 @@ interface ModCardProps {
   onEnable?: () => void;
   /** First visible row: its thumbnail loads eagerly at high priority. */
   priority?: boolean;
+  /** Optional shared card environment passed by BrowseVirtualGrid to avoid
+   *  subscribing every mounted card to i18next and Zustand independently. */
+  t?: TFunction;
+  revealNsfwOnHover?: boolean;
+  alwaysShowNsfwTag?: boolean;
+  categoryPaths?: CategoryPaths;
+  categoryHeroNames?: readonly string[];
 }
 
 /** Placeholder with the geometry of the card it stands in for. */
@@ -303,12 +311,20 @@ export function ModCardSkeleton({
   return <SkeletonModCard layout={cardDesign === 'readable' ? 'browse' : 'browse-classic'} height={height} index={index} />;
 }
 
-function ModCard({ mod, installed, installedDisabled, downloading, queuePosition, cardDesign, cardSize, cardWidth, cardHeight, section, volume, onVolumeChange, hideNsfwPreviews, isPlaying, suppressHoverIntentRef, onPlayingChange, onClick, onQuickDownload, onEnable, priority }: ModCardProps) {
-  const { t } = useTranslation();
-  const revealNsfwOnHover = useAppStore((state) => state.settings?.revealNsfwOnHover ?? false);
-  const paths = useCategoryStore((state) => state.pathsByModel[categoryModelForSection(section)]);
-  const heroNames = useCategoryStore((state) => state.heroNames);
-  const taxonomy = getBrowseCardTaxonomy(mod, section, paths, heroNames);
+function ModCardCore({
+  mod, installed, installedDisabled, downloading, queuePosition, cardDesign, cardSize, cardWidth, cardHeight, section, volume, onVolumeChange, hideNsfwPreviews, isPlaying, suppressHoverIntentRef, onPlayingChange, onClick, onQuickDownload, onEnable, priority,
+  t, revealNsfwOnHover, alwaysShowNsfwTag, categoryPaths, categoryHeroNames,
+}: ModCardProps & {
+  t: TFunction;
+  revealNsfwOnHover: boolean;
+  alwaysShowNsfwTag: boolean;
+  categoryPaths: CategoryPaths | undefined;
+  categoryHeroNames: readonly string[];
+}) {
+  const taxonomy = useMemo(
+    () => getBrowseCardTaxonomy(mod, section, categoryPaths, categoryHeroNames),
+    [mod, section, categoryPaths, categoryHeroNames],
+  );
   const thumbnail = getModThumbnail(mod);
   // Classic grid cards are aspect-[3/2], taller than a screenshot.
   const thumbWidth = cardWidth ?? cardSize;
@@ -353,6 +369,9 @@ function ModCard({ mod, installed, installedDisabled, downloading, queuePosition
           onEnable={onEnable}
           priority={priority}
           taxonomy={taxonomy}
+          t={t}
+          revealNsfwOnHover={revealNsfwOnHover}
+          alwaysShowNsfwTag={alwaysShowNsfwTag}
         />
       </BrowseArtParallaxCard>
     );
@@ -413,7 +432,7 @@ function ModCard({ mod, installed, installedDisabled, downloading, queuePosition
             )}
             {!hasAudioPreview && (
               <div className="absolute inset-0 flex items-center justify-center">
-                <div className="flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-accent/40 bg-accent/10 text-text-primary font-medium shadow-lg backdrop-blur-sm text-sm">
+                <div className="flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-accent/40 bg-bg-primary/85 text-text-primary font-medium shadow-lg text-sm">
                   <Volume2 className="w-4 h-4" />
                   <span>{t('browse.card.sound')}</span>
                 </div>
@@ -423,7 +442,7 @@ function ModCard({ mod, installed, installedDisabled, downloading, queuePosition
               <div className="absolute inset-0 flex items-center justify-center">
                 <div className="flex items-end gap-0.5 h-10">
                   {[3, 5, 8, 12, 16, 12, 8, 14, 10, 6, 9, 14, 11, 7, 4, 6, 10, 8, 5, 3].map((h, i) => (
-                    <div key={i} className="w-1 bg-accent/60 rounded-full transition-all" style={{ height: `${h * 2}px` }} />
+                    <div key={i} className="w-1 bg-accent/60 rounded-full" style={{ height: `${h * 2}px` }} />
                   ))}
                 </div>
               </div>
@@ -501,8 +520,8 @@ function ModCard({ mod, installed, installedDisabled, downloading, queuePosition
               )}
             </div>
           )}
-          <h3 className="font-mod-title font-semibold truncate text-white drop-shadow-[0_1px_3px_rgba(0,0,0,0.9)] text-base">{mod.name}</h3>
-          <div className="mt-1 flex flex-wrap items-center gap-3 text-white/90 drop-shadow-[0_1px_2px_rgba(0,0,0,0.9)] text-xs">
+          <h3 className="font-mod-title font-semibold truncate text-white [text-shadow:0_1px_3px_rgba(0,0,0,0.9)] text-base">{mod.name}</h3>
+          <div className="mt-1 flex flex-wrap items-center gap-3 text-white/90 [text-shadow:0_1px_2px_rgba(0,0,0,0.9)] text-xs">
             {taxonomy.heroNames.map(hero => <span key={hero} title={hero}><HeroTagLabel heroName={hero} iconClassName="h-5 w-5" iconOnly /></span>)}
             <BrowseStatItem type="likes" icon={ThumbsUp} value={formatCount(mod.likeCount)} title={t('browse.card.likes', { count: mod.likeCount ?? 0 })} />
             <BrowseStatItem type="views" icon={Eye} value={formatCount(mod.viewCount)} title={t('browse.card.views', { count: mod.viewCount ?? 0 })} />
@@ -516,17 +535,17 @@ function ModCard({ mod, installed, installedDisabled, downloading, queuePosition
               <BrowseReadableChipRow chips={categoryChips} availableWidth={Math.max(48, thumbWidth - 24)} maxVisible={2} onImage />
             </div>
           )}
-          <h3 className={`font-mod-title font-semibold truncate text-white drop-shadow-[0_1px_3px_rgba(0,0,0,0.9)] ${minimalChrome ? 'text-sm' : 'text-base'}`}>{mod.name}</h3>
+          <h3 className={`font-mod-title font-semibold truncate text-white [text-shadow:0_1px_3px_rgba(0,0,0,0.9)] ${minimalChrome ? 'text-sm' : 'text-base'}`}>{mod.name}</h3>
           {/* Stats / author / outdated. On minimal cards this group is collapsed
               to zero height at rest and slides up on hover or keyboard focus. */}
           <div
             className={
               minimalChrome
-                ? 'overflow-hidden transition-all duration-200 ease-out max-h-0 opacity-0 group-hover:max-h-20 group-hover:opacity-100 group-focus-within:max-h-20 group-focus-within:opacity-100'
+                ? 'overflow-hidden transition-[max-height,opacity] duration-200 ease-out max-h-0 opacity-0 group-hover:max-h-20 group-hover:opacity-100 group-focus-within:max-h-20 group-focus-within:opacity-100'
                 : ''
             }
           >
-            <div className="mt-1 flex flex-wrap items-center gap-3 text-white/90 drop-shadow-[0_1px_2px_rgba(0,0,0,0.9)] text-sm">
+            <div className="mt-1 flex flex-wrap items-center gap-3 text-white/90 [text-shadow:0_1px_2px_rgba(0,0,0,0.9)] text-sm">
               {taxonomy.heroNames.map(hero => <span key={hero} title={hero}><HeroTagLabel heroName={hero} iconClassName="h-5 w-5" iconOnly /></span>)}
               <BrowseStatItem type="likes" icon={ThumbsUp} value={formatCount(mod.likeCount)} title={t('browse.card.likes', { count: mod.likeCount ?? 0 })} />
               <BrowseStatItem type="views" icon={Eye} value={formatCount(mod.viewCount)} title={t('browse.card.views', { count: mod.viewCount ?? 0 })} />
@@ -580,7 +599,7 @@ function ModCard({ mod, installed, installedDisabled, downloading, queuePosition
           className="absolute bottom-0 left-0 right-0 z-20 p-2.5"
           onClick={(e) => e.stopPropagation()}
         >
-          <div className="flex items-center gap-3 backdrop-blur-md bg-bg-primary/85 rounded-full border border-hl/10 px-3 py-2 shadow-lg">
+          <div className="flex items-center gap-3 bg-bg-primary/92 rounded-full border border-hl/10 px-3 py-2 shadow-lg">
             <div className="flex-1 min-w-0">
               {audioControlsActive ? (
                 <AudioPreviewPlayer
@@ -638,7 +657,7 @@ function ModCard({ mod, installed, installedDisabled, downloading, queuePosition
           // than forcing them to the Installed tab.
           <button
             onClick={(e) => { e.stopPropagation(); onEnable(); }}
-            className="flex items-center gap-1.5 rounded-full bg-state-warning/90 hover:bg-state-warning text-bg-primary backdrop-blur-sm ring-1 ring-border shadow-md font-semibold transition-colors cursor-pointer h-8 px-2.5 text-xs"
+            className="flex items-center gap-1.5 rounded-full bg-state-warning/95 hover:bg-state-warning text-bg-primary ring-1 ring-border shadow-md font-semibold transition-colors cursor-pointer h-8 px-2.5 text-xs"
             title={t('browse.actions.enableDisabledTitle')}
           >
             <Power className="w-3.5 h-3.5" />
@@ -646,13 +665,13 @@ function ModCard({ mod, installed, installedDisabled, downloading, queuePosition
           </button>
         ) : installed ? (
           <span
-            className="flex items-center justify-center rounded-full bg-bg-primary/85 backdrop-blur-sm ring-1 ring-border shadow-md text-state-success w-8 h-8 text-base"
+            className="flex items-center justify-center rounded-full bg-bg-primary/90 ring-1 ring-border shadow-md text-state-success w-8 h-8 text-base"
             title={t('browse.card.installedAndEnabled')}
           >
             ✓
           </span>
         ) : downloading ? (
-          <div className="browse-download-badge flex items-center justify-center rounded-full bg-bg-primary/85 backdrop-blur-sm ring-1 ring-border shadow-md w-8 h-8" title={t('browse.card.downloading')}>
+          <div className="browse-download-badge flex items-center justify-center rounded-full bg-bg-primary/90 ring-1 ring-border shadow-md w-8 h-8" title={t('browse.card.downloading')}>
             <BrowseDownloadSpinner className="text-accent" size="large" />
           </div>
         ) : queuePosition ? (
@@ -665,7 +684,7 @@ function ModCard({ mod, installed, installedDisabled, downloading, queuePosition
         ) : (
           <button
             onClick={(e) => { e.stopPropagation(); onQuickDownload(e.currentTarget); }}
-            className="flex items-center justify-center rounded-full bg-bg-primary/85 backdrop-blur-sm ring-1 ring-border shadow-md text-accent hover:bg-accent/20 hover:text-text-primary hover:ring-accent/60 transition-all cursor-pointer w-8 h-8"
+            className="flex items-center justify-center rounded-full bg-bg-primary/90 ring-1 ring-border shadow-md text-accent hover:bg-accent/20 hover:text-text-primary hover:ring-accent/60 transition-colors cursor-pointer w-8 h-8"
             title={t('browse.card.install')}
           >
             <Download className="w-5 h-5" />
@@ -675,6 +694,45 @@ function ModCard({ mod, installed, installedDisabled, downloading, queuePosition
       </div>
     </BrowseArtParallaxCard>
   );
+}
+
+function ModCardStandalone(props: ModCardProps) {
+  const { t } = useTranslation();
+  const revealNsfwOnHover = useAppStore((state) => state.settings?.revealNsfwOnHover ?? false);
+  const alwaysShowNsfwTag = useAppStore((state) => state.settings?.browseAlwaysShowNsfwTag ?? false);
+  const paths = useCategoryStore((state) => state.pathsByModel[categoryModelForSection(props.section)]);
+  const heroNames = useCategoryStore((state) => state.heroNames);
+  return (
+    <ModCardCore
+      {...props}
+      t={props.t ?? t}
+      revealNsfwOnHover={props.revealNsfwOnHover ?? revealNsfwOnHover}
+      alwaysShowNsfwTag={props.alwaysShowNsfwTag ?? alwaysShowNsfwTag}
+      categoryPaths={props.categoryPaths ?? paths}
+      categoryHeroNames={props.categoryHeroNames ?? heroNames}
+    />
+  );
+}
+
+function ModCard(props: ModCardProps) {
+  if (
+    props.t &&
+    props.revealNsfwOnHover !== undefined &&
+    props.alwaysShowNsfwTag !== undefined &&
+    props.categoryHeroNames !== undefined
+  ) {
+    return (
+      <ModCardCore
+        {...props}
+        t={props.t}
+        revealNsfwOnHover={props.revealNsfwOnHover}
+        alwaysShowNsfwTag={props.alwaysShowNsfwTag}
+        categoryPaths={props.categoryPaths}
+        categoryHeroNames={props.categoryHeroNames}
+      />
+    );
+  }
+  return <ModCardStandalone {...props} />;
 }
 
 export const MemoizedModCard = React.memo(ModCard, (prev, next) => (
@@ -694,5 +752,10 @@ export const MemoizedModCard = React.memo(ModCard, (prev, next) => (
   prev.suppressHoverIntentRef === next.suppressHoverIntentRef &&
   prev.enableModId === next.enableModId &&
   prev.actionContextKey === next.actionContextKey &&
-  prev.priority === next.priority
+  prev.priority === next.priority &&
+  prev.t === next.t &&
+  prev.revealNsfwOnHover === next.revealNsfwOnHover &&
+  prev.alwaysShowNsfwTag === next.alwaysShowNsfwTag &&
+  prev.categoryPaths === next.categoryPaths &&
+  prev.categoryHeroNames === next.categoryHeroNames
 ));

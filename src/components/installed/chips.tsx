@@ -1,9 +1,32 @@
-import { useLayoutEffect, useRef, useState, type HTMLAttributes, type ReactNode } from 'react';
+import { memo, useLayoutEffect, useRef, useState, type HTMLAttributes, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
+import type { TFunction } from 'i18next';
 import { CameraOff, FileWarning } from 'lucide-react';
 import { getHeroChipIconPath } from '../../lib/lockerUtils';
 import type { Mod } from '../../types/mod';
 import soulUrn from '../../assets/soul-urn.png';
+
+// Batch minWidth writes after synchronous useLayoutEffect reads across all mounted
+// FittingTagList instances so 40+ cards mounting in one commit share a single layout
+// pass instead of triggering 40+ consecutive forced synchronous reflows.
+const pendingMinWidthWrites = new Map<HTMLElement, string>();
+let minWidthFlushScheduled = false;
+
+function scheduleMinWidthWrite(element: HTMLElement, value: string): void {
+  if (element.style.minWidth === value && !pendingMinWidthWrites.has(element)) return;
+  pendingMinWidthWrites.set(element, value);
+  if (minWidthFlushScheduled) return;
+  minWidthFlushScheduled = true;
+  queueMicrotask(() => {
+    minWidthFlushScheduled = false;
+    for (const [node, width] of pendingMinWidthWrites) {
+      if (node.isConnected && node.style.minWidth !== width) {
+        node.style.minWidth = width;
+      }
+    }
+    pendingMinWidthWrites.clear();
+  });
+}
 
 // Shared geometry and neutral colors for Installed cards and import tag controls.
 export const MOD_TAG_CHIP_CLASS = 'inline-flex h-[22px] min-w-0 items-center overflow-hidden rounded-md px-1.5 text-2xs font-semibold leading-none';
@@ -43,7 +66,7 @@ function OverlappingIcons({ items, maxWidth, title, iconSize = 22, ...attributes
 }
 
 /** Earlier heroes paint in front; the overflow urn stays behind every hero. */
-export function HeroIconStack({ heroes, maxVisible = 6, iconSize = 22, maxWidth = 66 }: {
+export const HeroIconStack = memo(function HeroIconStack({ heroes, maxVisible = 6, iconSize = 22, maxWidth = 66 }: {
   heroes: readonly string[]; maxVisible?: number; iconSize?: 16 | 20 | 22; maxWidth?: number;
 }) {
   const icons = heroes.length > maxVisible ? [...heroes.slice(0, maxVisible - 1), null] : heroes;
@@ -54,13 +77,17 @@ export function HeroIconStack({ heroes, maxVisible = 6, iconSize = 22, maxWidth 
       <img src={soulUrn} alt="" aria-hidden="true" draggable={false} className={`block ${iconClassName} object-contain grayscale brightness-50 opacity-70`} />
     ),
   }))} />;
+});
+
+interface RepairIssueIconsProps {
+  outdated?: Mod['outdatedVdata'];
+  enabled: boolean;
+  models?: Mod['staleModels'];
+  requirement?: { icon: ReactNode; title: string };
+  t?: TFunction;
 }
 
-export function RepairIssueIcons({ outdated, enabled, models, requirement }: {
-  outdated?: Mod['outdatedVdata']; enabled: boolean; models?: Mod['staleModels'];
-  requirement?: { icon: ReactNode; title: string };
-}) {
-  const { t } = useTranslation();
+function RepairIssueIconsInner({ outdated, enabled, models, requirement, t }: RepairIssueIconsProps & { t: TFunction }) {
   const items: { id: string; title: string; content: ReactNode }[] = [];
   if (outdated?.length) items.push({
     id: 'data',
@@ -77,44 +104,99 @@ export function RepairIssueIcons({ outdated, enabled, models, requirement }: {
     title={items.map(item => item.title).join('\n\n')} items={items} />;
 }
 
+function RepairIssueIconsStandalone(props: RepairIssueIconsProps) {
+  const { t } = useTranslation();
+  return <RepairIssueIconsInner {...props} t={t} />;
+}
+
+export function RepairIssueIcons(props: RepairIssueIconsProps) {
+  if (!props.outdated?.length && !props.models?.length && !props.requirement?.icon) return null;
+  if (props.t) return <RepairIssueIconsInner {...props} t={props.t} />;
+  return <RepairIssueIconsStandalone {...props} />;
+}
+
 /** Fit a prefix of the ordered labels, reserving the exact overflow-chip width. */
-export function FittingTagList({ labels, chipClassName }: { labels: readonly string[]; chipClassName: string }) {
+export const FittingTagList = memo(function FittingTagList({ labels, chipClassName }: { labels: readonly string[]; chipClassName: string }) {
   const rowRef = useRef<HTMLSpanElement>(null);
   const probeRef = useRef<HTMLSpanElement>(null);
-  const [layout, setLayout] = useState({ visibleCount: labels.length, minimumWidth: 0 });
+  const [visibleCount, setVisibleCount] = useState(labels.length);
   useLayoutEffect(() => {
     const row = rowRef.current;
     const probe = probeRef.current;
     if (!row || !probe) return;
+    let lastRowWidth = -1;
+    let lastProbeWidth = -1;
     const measure = () => {
       const available = row.getBoundingClientRect().width;
-      const widths = Array.from(probe.children, child => child.getBoundingClientRect().width);
-      if (available <= 0 && widths.every(width => width === 0)) return;
+      const children = probe.children;
+      const count = labels.length;
+      const widths = new Array<number>(children.length);
+      let allZero = true;
+      let probeSum = 0;
+      for (let i = 0; i < children.length; i++) {
+        const w = children[i].getBoundingClientRect().width;
+        widths[i] = w;
+        probeSum += w;
+        if (w !== 0) allZero = false;
+      }
+      if (available <= 0 && allZero) return;
       const gap = parseFloat(getComputedStyle(row).columnGap) || 0;
+      lastRowWidth = available;
+      lastProbeWidth = probeSum + Math.max(0, children.length - 1) * gap;
       let used = 0;
       let fitting = 0;
-      for (let index = 0; index < labels.length; index++) {
+      for (let index = 0; index < count; index++) {
         used += widths[index] + (index > 0 ? gap : 0);
-        const remaining = labels.length - index - 1;
-        const reserve = remaining > 0 ? gap + widths[labels.length + remaining - 1] : 0;
+        const remaining = count - index - 1;
+        const reserve = remaining > 0 ? gap + widths[count + remaining - 1] : 0;
         if (used + reserve <= available + 0.1) fitting = index + 1;
       }
-      const minimumWidth = widths[labels.length * 2 - 1];
-      setLayout(previous => previous.visibleCount === fitting && previous.minimumWidth === minimumWidth
-        ? previous : { visibleCount: fitting, minimumWidth });
+      const minimumWidth = widths[count * 2 - 1] ?? 0;
+      // Only write minWidth when tags actually overflow or the row is narrower
+      // than the overflow chip; skipping redundant writes when all tags fit
+      // avoids dirtying layout a second time on 99% of newly mounted cards.
+      if (fitting < count || available < minimumWidth) {
+        scheduleMinWidthWrite(row, `${minimumWidth}px`);
+      } else if (row.style.minWidth) {
+        scheduleMinWidthWrite(row, '');
+      }
+      setVisibleCount(previous => previous === fitting ? previous : fitting);
     };
     measure();
     if (typeof ResizeObserver === 'undefined') return;
-    const observer = new ResizeObserver(measure);
+    const observer = new ResizeObserver((entries) => {
+      // ResizeObserver fires once immediately after observe(); skip that redundant
+      // pass when the reported widths already match what useLayoutEffect measured.
+      if (entries.length > 0 && lastRowWidth >= 0) {
+        let changed = false;
+        for (const entry of entries) {
+          const w = entry.contentRect.width;
+          if (entry.target === row && Math.abs(w - lastRowWidth) > 0.5) {
+            changed = true;
+            break;
+          }
+          if (entry.target === probe && Math.abs(w - lastProbeWidth) > 0.5) {
+            changed = true;
+            break;
+          }
+        }
+        if (!changed) return;
+      }
+      measure();
+    });
     observer.observe(row);
     observer.observe(probe);
-    return () => observer.disconnect();
+    return () => {
+      observer.disconnect();
+      pendingMinWidthWrites.delete(row);
+    };
   }, [labels, chipClassName]);
   if (labels.length === 0) return null;
-  const shown = labels.slice(0, layout.visibleCount);
-  const hidden = labels.slice(layout.visibleCount);
+  const clampedVisible = Math.min(visibleCount, labels.length);
+  const shown = labels.slice(0, clampedVisible);
+  const hidden = labels.slice(clampedVisible);
   return (
-    <span ref={rowRef} className="relative flex h-[22px] min-w-0 flex-1 items-center gap-1.5" style={{ minWidth: layout.minimumWidth }} data-fitting-tags>
+    <span ref={rowRef} className="relative flex h-[22px] min-w-0 flex-1 items-center gap-1.5" data-fitting-tags>
       <span aria-hidden="true" className="pointer-events-none invisible absolute inset-0 overflow-hidden">
         <span ref={probeRef} className="flex w-max items-center gap-1.5" data-tag-measure>
           {labels.map(label => <MetaTextChip key={label} label={label} className={`${chipClassName} shrink-0`} />)}
@@ -125,9 +207,9 @@ export function FittingTagList({ labels, chipClassName }: { labels: readonly str
       {hidden.length > 0 && <MetaTextChip label={`+${hidden.length}`} title={hidden.join('\n')} className={`${chipClassName} shrink-0`} />}
     </span>
   );
-}
+});
 
-export function HeroTagLabel({ heroName, iconClassName = 'h-4 w-4', iconOnly = false }: { heroName: string; iconClassName?: string; iconOnly?: boolean }) {
+export const HeroTagLabel = memo(function HeroTagLabel({ heroName, iconClassName = 'h-4 w-4', iconOnly = false }: { heroName: string; iconClassName?: string; iconOnly?: boolean }) {
   const src = getHeroChipIconPath(heroName);
   const [failedSrc, setFailedSrc] = useState<string>();
   const showIcon = failedSrc !== src;
@@ -140,11 +222,12 @@ export function HeroTagLabel({ heroName, iconClassName = 'h-4 w-4', iconOnly = f
           aria-hidden="true"
           className={`${iconClassName} block flex-shrink-0 rounded-full object-cover`}
           loading="lazy"
+          decoding="async"
           onError={() => setFailedSrc(src)}
         />
       )}
       {iconOnly && showIcon ? <span className="sr-only">{heroName}</span> : <ChipText>{heroName}</ChipText>}
     </span>
   );
-}
+});
 

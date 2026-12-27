@@ -18,7 +18,6 @@ import { Button, ModalHeader } from './common/ui';
 import { Modal, ModalBody, ModalFooter } from './common/Modal';
 import AudioPreviewPlayer from './AudioPreviewPlayer';
 import {
-    getLockerOverview,
     getLockerCardThumbnails,
     clearLockerOverrides,
     revertHeroCard,
@@ -29,6 +28,7 @@ import {
     getGameRunningStatus,
 } from '../lib/api';
 import { useAppStore } from '../stores/appStore';
+import { useLockerOverviewStore } from '../stores/lockerOverviewStore';
 import { getHeroChipIconPath } from '../lib/lockerUtils';
 import {
     rainbowCss,
@@ -222,9 +222,20 @@ export function LockerOverridesModal({
         return m;
     }, [mods]);
 
+    const mountedRef = useRef(true);
+    useEffect(() => {
+        mountedRef.current = true;
+        return () => {
+            mountedRef.current = false;
+        };
+    }, []);
+
     const refresh = useCallback(async () => {
         try {
-            const next = await getLockerOverview();
+            const next = await useLockerOverviewStore
+                .getState()
+                .load({ force: true, throwOnError: true });
+            if (!mountedRef.current || !next) return;
             setOverview(next);
             // Reseed slider positions from what's actually applied.
             setParamsByKey(
@@ -235,7 +246,7 @@ export function LockerOverridesModal({
                 ),
             );
         } catch (err) {
-            setActionError(String(err));
+            if (mountedRef.current) setActionError(String(err));
         }
     }, []);
 
