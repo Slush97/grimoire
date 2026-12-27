@@ -60,7 +60,8 @@ function formatSpeed(bytesPerSecond: number | undefined, availableLabel: string)
 interface DownloadServersCardProps {
   /** Mirror the user chose; null or undefined means automatic selection. */
   chosenServer?: string | null;
-  onChosenServerChange?: (server: string | null) => void | Promise<void>;
+  /** Persist the chosen server; resolves to true only when the setting was saved. */
+  onChosenServerChange?: (server: string | null) => boolean | Promise<boolean>;
 }
 
 export default function DownloadServersCard({
@@ -71,6 +72,7 @@ export default function DownloadServersCard({
   const [diagnostics, setDiagnostics] = useState<GameBananaFileServerDiagnostics | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [isTesting, setIsTesting] = useState(false);
+  const [isSavingChoice, setIsSavingChoice] = useState(false);
   const [downloadActive, setDownloadActive] = useState(false);
   const [loadFailed, setLoadFailed] = useState(false);
   const refreshFocusOrigin = useRef<HTMLButtonElement | null>(null);
@@ -117,12 +119,20 @@ export default function DownloadServersCard({
   }, [downloadActive]);
 
   // Measure a newly chosen server so its speed shows under "Chosen server".
-  // The test reads the saved choice, so it waits for the save to finish.
+  // The test reads the saved choice, so it waits for the save to persist.
   const chooseServer = useCallback(async (server: string | null) => {
-    if (!onChosenServerChange) return;
-    await onChosenServerChange(server);
-    if (server) await testServers();
-  }, [onChosenServerChange, testServers]);
+    if (!onChosenServerChange || isSavingChoice) return;
+    setIsSavingChoice(true);
+    let persisted: boolean;
+    try {
+      persisted = (await onChosenServerChange(server)) === true;
+    } catch {
+      return;
+    } finally {
+      setIsSavingChoice(false);
+    }
+    if (persisted && server) await testServers();
+  }, [isSavingChoice, onChosenServerChange, testServers]);
 
   useEffect(() => {
     let active = true;
@@ -194,8 +204,8 @@ export default function DownloadServersCard({
   const testFeedback = feedback === 'tested' || feedback === 'testFailed' ? feedback : null;
   const refreshFeedback = feedback === 'refreshed' || feedback === 'refreshFailed' ? feedback : null;
   const selectedServer = chosenServer ?? diagnostics?.preferredServer;
-  const preferredResult = diagnostics?.testedServers.find((server) => (
-    server.available && server.server === selectedServer
+  const selectedResult = diagnostics?.testedServers.find((server) => (
+    server.server === selectedServer
   ));
   const automaticLabel = t('settings.downloadServers.automatic', { defaultValue: 'Automatic' });
   const serverOptions = [
@@ -244,7 +254,7 @@ export default function DownloadServersCard({
           value={chosenServer ?? ''}
           options={serverOptions}
           onChange={(value) => void chooseServer(value || null)}
-          disabled={isTesting}
+          disabled={isTesting || isLoading || isSavingChoice}
           ariaLabel={t('settings.downloadServers.choiceLabel', { defaultValue: 'Download server' })}
         />
       ) : (
@@ -287,10 +297,16 @@ export default function DownloadServersCard({
                   {diagnostics.localProbeCheckedAt
                     ? (
                       <>
-                        {preferredResult
-                          ? formatSpeed(preferredResult.bytesPerSecond, t('settings.downloadServers.serverAvailable', {
-                            defaultValue: 'Available',
-                          }))
+                        {selectedResult
+                          ? selectedResult.available
+                            ? formatSpeed(selectedResult.bytesPerSecond, t('settings.downloadServers.serverAvailable', {
+                              defaultValue: 'Available',
+                            }))
+                            : (
+                              <span className="text-state-danger">
+                                <Tx k="settings.downloadServers.serverUnavailable" fallback="Unavailable" />
+                              </span>
+                            )
                           : <Tx k="settings.downloadServers.localTest" fallback="Local test" />}
                         {' · '}
                         {formatRelativeTime(diagnostics.localProbeCheckedAt, clock, locale, relativeFallback)}
@@ -352,7 +368,7 @@ export default function DownloadServersCard({
                   variant="ghost"
                   icon={RefreshCw}
                   isLoading={isLoading}
-                  disabled={isTesting}
+                  disabled={isTesting || isSavingChoice}
                   onClick={(event) => void refreshCache(event.currentTarget)}
                 >
                   <Tx k="settings.downloadServers.refreshCache" fallback="Refresh status" />
@@ -396,7 +412,7 @@ export default function DownloadServersCard({
                   variant="primary"
                   icon={Gauge}
                   isLoading={isTesting}
-                  disabled={isLoading || downloadActive}
+                  disabled={isLoading || downloadActive || isSavingChoice}
                   aria-describedby={downloadActive ? 'download-server-test-status' : undefined}
                   title={downloadActive
                     ? t('settings.downloadServers.testBlocked', {
@@ -418,7 +434,7 @@ export default function DownloadServersCard({
                     defaultValue: 'Locally tested download servers',
                   })}
                 >
-                  {diagnostics.testedServers.slice(0, 3).map((server) => {
+                  {diagnostics.testedServers.map((server) => {
                     const isPreferred = chosenServer
                       ? server.server === chosenServer
                       : !diagnostics.needsProbe && server.server === diagnostics.preferredServer;

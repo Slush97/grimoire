@@ -60,6 +60,7 @@ const DEFAULT_SETTINGS: AppSettings = {
     zoomFactor: 1,
     discordRpcEnabled: false,
     contributeMatchSalts: false,
+    gameBananaFileServer: null,
     unifiedLaunchButton: false,
     sidebarTransparent: false,
     backgroundGradient: null,
@@ -69,6 +70,11 @@ const DEFAULT_SETTINGS: AppSettings = {
 };
 
 const HEX_COLOR = /^#[0-9a-f]{6}$/i;
+const GAMEBANANA_FILESERVER_PATTERN = /^filecache\d+$/;
+
+function normalizeGameBananaFileServer(value: unknown): string | null {
+    return typeof value === 'string' && GAMEBANANA_FILESERVER_PATTERN.test(value) ? value : null;
+}
 
 /** The user's own accent swatches from user-editable settings.json: hex colors
  *  only, no repeats, the newest few. */
@@ -218,6 +224,7 @@ function readSettings(): AppSettings {
             customAccentColors: normalizeCustomAccentColors(settings.customAccentColors),
             customBackgroundGradients: normalizeCustomBackgroundGradients(settings.customBackgroundGradients),
             hiddenMods: normalizeHiddenMods(settings.hiddenMods),
+            gameBananaFileServer: normalizeGameBananaFileServer(settings.gameBananaFileServer),
             nsfwContentMode:
                 settings.nsfwContentMode ??
                 migrateNsfwContentMode(browseNsfwContentMode, installedHideNsfwPreviews ?? hideNsfwPreviews),

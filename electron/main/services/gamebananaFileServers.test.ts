@@ -194,6 +194,41 @@ describe('gameBananaFileServerSelector', () => {
         expect(probeCandidate).toHaveBeenCalledTimes(3);
     });
 
+    it('rejects testServers when routing resets during the extra chosen-server probe', async () => {
+        const fetchImpl = vi.fn(async (input: string | URL | Request) => {
+            const url = String(input);
+            if (url.includes('/Util/Fileservers')) {
+                return directoryResponse([
+                    server('filecache45', 500),
+                    server('filecache44', 400),
+                    server('filecache43', 300),
+                    server('filecache20', 100),
+                ]);
+            }
+            if (url.includes('/Tool/22583')) {
+                return Response.json({ _aFiles: [{ _sDownloadUrl: 'https://gamebanana.com/dl/200' }] });
+            }
+            return new Response(null, {
+                status: 302,
+                headers: { Location: 'https://files.gamebanana.com/tools/grimoire.exe' },
+            });
+        });
+        const selector = createGameBananaFileServerSelector({
+            fetchImpl,
+            probeCandidate: vi.fn(async (url: string) => {
+                if (url.includes('filecache20')) {
+                    selector.resetRouting();
+                    return 9_000;
+                }
+                return 1_000;
+            }),
+        });
+
+        await expect(selector.testServers(undefined, 'filecache20')).rejects.toThrow(
+            'Download route changed during server testing',
+        );
+    });
+
     it('retests servers on every explicit request instead of reusing the cached ranking', async () => {
         const fetchImpl = vi.fn(async (input: string | URL | Request) => {
             const url = String(input);
@@ -728,12 +763,12 @@ describe('gameBananaFileServerSelector', () => {
         }
     });
 
-    it('times only the probe body, not connection setup', async () => {
+    it('times the entire range probe request rather than only buffered body drain', async () => {
         let clock = 0;
         const fetchImpl = vi.fn(async (input: string | URL | Request) => {
             const url = input.toString();
             if (url.includes('/apiv11/')) return directoryResponse([server('filecache45', 500)]);
-            clock += 1_000; // a slow handshake before the first byte
+            clock += 990; // connection setup + response latency before buffered body drain
             return new Response(new Uint8Array(16), {
                 status: 206,
                 headers: { 'Content-Range': 'bytes 0-15/1000', 'Content-Length': '16' },
@@ -746,9 +781,9 @@ describe('gameBananaFileServerSelector', () => {
 
         await selector.getCandidates(canonicalUrl);
 
-        // 16 bytes over the 10 ms body read, not the 1,010 ms including the handshake.
+        // 16 bytes over 1,000 ms (990 ms fetch + 10 ms final clock read), not fake buffered speed.
         await expect(selector.getDiagnostics()).resolves.toMatchObject({
-            testedServers: [{ server: 'filecache45', bytesPerSecond: 1_600, available: true }],
+            testedServers: [{ server: 'filecache45', bytesPerSecond: 16, available: true }],
         });
     });
 

@@ -126,8 +126,8 @@ describe('DownloadServersCard', () => {
       needsProbe: false,
       testedServers: [],
     };
-    let finishSave!: () => void;
-    const onChosenServerChange = vi.fn(() => new Promise<void>((resolve) => {
+    let finishSave!: (saved: boolean) => void;
+    const onChosenServerChange = vi.fn(() => new Promise<boolean>((resolve) => {
       finishSave = resolve;
     }));
     testServers.mockResolvedValueOnce({
@@ -148,11 +148,12 @@ describe('DownloadServersCard', () => {
       .find((element) => element.textContent === 'filecache47') as HTMLElement;
     act(() => option.click());
     expect(onChosenServerChange).toHaveBeenCalledWith('filecache47');
+    expect(trigger.disabled).toBe(true);
     // The test reads the saved choice, so it must not start before the save lands.
     expect(testServers).not.toHaveBeenCalled();
 
     await act(async () => {
-      finishSave();
+      finishSave(true);
       root.render(<DownloadServersCard chosenServer="filecache47" onChosenServerChange={onChosenServerChange} />);
       await Promise.resolve();
       await Promise.resolve();
@@ -161,6 +162,107 @@ describe('DownloadServersCard', () => {
     expect(host.textContent).toContain('Chosen server');
     expect(host.querySelector('dd[title]')?.getAttribute('title')).toBe('filecache47');
     expect(host.textContent).toContain('24.0 MB/s');
+  });
+
+  it('does not trigger a server test when saving the chosen server fails', async () => {
+    const diagnostics: Diagnostics = {
+      status: 'healthy',
+      availableServers: 2,
+      totalServers: 2,
+      preferredServer: 'filecache38',
+      servers: ['filecache38', 'filecache47'],
+      needsProbe: false,
+      testedServers: [],
+    };
+    const onChosenServerChange = vi.fn(async () => false);
+    getDiagnostics.mockResolvedValueOnce(diagnostics);
+    await act(async () => {
+      root.render(<DownloadServersCard onChosenServerChange={onChosenServerChange} />);
+      await Promise.resolve();
+    });
+
+    const trigger = host.querySelector<HTMLButtonElement>('button[aria-label="Download server"]')!;
+    act(() => trigger.click());
+    const option = [...document.querySelectorAll('[role="option"]')]
+      .find((element) => element.textContent === 'filecache47') as HTMLElement;
+    await act(async () => {
+      option.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(onChosenServerChange).toHaveBeenCalledWith('filecache47');
+    expect(testServers).not.toHaveBeenCalled();
+    expect(trigger.disabled).toBe(false);
+  });
+
+  it('does not trigger a server test when saving the chosen server throws', async () => {
+    const diagnostics: Diagnostics = {
+      status: 'healthy',
+      availableServers: 2,
+      totalServers: 2,
+      preferredServer: 'filecache38',
+      servers: ['filecache38', 'filecache47'],
+      needsProbe: false,
+      testedServers: [],
+    };
+    const onChosenServerChange = vi.fn(async () => {
+      throw new Error('disk full');
+    });
+    getDiagnostics.mockResolvedValueOnce(diagnostics);
+    await act(async () => {
+      root.render(<DownloadServersCard chosenServer={null} onChosenServerChange={onChosenServerChange} />);
+      await Promise.resolve();
+    });
+
+    const trigger = host.querySelector<HTMLButtonElement>('button[aria-label="Download server"]')!;
+    act(() => trigger.click());
+    const option = [...document.querySelectorAll('[role="option"]')]
+      .find((element) => element.textContent === 'filecache47') as HTMLElement;
+    await act(async () => {
+      option.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(onChosenServerChange).toHaveBeenCalledWith('filecache47');
+    expect(testServers).not.toHaveBeenCalled();
+    expect(trigger.disabled).toBe(false);
+  });
+
+  it('shows Unavailable instead of Local test when the chosen server failed the test', async () => {
+    getDiagnostics.mockResolvedValueOnce({
+      status: 'healthy',
+      availableServers: 4,
+      totalServers: 4,
+      directoryCheckedAt: Date.now() - 60_000,
+      directoryExpiresAt: Date.now() + 11 * 60_000,
+      preferredServer: 'filecache45',
+      servers: ['filecache37', 'filecache38', 'filecache44', 'filecache45'],
+      needsProbe: false,
+      localProbeCheckedAt: Date.now(),
+      testedServers: [
+        { server: 'filecache45', bytesPerSecond: 4.2 * 1024 * 1024, available: true },
+        { server: 'filecache44', bytesPerSecond: 3.8 * 1024 * 1024, available: true },
+        { server: 'filecache38', bytesPerSecond: 2.1 * 1024 * 1024, available: true },
+        { server: 'filecache37', available: false },
+      ],
+    });
+    await act(async () => {
+      root.render(<DownloadServersCard chosenServer="filecache37" onChosenServerChange={vi.fn(async () => true)} />);
+      await Promise.resolve();
+    });
+
+    const summary = host.querySelector('dl > div');
+    expect(summary?.textContent).toContain('Chosen server');
+    expect(summary?.textContent).toContain('filecache37');
+    expect(summary?.textContent).toContain('Unavailable');
+    expect(summary?.textContent).toContain('just now');
+    expect(summary?.textContent).not.toContain('Local test');
+
+    const chosenItem = host.querySelector('ul li[aria-current="true"]');
+    expect(chosenItem?.textContent).toContain('filecache37');
+    expect(chosenItem?.textContent).toContain('Unavailable');
   });
 
   it('tests server speed on demand and shows the measured winner', async () => {
@@ -380,14 +482,15 @@ describe('DownloadServersCard', () => {
     expect(host.textContent).not.toContain('Status refreshed');
   });
 
-  it('keeps only the three locally tested mirrors visible without a disclosure jump', async () => {
-    await render({
+  it('renders all locally tested mirrors including an out-of-top-3 chosen server without a disclosure jump', async () => {
+    getDiagnostics.mockResolvedValueOnce({
       status: 'healthy',
       availableServers: 13,
       totalServers: 13,
       directoryCheckedAt: Date.now() - 2 * 60_000,
       directoryExpiresAt: Date.now() + 10 * 60_000,
       preferredServer: 'filecache45',
+      servers: ['filecache37', 'filecache38', 'filecache44', 'filecache45'],
       needsProbe: false,
       localProbeCheckedAt: Date.now() - 2 * 60_000,
       testedServers: [
@@ -396,6 +499,10 @@ describe('DownloadServersCard', () => {
         { server: 'filecache38', available: false },
         { server: 'filecache37', bytesPerSecond: 2.9 * 1024 * 1024, available: true },
       ],
+    });
+    await act(async () => {
+      root.render(<DownloadServersCard chosenServer="filecache37" onChosenServerChange={vi.fn(async () => true)} />);
+      await Promise.resolve();
     });
 
     expect(host.querySelector('details')).toBeNull();
@@ -406,7 +513,9 @@ describe('DownloadServersCard', () => {
     expect(results?.textContent).toContain('3.8 MB/s');
     expect(results?.textContent).toContain('filecache38');
     expect(results?.textContent).toContain('Unavailable');
-    expect(results?.textContent).not.toContain('filecache37');
+    expect(results?.textContent).toContain('filecache37');
+    expect(results?.textContent).toContain('2.9 MB/s');
+    expect(results?.querySelector('li[aria-current="true"]')?.textContent).toContain('filecache37');
 
     const statusLink = host.querySelector<HTMLAnchorElement>(
       'a[href="https://gamebanana.com/fileservers"]',

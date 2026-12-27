@@ -235,3 +235,33 @@ describe('loadSettings legacy NSFW keys -> nsfwContentMode', () => {
     expect(settings).not.toHaveProperty('installedHideNsfwPreviews');
   });
 });
+
+describe('loadSettings gameBananaFileServer normalization', () => {
+  const load = (saved: object) => {
+    writeFileSync(settingsPath(), JSON.stringify(saved));
+    return loadSettings();
+  };
+
+  it('defaults to null when unset or missing on disk', () => {
+    expect(loadSettings().gameBananaFileServer).toBeNull();
+    expect(load({}).gameBananaFileServer).toBeNull();
+  });
+
+  it('keeps valid filecache server names', () => {
+    expect(load({ gameBananaFileServer: 'filecache47' }).gameBananaFileServer).toBe('filecache47');
+    expect(load({ gameBananaFileServer: 'filecache0' }).gameBananaFileServer).toBe('filecache0');
+  });
+
+  it.each([
+    ['empty string', ''],
+    ['missing digits', 'filecache'],
+    ['full hostname', 'filecache47.gamebanana.com'],
+    ['path injection', 'filecache47/evil'],
+    ['uppercase', 'FILECACHE47'],
+    ['whitespace', ' filecache47 '],
+    ['non-string', 47],
+    ['explicit null', null],
+  ])('normalizes %s to null', (_label, value) => {
+    expect(load({ gameBananaFileServer: value }).gameBananaFileServer).toBeNull();
+  });
+});
