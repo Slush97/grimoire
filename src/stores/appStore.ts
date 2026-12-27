@@ -1,8 +1,8 @@
 import { profileShuffleSchema, type ProfileShuffle } from '../lib/profileShuffle';
 import { create } from 'zustand';
 import type { BrowseSortOption } from '../lib/browseSections';
-import type { Mod, AppSettings, AppearanceSurface, DeleteModEntry, DeleteModsProgress, EditLocalModArgs, GlobalModType } from '../types/mod';
-import type { ImportCustomModArgs, ImportCustomModResult, LocalVariantGroupTarget } from '../types/electron';
+import type { Mod, AppSettings, AppearanceImageKey, DeleteModEntry, DeleteModsProgress, EditLocalModArgs, GlobalModType } from '../types/mod';
+import type { ImportCustomModArgs, ImportCustomModResult, LocalVariantGroupTarget, SetAppearanceWallpaperResult } from '../types/electron';
 import { getActiveDeadlockPath, getInstallationScope } from '../lib/appSettings';
 import { useInstalledTagsStore } from './installedTagsStore';
 import { setDateFormat } from '../lib/dateFormat';
@@ -435,11 +435,10 @@ interface AppState {
   // thumbnail counterpart of lockerHideHeroName. Sparse { skinKey -> true }.
   lockerThumbHideHeroName: Record<string, boolean>;
 
-  // Custom launcher / sidebar background images (issue: unify launcher
-  // backgrounds). Map is { surface -> data URL } of user uploads, loaded on app
-  // start (the Sidebar is always mounted). The per-surface *choice* lives in
-  // settings.appearanceBackgrounds; this only holds the custom image bytes.
-  appearanceImages: Partial<Record<AppearanceSurface, string>>;
+  // Custom launcher/sidebar images and the app-wide wallpaper. Map is
+  // { image key -> data URL } of user uploads, loaded on app start. Sidebar
+  // surface choices still live in settings.appearanceBackgrounds.
+  appearanceImages: Partial<Record<AppearanceImageKey, string>>;
 
   // Actions
   loadSettings: (opts?: { force?: boolean }) => Promise<void>;
@@ -554,9 +553,11 @@ interface AppState {
   /** Load all custom launcher / sidebar background images from the main process. */
   loadAppearanceImages: () => Promise<void>;
   /** Store a custom image (baked data URL) for a surface and refresh the map. */
-  setAppearanceImage: (surface: AppearanceSurface, source: string) => Promise<void>;
+  setAppearanceImage: (surface: AppearanceImageKey, source: string) => Promise<void>;
+  /** Copy a local image/GIF/video file into wallpaper storage and update the URL. */
+  setAppearanceWallpaperFromFile: (filePath: string) => Promise<SetAppearanceWallpaperResult>;
   /** Drop the custom image for a surface (e.g. switching away from `custom`). */
-  removeAppearanceImage: (surface: AppearanceSurface) => Promise<void>;
+  removeAppearanceImage: (surface: AppearanceImageKey) => Promise<void>;
 }
 
 // The main process throws this exact phrase from every "out of enabled slots"
@@ -845,7 +846,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     });
   },
 
-  // Custom launcher / sidebar background images (issue: unify launcher backgrounds).
+  // Custom launcher/sidebar images and the app-wide wallpaper.
   loadAppearanceImages: async () => {
     try {
       const images = await api.getAppearanceImages();
@@ -854,13 +855,22 @@ export const useAppStore = create<AppState>((set, get) => ({
       // Non-fatal: surfaces just fall back to their built-in art / hero render.
     }
   },
-  setAppearanceImage: async (surface: AppearanceSurface, source: string) => {
+  setAppearanceImage: async (surface: AppearanceImageKey, source: string) => {
     const dataUrl = await api.setAppearanceImage(surface, source);
     set((state) => ({
       appearanceImages: { ...state.appearanceImages, [surface]: dataUrl },
     }));
   },
-  removeAppearanceImage: async (surface: AppearanceSurface) => {
+  setAppearanceWallpaperFromFile: async (filePath: string) => {
+    const result = await api.setAppearanceWallpaperFromFile(filePath);
+    if (result.ok) {
+      set((state) => ({
+        appearanceImages: { ...state.appearanceImages, wallpaper: result.url },
+      }));
+    }
+    return result;
+  },
+  removeAppearanceImage: async (surface: AppearanceImageKey) => {
     await api.removeAppearanceImage(surface);
     set((state) => {
       const next = { ...state.appearanceImages };

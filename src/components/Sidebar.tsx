@@ -1370,7 +1370,9 @@ export default function Sidebar() {
               ? sidebarHeroHighlightSrc
                 ? 'always-dark border-hl/15 bg-transparent text-text-primary font-semibold shadow-[inset_0_0_0_1px_rgba(255,255,255,0.03)]'
                 : 'border-accent/40 bg-transparent text-text-primary font-semibold hover:border-accent/60'
-              : 'border-accent/25 bg-bg-tertiary text-text-primary/90 hover:bg-accent/10 hover:border-accent/45 hover:text-text-primary'
+              : transparentSidebar
+                ? 'border-accent/25 bg-transparent text-text-primary/90 hover:bg-accent/10 hover:border-accent/45 hover:text-text-primary'
+                : 'border-accent/25 bg-bg-tertiary text-text-primary/90 hover:bg-accent/10 hover:border-accent/45 hover:text-text-primary'
           }`}
         >
           <span className={`relative z-10 ${actionIconClass}`}>

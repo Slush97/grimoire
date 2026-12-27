@@ -1136,7 +1136,7 @@ export default function Locker() {
           document.body,
         )}
       <div data-locker-gallery-header
-        className={`sticky top-0 z-40 border-b border-border px-4 py-3 sm:px-6 ${settings?.sidebarTransparent
+        className={`app-sticky-header sticky top-0 z-40 border-b border-border px-4 py-3 sm:px-6 ${settings?.sidebarTransparent
           ? 'app-background-fixed' : 'bg-bg-primary/95'} ${
           heroOverlay.item || globalOverlay.item || missingOverlay.item ? 'invisible pointer-events-none' : ''}`}>
       <div className="flex flex-wrap items-center justify-between gap-2">

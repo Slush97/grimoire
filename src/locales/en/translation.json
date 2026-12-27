@@ -1127,6 +1127,25 @@
         },
         "adjustFraming": "Adjust framing"
       },
+      "wallpaper": {
+        "title": "App wallpaper",
+        "description": "Customize the background behind Grimoire's interface.",
+        "hint": "Choose an image or video to use as your app wallpaper.",
+        "choose": "Choose wallpaper",
+        "change": "Change wallpaper",
+        "remove": "Remove wallpaper",
+        "opacity": "Wallpaper opacity",
+        "blur": "Blur",
+        "overlay": "Background overlay",
+        "apply": "Apply appearance",
+        "reset": "Reset adjustments",
+        "fileFilter": "Images and videos",
+        "errors": {
+          "imageTooLarge": "Please choose an image smaller than 20 MB.",
+          "videoTooLarge": "Please choose a video smaller than 30 MB.",
+          "unsupportedType": "Please choose a supported image or video file."
+        }
+      },
       "sidebar": {
         "transparent": "Transparent sidebar",
         "transparentDescription": "Drop the sidebar's dark panel so it sits flush with the page background. Icons, art, and the divider stay as they are."

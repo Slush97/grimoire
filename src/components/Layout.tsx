@@ -20,7 +20,9 @@ import { CrashAdvisoryHost } from './CrashAdvisories';
 import { getActiveDeadlockPath } from '../lib/appSettings';
 import { applyAccentColor } from '../lib/accentColor';
 import { applyBackgroundGradient } from '../lib/backgroundGradient';
+import { WALLPAPER_DEFAULTS } from '../lib/wallpaper';
 import { applyTheme } from '../lib/applyTheme';
+import AppWallpaper from './AppWallpaper';
 import { useAppStore } from '../stores/appStore';
 import { useCategoryStore } from '../stores/categoryStore';
 import { useCursorPackStore } from '../stores/cursorPackStore';
@@ -70,6 +72,10 @@ export default function Layout() {
   // even when the user has picked a different accent.
   const accentColor = useAppStore((s) => s.settings?.accentColor);
   const backgroundGradient = useAppStore((s) => s.settings?.backgroundGradient);
+  const wallpaper = useAppStore((s) => s.appearanceImages.wallpaper);
+  const wallpaperOpacity = useAppStore((s) => s.settings?.wallpaperOpacity ?? WALLPAPER_DEFAULTS.wallpaperOpacity);
+  const wallpaperBlur = useAppStore((s) => s.settings?.wallpaperBlur ?? WALLPAPER_DEFAULTS.wallpaperBlur);
+  const wallpaperOverlay = useAppStore((s) => s.settings?.wallpaperOverlay ?? WALLPAPER_DEFAULTS.wallpaperOverlay);
   const theme = useAppStore((s) => s.settings?.theme);
   const loadStoreSettings = useAppStore((s) => s.loadSettings);
   const loadAppearanceImages = useAppStore((s) => s.loadAppearanceImages);
@@ -320,8 +326,21 @@ export default function Layout() {
     );
   }
 
+  const hasWallpaper = Boolean(wallpaper && wallpaperOpacity > 0);
+
   return (
-    <div className="flex h-screen flex-col">
+    <div
+      className="flex h-screen flex-col"
+      data-has-wallpaper={hasWallpaper ? 'true' : undefined}
+    >
+      {hasWallpaper && wallpaper && (
+        <AppWallpaper
+          src={wallpaper}
+          opacity={wallpaperOpacity}
+          blur={wallpaperBlur}
+          overlay={wallpaperOverlay}
+        />
+      )}
       {/* Ambient corner glow. Always mounted and driven purely by CSS vars (empty
           when no gradient is picked), so Settings can live-preview a color while
           dragging the picker. `main` stays transparent for it: body already

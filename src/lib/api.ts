@@ -1,4 +1,4 @@
-import type { Mod, AppSettings, DeleteModEntry, ModSwapPlacement, DeleteModsProgress, DeleteModsResult, GlobalModType, UnknownModFilterGuess, UnknownModDetectionProgress, ApplyUnknownModMatchArgs, ApplyUnknownCustomModArgs, AssociateUnknownModArgs, UnknownModFileList, EditLocalModArgs, MergeModsArgs, UnmergeModResult, ExtractMergeSourceResult, AddMergeSourcesResult, MergeSourceReplacement, ReplaceMergeSourcesResult, ImprintAllInstalledResult, ImprintInstalledProgress, ImprintPreflightResult, ImprintDetails, PeekImprintResult, ApplyHeroCardResult, HeroAbilitySlot, AbilitySlot, AbilitySoundParams, ActiveHeroSound, ApplyHeroSoundResult, ActiveHeroColor, ApplyHeroColorResult, ApplyHeroPrismResult, ActiveTrippySkin, ApplyTrippySkinResult, ApplyTrippyVfxResult, TrippySpriteOptions, TrippySpriteResult, TrippyVfxChoice, LockerOverview, LockerCardThumbnail, LockerClearScope, AppearanceSurface } from '../types/mod';
+import type { Mod, AppSettings, DeleteModEntry, ModSwapPlacement, DeleteModsProgress, DeleteModsResult, GlobalModType, UnknownModFilterGuess, UnknownModDetectionProgress, ApplyUnknownModMatchArgs, ApplyUnknownCustomModArgs, AssociateUnknownModArgs, UnknownModFileList, EditLocalModArgs, MergeModsArgs, UnmergeModResult, ExtractMergeSourceResult, AddMergeSourcesResult, MergeSourceReplacement, ReplaceMergeSourcesResult, ImprintAllInstalledResult, ImprintInstalledProgress, ImprintPreflightResult, ImprintDetails, PeekImprintResult, ApplyHeroCardResult, HeroAbilitySlot, AbilitySlot, AbilitySoundParams, ActiveHeroSound, ApplyHeroSoundResult, ActiveHeroColor, ApplyHeroColorResult, ApplyHeroPrismResult, ActiveTrippySkin, ApplyTrippySkinResult, ApplyTrippyVfxResult, TrippySpriteOptions, TrippySpriteResult, TrippyVfxChoice, LockerOverview, LockerCardThumbnail, LockerClearScope, AppearanceSurface, AppearanceImageKey } from '../types/mod';
 import type {
   InterchangeDocument,
   InterchangeExportReport,
@@ -40,6 +40,7 @@ import type {
   ImportCustomModsBatchResult,
   ImportCustomModsProgress,
   LocalVariantGroupTarget,
+  SetAppearanceWallpaperResult,
   SetLocalVariantGroupResult,
 } from '../types/electron';
 import { showToast } from '../stores/toastStore';
@@ -795,19 +796,25 @@ export async function setLockerModImageEdit(
   return window.electronAPI.setLockerModImageEdit(variant, skinKey, source, crop);
 }
 
-// Custom launcher / sidebar background images (issue: unify launcher backgrounds).
-export async function getAppearanceImages(): Promise<Partial<Record<AppearanceSurface, string>>> {
+// Custom launcher/sidebar images and the app-wide wallpaper.
+export async function getAppearanceImages(): Promise<Partial<Record<AppearanceImageKey, string>>> {
   return window.electronAPI.getAppearanceImages();
 }
 
 export async function setAppearanceImage(
-  surface: AppearanceSurface,
+  surface: AppearanceImageKey,
   source: string,
 ): Promise<string> {
   return window.electronAPI.setAppearanceImage(surface, source);
 }
 
-export async function removeAppearanceImage(surface: AppearanceSurface): Promise<void> {
+export async function setAppearanceWallpaperFromFile(
+  filePath: string,
+): Promise<SetAppearanceWallpaperResult> {
+  return window.electronAPI.setAppearanceWallpaperFromFile(filePath);
+}
+
+export async function removeAppearanceImage(surface: AppearanceImageKey): Promise<void> {
   return window.electronAPI.removeAppearanceImage(surface);
 }
 
