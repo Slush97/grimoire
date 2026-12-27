@@ -7,10 +7,16 @@ type GridItem = { key: string };
 type InstalledVirtualGridProps<T extends GridItem> = {
   entries: readonly T[];
   scrollRef: RefObject<HTMLDivElement | null>;
+  /** Reactive viewport element when available, letting layout measurement run
+   *  in the same commit the scroller mounts instead of waiting an extra rAF. */
+  scrollElement?: HTMLDivElement | null;
+  /** Saved scroll position to target on initial mount before scroll restoration
+   *  updates scrollTop, preventing a throwaway mount of row 0 cards. */
+  initialScrollOffset?: number;
   gridClassName: string;
   gridStyle?: CSSProperties;
   viewMode: InstalledWindowView;
-  renderEntry: (entry: T, renderContent: boolean) => ReactNode;
+  renderEntry: (entry: T, renderContent: boolean, cardWidth: number) => ReactNode;
   getEntryKey?: (entry: T) => string;
   revealEntryKey?: string | null;
   draggingKey?: string | null;
@@ -107,7 +113,7 @@ function useRowMeasurements(
 
 /** Range changes stay inside this boundary instead of rendering the entire page. */
 export const InstalledVirtualGrid = memo(function InstalledVirtualGrid<T extends GridItem>({
-  entries, scrollRef, gridClassName, gridStyle, viewMode, renderEntry,
+  entries, scrollRef, scrollElement, initialScrollOffset = 0, gridClassName, gridStyle, viewMode, renderEntry,
   getEntryKey = entryKey, revealEntryKey = null, draggingKey = null, dragging = false,
 }: InstalledVirtualGridProps<T>) {
   'use no memo';
@@ -119,10 +125,24 @@ export const InstalledVirtualGrid = memo(function InstalledVirtualGrid<T extends
   const [interactiveKeys, setInteractiveKeys] = useState<ReadonlySet<string>>(new Set());
   const interactiveKeysRef = useRef(interactiveKeys);
   const [pendingFocus, setPendingFocus] = useState<{ key: string; backwards: boolean } | null>(null);
+  // Paint the visible viewport first on mount, then expand overscan to 2 rows
+  // once idle or scrolling starts so route switches avoid building offscreen cards.
+  const [overscanReady, setOverscanReady] = useState(false);
+  const [nearViewport, setNearViewport] = useState(true);
+  const initialOffsetRef = useRef(Math.max(0, initialScrollOffset));
+  const sawScrollRef = useRef(false);
+  const measureNowRef = useRef<(() => void) | null>(null);
+  const prevEntriesLengthRef = useRef(entries.length);
   const keys = useMemo(() => entries.map(getEntryKey), [entries, getEntryKey]);
+  const keysRef = useRef(keys);
+  keysRef.current = keys;
   const indexByKey = useMemo(() => new Map(keys.map((key, index) => [key, index])), [keys]);
   const columnCount = geometry.columns;
   const rowCount = Math.ceil(entries.length / columnCount);
+  const rowCountRef = useRef(rowCount);
+  rowCountRef.current = rowCount;
+  const overscanRowsRef = useRef(overscanReady ? 2 : 0);
+  overscanRowsRef.current = overscanReady ? 2 : 0;
   const pinnedRows = useMemo(() => {
     const pinned = new Set(interactiveKeys);
     if (pendingFocus) pinned.add(pendingFocus.key);
@@ -133,27 +153,107 @@ export const InstalledVirtualGrid = memo(function InstalledVirtualGrid<T extends
     }
     return installedPinnedRows(pinned, indexByKey, columnCount);
   }, [interactiveKeys, pendingFocus, revealEntryKey, draggingKey, indexByKey, entries, keys, columnCount]);
-  const extractRange = useCallback((range: Parameters<typeof defaultRangeExtractor>[0]) =>
-    [...new Set([...defaultRangeExtractor(range), ...pinnedRows])].sort((a, b) => a - b), [pinnedRows]);
+  const syncNearViewport = useCallback(() => {
+    const scroller = scrollRef.current ?? scrollElement;
+    const g = geometryRef.current;
+    const rows = rowCountRef.current;
+    if (!g.ready || !scroller || rows <= 0) {
+      setNearViewport((previous) => (previous ? previous : true));
+      return;
+    }
+    const viewportHeight = scroller.clientHeight || scroller.offsetHeight;
+    if (viewportHeight <= 0) {
+      setNearViewport((previous) => (previous ? previous : true));
+      return;
+    }
+    const rowEst = installedRowEstimate(g.width, g.viewMode) + g.rowGap;
+    const measuredSpacerHeight = spacerRef.current?.offsetHeight ?? 0;
+    const approxTotalHeight = Math.max(rows * rowEst, measuredSpacerHeight);
+    const overscanPx = rowEst * overscanRowsRef.current;
+    const rawScrollTop = scroller.scrollTop;
+    if (rawScrollTop > 0) sawScrollRef.current = true;
+    const effectiveScrollTop = !sawScrollRef.current && rawScrollTop === 0 && initialOffsetRef.current > 0
+      ? initialOffsetRef.current
+      : rawScrollTop;
+    const gridTop = g.margin;
+    const gridBottom = gridTop + approxTotalHeight;
+    const effectiveScrollHeight = Math.max(scroller.scrollHeight, gridBottom);
+    const clampedScrollTop = effectiveScrollHeight > 0
+      ? Math.min(effectiveScrollTop, Math.max(0, effectiveScrollHeight - viewportHeight))
+      : effectiveScrollTop;
+    const viewTop = clampedScrollTop - overscanPx;
+    const viewBottom = clampedScrollTop + viewportHeight + overscanPx;
+    const nextNear = !(gridBottom < viewTop || gridTop > viewBottom);
+    setNearViewport((previous) => (previous === nextNear ? previous : nextNear));
+  }, [scrollRef, scrollElement]);
+  // TanStack Virtual memoizes rangeExtractor calls strictly by
+  // (startIndex, endIndex, overscan, count, rangeExtractor). Driving offscreen
+  // culling through reactive `nearViewport` state guarantees single-row grids
+  // (where startIndex/endIndex stay [0, 0]) get a fresh extractor reference and
+  // remount immediately whenever scrolling or filtering brings them into view.
+  const extractRange = useCallback((range: Parameters<typeof defaultRangeExtractor>[0]) => {
+    if (!nearViewport) {
+      return pinnedRows.length > 0 ? [...pinnedRows] : [];
+    }
+    const base = defaultRangeExtractor(range);
+    if (pinnedRows.length === 0) return base;
+    return [...new Set([...base, ...pinnedRows])].sort((a, b) => a - b);
+  }, [nearViewport, pinnedRows]);
   const getRowKey = useCallback((index: number) => keys[index * columnCount] ?? index, [keys, columnCount]);
   // This boundary reads mutable TanStack measurements imperatively, so keep it uncompiled.
   // eslint-disable-next-line react-hooks/incompatible-library
   const rowVirtualizer = useVirtualizer({
     count: rowCount,
-    getScrollElement: () => scrollRef.current,
+    getScrollElement: () => scrollRef.current ?? scrollElement ?? null,
     estimateSize: () => installedRowEstimate(geometry.width, viewMode),
-    overscan: 3,
+    initialOffset: initialOffsetRef.current,
+    overscan: overscanReady ? 2 : 0,
     gap: geometry.rowGap,
     scrollMargin: geometry.margin,
     useAnimationFrameWithResizeObserver: true,
     rangeExtractor: extractRange,
     getItemKey: getRowKey,
   });
-  const resizeRow = useCallback((index: number, height: number) => rowVirtualizer.resizeItem(index, height), [rowVirtualizer]);
+  rowVirtualizer.shouldAdjustScrollPositionOnItemSizeChange = (item, _delta, instance) => {
+    const liveScrollTop = (scrollRef.current ?? scrollElement)?.scrollTop ?? instance.scrollOffset ?? 0;
+    return item.start < liveScrollTop;
+  };
+  const resizeRow = useCallback((index: number, height: number) => {
+    const current = rowVirtualizer.measurementsCache[index]?.size;
+    if (current !== undefined && Math.abs(current - height) < 1.5) return;
+    rowVirtualizer.resizeItem(index, height);
+  }, [rowVirtualizer]);
   const measureCell = useRowMeasurements(keys, indexByKey, columnCount, `${geometry.width}:${viewMode}`, resizeRow);
 
   useLayoutEffect(() => { geometryRef.current = geometry; }, [geometry]);
   useLayoutEffect(() => { interactiveKeysRef.current = interactiveKeys; }, [interactiveKeys]);
+  useEffect(() => {
+    // Once initial scroll restoration has settled, stop falling back to the
+    // saved mount offset so subsequent filters/searches never read stale offset.
+    if (initialOffsetRef.current <= 0) return;
+    const timer = window.setTimeout(() => {
+      initialOffsetRef.current = 0;
+      syncNearViewport();
+    }, 550);
+    return () => window.clearTimeout(timer);
+  }, [syncNearViewport]);
+  useEffect(() => {
+    const scroller = scrollRef.current ?? scrollElement;
+    if (!scroller) return;
+    scroller.addEventListener('scroll', syncNearViewport, { passive: true });
+    return () => scroller.removeEventListener('scroll', syncNearViewport);
+  }, [scrollRef, scrollElement, syncNearViewport]);
+  useEffect(() => {
+    if (overscanReady) return;
+    const scroller = scrollRef.current ?? scrollElement;
+    const activate = () => setOverscanReady(true);
+    const timer = window.setTimeout(activate, 180);
+    scroller?.addEventListener('scroll', activate, { passive: true, once: true });
+    return () => {
+      window.clearTimeout(timer);
+      scroller?.removeEventListener('scroll', activate);
+    };
+  }, [overscanReady, scrollRef, scrollElement]);
   useEffect(() => {
     setInteractiveKeys((previous) => {
       const retained = new Set([...previous].filter((key) => indexByKey.has(key)));
@@ -167,12 +267,16 @@ export const InstalledVirtualGrid = memo(function InstalledVirtualGrid<T extends
     if (!grid) return;
     let frame = 0;
     let observer: ResizeObserver | undefined;
+    let siblingObserver: MutationObserver | undefined;
+    let boundScroller: HTMLDivElement | null = null;
+    let onGridResizeEvent: ((event: Event) => void) | null = null;
     const connect = () => {
       frame = 0;
-      const scroller = scrollRef.current;
+      const scroller = scrollRef.current ?? scrollElement;
       // Child layout effects can run before the enclosing scroller's ref is
       // attached. Retry after the commit instead of leaving geometry unbound.
       if (!scroller) { frame = requestAnimationFrame(connect); return; }
+      boundScroller = scroller;
       const measure = () => {
         const style = getComputedStyle(grid);
         const previous = geometryRef.current;
@@ -187,34 +291,76 @@ export const InstalledVirtualGrid = memo(function InstalledVirtualGrid<T extends
         if (previous.ready && (previous.columns !== columns || previous.width !== width) &&
           scroller.scrollTop >= previous.margin && scroller.scrollTop < previous.margin + rowVirtualizer.getTotalSize()) {
           const row = rowVirtualizer.getVirtualItems().find((candidate) => candidate.end > scroller.scrollTop);
-          const key = row && keys[row.index * previous.columns];
+          const key = row && keysRef.current[row.index * previous.columns];
           if (row && key) resizeAnchor.current = { key, delta: Math.max(0, scroller.scrollTop - row.start) };
         }
         setGeometry((previous) => previous.columns === columns && previous.width === width &&
           previous.columnGap === columnGap && previous.rowGap === rowGap && previous.margin === margin && previous.ready
           && previous.viewMode === viewMode ? previous : { columns, width, columnGap, rowGap, margin, ready: true, viewMode });
       };
+      measureNowRef.current = measure;
       const scheduleMeasure = () => {
         if (!frame) frame = requestAnimationFrame(() => { frame = 0; measure(); });
       };
+      const observeAncestors = () => {
+        observer?.disconnect();
+        observer = new ResizeObserver(scheduleMeasure);
+        observer.observe(grid);
+        // Earlier sections can move this grid without changing its dimensions.
+        let ancestor: HTMLElement | null = grid;
+        while (ancestor && ancestor !== scroller) {
+          for (let sibling = ancestor.previousElementSibling; sibling; sibling = sibling.previousElementSibling) observer.observe(sibling);
+          ancestor = ancestor.parentElement;
+          if (ancestor) observer.observe(ancestor);
+        }
+      };
       measure();
-      observer = new ResizeObserver(scheduleMeasure);
-      observer.observe(grid);
-      // Earlier sections can move this grid without changing its dimensions.
-      let ancestor: HTMLElement | null = grid;
-      while (ancestor && ancestor !== scroller) {
-        for (let sibling = ancestor.previousElementSibling; sibling; sibling = sibling.previousElementSibling) observer.observe(sibling);
-        ancestor = ancestor.parentElement;
-        if (ancestor) observer.observe(ancestor);
+      observeAncestors();
+      // Preceding sections (such as Enabled) can mount or unmount during filtering
+      // without changing the scroller box dimensions; watch direct children along
+      // the ancestor chain so we re-measure margin and re-attach ResizeObservers.
+      siblingObserver = new MutationObserver(() => {
+        observeAncestors();
+        measure();
+      });
+      let parentNode: HTMLElement | null = grid.parentElement;
+      while (parentNode) {
+        siblingObserver.observe(parentNode, { childList: true });
+        if (parentNode === scroller) break;
+        parentNode = parentNode.parentElement;
       }
+      onGridResizeEvent = (event: Event) => {
+        if (event.target === grid) return;
+        measure();
+      };
+      scroller.addEventListener('installed-virtual-grid-resize', onGridResizeEvent);
     };
     connect();
-    return () => { observer?.disconnect(); if (frame) cancelAnimationFrame(frame); };
-  }, [scrollRef, gridClassName, gridStyle, viewMode, keys, rowVirtualizer]);
+    return () => {
+      measureNowRef.current = null;
+      observer?.disconnect();
+      siblingObserver?.disconnect();
+      if (boundScroller && onGridResizeEvent) {
+        boundScroller.removeEventListener('installed-virtual-grid-resize', onGridResizeEvent);
+        // Notify sibling grids synchronously if this section unmounts (e.g. filtering to Disabled only).
+        boundScroller.dispatchEvent(new Event('installed-virtual-grid-resize'));
+      }
+      if (frame) cancelAnimationFrame(frame);
+    };
+  }, [scrollRef, scrollElement, gridClassName, gridStyle, viewMode, rowVirtualizer]);
+
+  useLayoutEffect(() => {
+    if (prevEntriesLengthRef.current === entries.length) return;
+    prevEntriesLengthRef.current = entries.length;
+    // Filtering or search can resize an earlier grid in the same commit; re-read
+    // our vertical offset synchronously before paint so newly visible rows mount.
+    initialOffsetRef.current = 0;
+    measureNowRef.current?.();
+  }, [entries.length]);
 
   useLayoutEffect(() => {
     rowVirtualizer.measure();
-  }, [rowVirtualizer, geometry.width, columnCount, viewMode]);
+  }, [rowVirtualizer, geometry.width, geometry.margin, columnCount, viewMode, rowCount]);
   useLayoutEffect(() => {
     const anchor = resizeAnchor.current;
     if (!anchor) return;
@@ -232,8 +378,9 @@ export const InstalledVirtualGrid = memo(function InstalledVirtualGrid<T extends
   }, [rowVirtualizer, geometry.width, columnCount, viewMode, indexByKey]);
   const totalHeight = rowVirtualizer.getTotalSize();
   useLayoutEffect(() => {
+    syncNearViewport();
     gridRef.current?.dispatchEvent(new Event('installed-virtual-grid-resize', { bubbles: true }));
-  }, [totalHeight, geometry.margin, geometry.ready, columnCount]);
+  }, [totalHeight, geometry.margin, geometry.ready, geometry.width, geometry.rowGap, geometry.viewMode, columnCount, rowCount, overscanReady, syncNearViewport]);
 
   const refreshCell = useCallback((cell: HTMLElement) => {
     const key = cell.dataset.installedWindowKey;
@@ -268,19 +415,36 @@ export const InstalledVirtualGrid = memo(function InstalledVirtualGrid<T extends
       const cells = new Set<HTMLElement>();
       for (const mutation of mutations) {
         const cell = mutation.target instanceof Element ? mutation.target.closest<HTMLElement>('[data-installed-window-key]') : null;
-        // Removing a focused control or failed media player need not emit
-        // focusout/pause. Recheck existing pins when their content disappears.
-        if (cell && (mutation.type !== 'childList' || interactiveKeysRef.current.has(cell.dataset.installedWindowKey!))) cells.add(cell);
+        if (cell) cells.add(cell);
       }
       for (const cell of cells) refreshCell(cell);
     });
-    observer.observe(grid, { subtree: true, attributes: true, attributeFilter: ['data-state'], childList: true });
+    observer.observe(grid, { subtree: true, attributes: true, attributeFilter: ['data-state'] });
     return () => {
       observer.disconnect();
       for (const type of eventTypes) grid.removeEventListener(type, onInteraction, true);
       for (const timer of timers) clearTimeout(timer);
     };
   }, [refreshCell]);
+
+  const hasInteractiveKeys = interactiveKeys.size > 0;
+  useEffect(() => {
+    const grid = gridRef.current;
+    if (!grid || !hasInteractiveKeys) return;
+    // Only observe subtree childList mutations while at least one card is pinned
+    // for focus/audio/menu interaction, avoiding mutation record churn during
+    // ordinary virtualized scrolling.
+    const observer = new MutationObserver((mutations) => {
+      const cells = new Set<HTMLElement>();
+      for (const mutation of mutations) {
+        const cell = mutation.target instanceof Element ? mutation.target.closest<HTMLElement>('[data-installed-window-key]') : null;
+        if (cell && interactiveKeysRef.current.has(cell.dataset.installedWindowKey!)) cells.add(cell);
+      }
+      for (const cell of cells) refreshCell(cell);
+    });
+    observer.observe(grid, { subtree: true, childList: true });
+    return () => observer.disconnect();
+  }, [hasInteractiveKeys, refreshCell]);
 
   useLayoutEffect(() => {
     if (!pendingFocus) return;
@@ -339,11 +503,12 @@ export const InstalledVirtualGrid = memo(function InstalledVirtualGrid<T extends
             left: offset * (geometry.width + geometry.columnGap),
             width: geometry.width,
             height: renderContent ? undefined : row.size,
+            contain: 'layout style',
           }}
           data-installed-window-row={row.index}
           data-installed-window-key={keys[start + offset]}
           data-installed-window-entry-key={entry.key}
-        >{renderEntry(entry, renderContent)}</div>);
+        >{renderEntry(entry, renderContent, geometry.width)}</div>);
       })}
     </div>
   </div>;

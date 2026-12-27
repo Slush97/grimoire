@@ -14,13 +14,13 @@ import type { Mod } from '../types/mod';
 import { isGameRunningModLockError } from '../lib/modLocks';
 import { hasNewSafetyReview, pendingSafetyKeys, safetyReviewRows, scriptOnlySafetyRows, type SafetyReviewRow as ReviewRow } from '../lib/modSafetyReview';
 
-export function ModSafetyBadge({ id, name, snapshot, variant = 'inline' }: {
-    id: string; name: string; snapshot?: ModSafetySnapshot; variant?: 'inline' | 'overlay';
+function ModSafetyBadgeActive({ id, name, snapshot, variant }: {
+    id: string; name: string; snapshot: ModSafetySnapshot; variant: 'inline' | 'overlay';
 }) {
     const { t } = useTranslation();
     const open = useModSafetyStore(s => s.openDetail);
     const enabled = useAppStore(s => s.settings?.experimentalModSafety);
-    if (!enabled || !snapshot || snapshot.report.verdict === 'no-findings') return null;
+    if (!enabled) return null;
     const unchecked = snapshot.report.verdict === 'blocked' && !snapshot.trusted;
     const incomplete = snapshot.report.verdict === 'incomplete';
     const Icon = unchecked || incomplete ? ShieldQuestion : snapshot.trusted ? ShieldCheck : ShieldQuestion;
@@ -42,6 +42,13 @@ export function ModSafetyBadge({ id, name, snapshot, variant = 'inline' }: {
             <span className="min-w-0 break-words whitespace-normal">{status}</span>
         </Tag>
     </button>;
+}
+
+export function ModSafetyBadge({ id, name, snapshot, variant = 'inline' }: {
+    id: string; name: string; snapshot?: ModSafetySnapshot; variant?: 'inline' | 'overlay';
+}) {
+    if (!snapshot || snapshot.report.verdict === 'no-findings') return null;
+    return <ModSafetyBadgeActive id={id} name={name} snapshot={snapshot} variant={variant} />;
 }
 
 function Risks({ report }: { report: ModSafetyReport }) {

@@ -3,9 +3,15 @@ import { tmpdir } from 'os';
 import { join } from 'path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const harness = vi.hoisted(() => ({ root: '', secure: true }));
+const harness = vi.hoisted(() => ({
+    root: '',
+    secure: true,
+    ready: true,
+    resolveProxy: vi.fn(async (_url: string) => 'DIRECT'),
+}));
 vi.mock('electron', () => ({
-    app: { getPath: () => harness.root },
+    app: { getPath: () => harness.root, isReady: () => harness.ready },
+    session: { defaultSession: { resolveProxy: harness.resolveProxy } },
     safeStorage: {
         isEncryptionAvailable: () => harness.secure,
         getSelectedStorageBackend: () => 'gnome_libsecret',
@@ -15,9 +21,15 @@ vi.mock('electron', () => ({
 }));
 
 import { getGameBananaDownloadProxyAgent, getGameBananaDownloadProxyConfig, saveGameBananaDownloadProxyConfig } from './gamebananaDownloadProxy';
+import { isSystemDownloadProxyAgent } from './downloadProxyTransport';
 
 describe('download proxy settings', () => {
-    beforeEach(() => { harness.root = mkdtempSync(join(tmpdir(), 'grimoire-proxy-')); harness.secure = true; });
+    beforeEach(() => {
+        harness.root = mkdtempSync(join(tmpdir(), 'grimoire-proxy-'));
+        harness.secure = true;
+        harness.ready = true;
+        harness.resolveProxy.mockReset().mockResolvedValue('DIRECT');
+    });
     afterEach(() => rmSync(harness.root, { recursive: true, force: true }));
 
     it('starts direct and never proxies unrelated destinations', async () => {
@@ -58,5 +70,48 @@ describe('download proxy settings', () => {
             saveGameBananaDownloadProxyConfig({ enabled: false, url: 'http://localhost:7891' }),
         ]);
         expect(getGameBananaDownloadProxyConfig()).toEqual({ enabled: false, url: 'http://localhost:7891/', hasCredentials: false });
+    });
+
+    it('uses the OS system proxy when no manual download proxy is enabled', async () => {
+        harness.resolveProxy.mockResolvedValue('PROXY 127.0.0.1:7890; DIRECT');
+        const target = 'https://filecache46.gamebanana.com/mods/file.zip';
+        const first = await getGameBananaDownloadProxyAgent(target);
+        const second = await getGameBananaDownloadProxyAgent(target);
+        expect(first).toBeDefined();
+        expect(second).toBe(first);
+        expect(isSystemDownloadProxyAgent(first)).toBe(true);
+        expect(harness.resolveProxy).toHaveBeenCalledWith(target);
+
+        // Unrelated destinations never query or use the download proxy.
+        harness.resolveProxy.mockClear();
+        expect(await getGameBananaDownloadProxyAgent('https://example.com/file.zip')).toBeUndefined();
+        expect(harness.resolveProxy).not.toHaveBeenCalled();
+
+        // Turning off the OS proxy immediately returns to direct connections.
+        harness.resolveProxy.mockResolvedValue('DIRECT');
+        expect(await getGameBananaDownloadProxyAgent(target)).toBeUndefined();
+    });
+
+    it('prefers an explicit manual proxy over the OS system proxy and fails closed on corrupt config', async () => {
+        harness.resolveProxy.mockResolvedValue('PROXY 127.0.0.1:7890');
+        await saveGameBananaDownloadProxyConfig({ enabled: true, url: 'http://127.0.0.1:9000' });
+        const explicit = await getGameBananaDownloadProxyAgent('https://files.gamebanana.com/mods/file.zip');
+        expect(explicit).toBeDefined();
+        expect(isSystemDownloadProxyAgent(explicit)).toBe(false);
+        expect(harness.resolveProxy).not.toHaveBeenCalled();
+
+        writeFileSync(join(harness.root, 'download-proxy.json'), '{broken');
+        await expect(getGameBananaDownloadProxyAgent('https://files.gamebanana.com/mods/file.zip'))
+            .rejects.toThrow('could not be read');
+    });
+
+    it('falls back to direct when the app is not ready or resolveProxy fails', async () => {
+        harness.ready = false;
+        harness.resolveProxy.mockResolvedValue('PROXY 127.0.0.1:7890');
+        expect(await getGameBananaDownloadProxyAgent('https://files.gamebanana.com/mods/file.zip')).toBeUndefined();
+
+        harness.ready = true;
+        harness.resolveProxy.mockRejectedValue(new Error('session unavailable'));
+        expect(await getGameBananaDownloadProxyAgent('https://files.gamebanana.com/mods/file.zip')).toBeUndefined();
     });
 });

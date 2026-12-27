@@ -17,6 +17,7 @@ describe('Settings search', () => {
     expect(searchSettings(entries, 'FRAME RATE')[0]).toMatchObject({ section: 'performance' });
     expect(searchSettings(entries, 'date')[0]).toMatchObject({ section: 'appearance', label: 'Date Format' });
     expect(searchSettings(entries, 'theme')[0]).toMatchObject({ section: 'appearance', label: 'Theme', target: 'settings-theme' });
+    expect(searchSettings(entries, 'wallpaper')[0]).toMatchObject({ section: 'appearance', label: 'App wallpaper', target: 'settings-wallpaper' });
     expect(searchSettings(entries, 'oled')[0]).toMatchObject({ label: 'Theme' });
     expect(searchSettings(entries, 'light')[0]).toMatchObject({ label: 'Theme' });
     expect(searchSettings(entries, 'preferences download').length).toBeGreaterThan(0);
@@ -76,6 +77,9 @@ describe('Settings search', () => {
     expect(art.visible.has('settings-art-controls')).toBe(true);
     expect(art.visible.has('settings-appearance-settings-sections-appearance-card')).toBe(true);
     expect(art.matches.has('settings-art-controls')).toBe(false);
+    const wallpaper = settingsContentFilter(searchSettings(entries, 'wallpaper'));
+    expect(wallpaper.matches.has('settings-wallpaper')).toBe(true);
+    expect(wallpaper.visible.has('settings-appearance-settings-sections-appearance-card')).toBe(true);
   });
 
 });

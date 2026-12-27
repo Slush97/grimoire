@@ -15,6 +15,8 @@ import { useGlobalModFileDrop } from './lib/useGlobalModFileDrop';
 import { ModSafetySync } from './components/ModSafety';
 import { listenForModUpdateChanges } from './lib/updateCheckCache';
 import { listenForModUpdateChecks } from './stores/modUpdateCheckStore';
+import { listenForDownloadLibraryChanges } from './lib/downloadLibrarySync';
+import { listenForCatalogSyncChanges } from './stores/catalogStore';
 
 // Keep other pages (including the 3D viewers) out of shell startup. Installed
 // stays eager because it is the initial page, avoiding a startup chunk waterfall.
@@ -40,9 +42,14 @@ export default function App() {
   // a dropped file:// URL. Registered zones still handle their own file types.
   const fileDragOver = useGlobalModFileDrop();
 
-  useEffect(listenForModUpdateChecks, []);
+  useEffect(
+    () => listenForModUpdateChecks({ startupDelayMs: 4000, idleDeferMs: 2500, maxIdleDeferMs: 10000, batchSize: 10, batchDelayMs: 120 }),
+    []
+  );
   useEffect(() => listenForModUpdateChanges(window.electronAPI, window), []);
   useEffect(() => listenForModBackupChanges(), []);
+  useEffect(() => listenForDownloadLibraryChanges(), []);
+  useEffect(() => listenForCatalogSyncChanges(), []);
 
   // Easter egg: typing "gassy" anywhere plays the gassy sound.
   useEffect(() => {

@@ -52,6 +52,7 @@ import type {
     LockerClearScope,
     SoulImportStatus,
     AppearanceSurface,
+    AppearanceImageKey,
 } from './mod';
 import type {
     GameBananaModsResponse,
@@ -606,6 +607,8 @@ export interface GameBananaFileServerDiagnostics {
     directoryCheckedAt?: number;
     directoryExpiresAt?: number;
     preferredServer?: string;
+    /** Online mirrors from the last directory check, in name order. */
+    servers: string[];
     needsProbe: boolean;
     localProbeCheckedAt?: number;
     testedServers: Array<{
@@ -919,6 +922,19 @@ export interface LockerImageEdit {
     crop: CropRect;
 }
 
+export type SetAppearanceWallpaperErrorCode =
+    | 'INVALID_PATH'
+    | 'UNSUPPORTED_TYPE'
+    | 'NOT_FOUND'
+    | 'NOT_A_FILE'
+    | 'IMAGE_TOO_LARGE'
+    | 'VIDEO_TOO_LARGE'
+    | 'COPY_FAILED';
+
+export type SetAppearanceWallpaperResult =
+    | { ok: true; url: string }
+    | { ok: false; code: SetAppearanceWallpaperErrorCode; maxBytes?: number };
+
 export interface ElectronAPI {
     listModBackups: () => Promise<import('./modBackup').ModBackupSummary[]>;
     restoreModBackup: (backupId: string) => Promise<void>;
@@ -1228,12 +1244,13 @@ export interface ElectronAPI {
         crop: CropRect
     ) => Promise<void>;
     /** Custom launcher / sidebar background images (issue: unify launcher
-     *  backgrounds). Map is { surface -> data URL } of baked overrides; `source`
-     *  is a `data:` URL. The *choice* per surface lives in AppSettings
-     *  (`appearanceBackgrounds`); these only store the custom image bytes. */
-    getAppearanceImages: () => Promise<Partial<Record<AppearanceSurface, string>>>;
-    setAppearanceImage: (surface: AppearanceSurface, source: string) => Promise<string>;
-    removeAppearanceImage: (surface: AppearanceSurface) => Promise<void>;
+     *  backgrounds) and the global app wallpaper. Sidebar surfaces return data
+     *  URLs; the wallpaper returns a `grimoire-wallpaper://` URL so large
+     *  images/videos stream without base64 IPC overhead. */
+    getAppearanceImages: () => Promise<Partial<Record<AppearanceImageKey, string>>>;
+    setAppearanceImage: (surface: AppearanceImageKey, source: string) => Promise<string>;
+    setAppearanceWallpaperFromFile: (filePath: string) => Promise<SetAppearanceWallpaperResult>;
+    removeAppearanceImage: (surface: AppearanceImageKey) => Promise<void>;
     /** Full-fidelity crop persistence for a custom surface image: the ORIGINAL
      *  source (data URL) + a normalized crop rect, so the crop editor reopens on
      *  the exact framing. Returns null when the surface has no stored edit. */

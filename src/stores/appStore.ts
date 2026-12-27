@@ -1,8 +1,8 @@
 import { profileShuffleSchema, type ProfileShuffle } from '../lib/profileShuffle';
 import { create } from 'zustand';
 import type { BrowseSortOption } from '../lib/browseSections';
-import type { Mod, AppSettings, AppearanceSurface, DeleteModEntry, DeleteModsProgress, EditLocalModArgs, GlobalModType } from '../types/mod';
-import type { ImportCustomModArgs, ImportCustomModResult, LocalVariantGroupTarget } from '../types/electron';
+import type { Mod, AppSettings, AppearanceImageKey, DeleteModEntry, DeleteModsProgress, EditLocalModArgs, GlobalModType } from '../types/mod';
+import type { ImportCustomModArgs, ImportCustomModResult, LocalVariantGroupTarget, SetAppearanceWallpaperResult } from '../types/electron';
 import { getActiveDeadlockPath, getInstallationScope } from '../lib/appSettings';
 import { useInstalledTagsStore } from './installedTagsStore';
 import { setDateFormat } from '../lib/dateFormat';
@@ -20,6 +20,9 @@ import { enqueueModMutation } from '../lib/modMutationQueue';
 import { visibleInstalledMods } from '../lib/visibleMods';
 import { installedModRequirements, modRequirementRefs, requiredModClosure } from '../lib/modRequirements';
 import { requestRequirementToggle, useRequirementsStore, type RequirementToggleChoice, type RequirementToggleSession } from './requirementsStore';
+import { useConflictsStore } from './conflictsStore';
+import { useCursorPackStore } from './cursorPackStore';
+import { useLockerOverviewStore } from './lockerOverviewStore';
 import {
   SHUFFLE_ON_LAUNCH_KEY,
   planLaunchShuffle,
@@ -432,15 +435,15 @@ interface AppState {
   // thumbnail counterpart of lockerHideHeroName. Sparse { skinKey -> true }.
   lockerThumbHideHeroName: Record<string, boolean>;
 
-  // Custom launcher / sidebar background images (issue: unify launcher
-  // backgrounds). Map is { surface -> data URL } of user uploads, loaded on app
-  // start (the Sidebar is always mounted). The per-surface *choice* lives in
-  // settings.appearanceBackgrounds; this only holds the custom image bytes.
-  appearanceImages: Partial<Record<AppearanceSurface, string>>;
+  // Custom launcher/sidebar images and the app-wide wallpaper. Map is
+  // { image key -> data URL } of user uploads, loaded on app start. Sidebar
+  // surface choices still live in settings.appearanceBackgrounds.
+  appearanceImages: Partial<Record<AppearanceImageKey, string>>;
 
   // Actions
-  loadSettings: () => Promise<void>;
+  loadSettings: (opts?: { force?: boolean }) => Promise<void>;
   saveSettings: (settings: AppSettings) => Promise<void>;
+  setActiveProfileId: (profileId: string | null) => void;
   detectDeadlock: () => Promise<string | null>;
   /** Reload the installed-mods list from the main process.
    *  Pass `{ silent: true }` to refresh without toggling `modsLoading`,
@@ -532,7 +535,7 @@ interface AppState {
   closeBatchImport: () => void;
   setSuppressGlobalModDrop: (suppress: boolean) => void;
   setLockerHeroName: (name: string | null) => void;
-  loadLockerModImages: () => Promise<void>;
+  loadLockerModImages: (opts?: { force?: boolean }) => Promise<void>;
   /** `source` is a `data:` URL (custom upload) or an `http(s)` gallery URL. */
   setLockerModImage: (skinKey: string, source: string) => Promise<void>;
   removeLockerModImage: (skinKey: string) => Promise<void>;
@@ -550,9 +553,11 @@ interface AppState {
   /** Load all custom launcher / sidebar background images from the main process. */
   loadAppearanceImages: () => Promise<void>;
   /** Store a custom image (baked data URL) for a surface and refresh the map. */
-  setAppearanceImage: (surface: AppearanceSurface, source: string) => Promise<void>;
+  setAppearanceImage: (surface: AppearanceImageKey, source: string) => Promise<void>;
+  /** Copy a local image/GIF/video file into wallpaper storage and update the URL. */
+  setAppearanceWallpaperFromFile: (filePath: string) => Promise<SetAppearanceWallpaperResult>;
   /** Drop the custom image for a surface (e.g. switching away from `custom`). */
-  removeAppearanceImage: (surface: AppearanceSurface) => Promise<void>;
+  removeAppearanceImage: (surface: AppearanceImageKey) => Promise<void>;
 }
 
 // The main process throws this exact phrase from every "out of enabled slots"
@@ -561,6 +566,28 @@ interface AppState {
 // cap-agnostic tail so a future MAX_ADDON_FOLDERS bump doesn't break detection.
 const enableCapNotice = (): string => i18n.t('installed.status.enableCap');
 const isEnableCapError = (err: unknown): boolean => /mods enabled at once/.test(String(err));
+let settingsLoadInFlight: Promise<void> | null = null;
+let lockerModImagesLoaded = false;
+let lockerModImagesInFlight: Promise<void> | null = null;
+
+function settingsShallowEqual(a: AppSettings | null, b: AppSettings): boolean {
+  if (!a) return false;
+  const keysA = Object.keys(a) as (keyof AppSettings)[];
+  const keysB = Object.keys(b) as (keyof AppSettings)[];
+  if (keysA.length !== keysB.length) return false;
+  for (const key of keysB) {
+    const va = a[key];
+    const vb = b[key];
+    if (va === vb) continue;
+    if (typeof va === 'object' && typeof vb === 'object' && va !== null && vb !== null) {
+      if (JSON.stringify(va) !== JSON.stringify(vb)) return false;
+    } else {
+      return false;
+    }
+  }
+  return true;
+}
+
 export const useAppStore = create<AppState>((set, get) => ({
   // Initial state
   settings: null,
@@ -604,23 +631,47 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   // Load settings from backend
-  loadSettings: async () => {
-    set({ settingsLoading: true, settingsError: null });
-    try {
-      const settings = await api.getSettings();
-      setDateFormat(settings.dateFormat);
-      applyLanguagePreference(settings.language);
-      set({ settings, settingsLoading: false });
-    } catch (err) {
-      // settingsError is kept for any surface that wants to render it inline,
-      // but toast it too: nothing rendered this field, so a failed load used to
-      // leave the app looking unconfigured with no explanation.
-      set({ settingsError: String(err), settingsLoading: false });
-      showToast(i18n.t('settings.errors.loadFailed', { error: String(err) }), {
-        tone: 'error',
-        duration: 8000,
-      });
+  loadSettings: async (opts) => {
+    const force = opts?.force ?? false;
+    const current = get().settings;
+    if (!force && current !== null) return;
+    if (!force && settingsLoadInFlight) return settingsLoadInFlight;
+
+    if (current === null) {
+      set({ settingsLoading: true, settingsError: null });
     }
+    const promise = (async () => {
+      try {
+        const settings = await api.getSettings();
+        setDateFormat(settings.dateFormat);
+        applyLanguagePreference(settings.language);
+        const latest = get().settings;
+        if (!settingsShallowEqual(latest, settings) || get().settingsLoading || get().settingsError !== null) {
+          if (
+            latest &&
+            (latest.ignoreConflictsByDefault !== settings.ignoreConflictsByDefault ||
+              getActiveDeadlockPath(latest) !== getActiveDeadlockPath(settings))
+          ) {
+            useConflictsStore.getState().invalidate();
+          }
+          set({ settings, settingsLoading: false, settingsError: null });
+        }
+      } catch (err) {
+        // settingsError is kept for any surface that wants to render it inline,
+        // but toast it too: nothing rendered this field, so a failed load used to
+        // leave the app looking unconfigured with no explanation.
+        set({ settingsError: String(err), settingsLoading: false });
+        showToast(i18n.t('settings.errors.loadFailed', { error: String(err) }), {
+          tone: 'error',
+          duration: 8000,
+        });
+      }
+    })();
+    settingsLoadInFlight = promise;
+    void promise.finally(() => {
+      if (settingsLoadInFlight === promise) settingsLoadInFlight = null;
+    });
+    return promise;
   },
 
   // Save settings to backend
@@ -636,7 +687,16 @@ export const useAppStore = create<AppState>((set, get) => ({
       setDateFormat(saved.dateFormat);
       applyLanguagePreference(saved.language);
       set({ settings: saved, settingsLoading: false });
-      // Reload mods if path changed
+      const pathChanged = getActiveDeadlockPath(saved) !== getActiveDeadlockPath(previous);
+      const conflictSettingsChanged = saved.ignoreConflictsByDefault !== previous?.ignoreConflictsByDefault;
+      if (pathChanged) {
+        lockerModImagesLoaded = false;
+        useCursorPackStore.getState().invalidate();
+        useLockerOverviewStore.getState().invalidate();
+      }
+      if (pathChanged || conflictSettingsChanged) {
+        useConflictsStore.getState().invalidate();
+      }
       if (getActiveDeadlockPath(saved)) {
         get().loadMods({ force: true });
       }
@@ -652,42 +712,60 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
   },
 
+  setActiveProfileId: (profileId: string | null) => {
+    set((state) => {
+      if (!state.settings || state.settings.activeProfileId === profileId) return state;
+      return { settings: { ...state.settings, activeProfileId: profileId } };
+    });
+  },
+
   // Issue #208: per-mod (per-skin) Locker view image overrides (display only).
-  loadLockerModImages: async () => {
-    try {
-      // Locker mounts its image and mod loaders in sibling effects. On a direct
-      // startup the image request used to win that race, build an empty legacy
-      // migration plan, and publish old keys for the whole session. Await the
-      // shared initial scan so migration and the maps below use canonical mods.
-      if (!get().modsLoaded) await get().loadMods();
-      // Canonicalize the old GameBanana-first key used by builds predating
-      // explicit local-group precedence. This also handles users who upgrade
-      // without performing another grouping mutation first. With no real
-      // before-topology, a legacy `gamebanana:<id>` source may belong to a
-      // currently uninstalled mod, so those keys are copied but never deleted
-      // here. `mod:<id>` keys name this mod's own slot and stay removable.
-      await migrateLockerImagePreferences(lockerImagePlan([], get().mods), {
-        preserveSource: (source) => source.startsWith('gamebanana:'),
-      });
-      const [images, flags, backgrounds, bgFlags, thumbnails, thumbFlags] = await Promise.all([
-        api.getLockerModImages(),
-        api.getLockerModImageFlags(),
-        api.getLockerModBackgrounds(),
-        api.getLockerModBackgroundFlags(),
-        api.getLockerModThumbnails(),
-        api.getLockerModThumbnailFlags(),
-      ]);
-      set({
-        lockerModImages: images,
-        lockerHideHeroName: flags,
-        lockerModBackgrounds: backgrounds,
-        lockerBgHideHeroName: bgFlags,
-        lockerModThumbnails: thumbnails,
-        lockerThumbHideHeroName: thumbFlags,
-      });
-    } catch {
-      // Non-fatal: skins just fall back to their GameBanana thumbnail.
-    }
+  loadLockerModImages: async (opts) => {
+    const force = opts?.force ?? false;
+    if (!force && lockerModImagesLoaded && get().modsLoaded) return;
+    if (!force && lockerModImagesInFlight) return lockerModImagesInFlight;
+    const promise = (async () => {
+      try {
+        // Locker mounts its image and mod loaders in sibling effects. On a direct
+        // startup the image request used to win that race, build an empty legacy
+        // migration plan, and publish old keys for the whole session. Await the
+        // shared initial scan so migration and the maps below use canonical mods.
+        if (!get().modsLoaded) await get().loadMods();
+        // Canonicalize the old GameBanana-first key used by builds predating
+        // explicit local-group precedence. This also handles users who upgrade
+        // without performing another grouping mutation first. With no real
+        // before-topology, a legacy `gamebanana:<id>` source may belong to a
+        // currently uninstalled mod, so those keys are copied but never deleted
+        // here. `mod:<id>` keys name this mod's own slot and stay removable.
+        await migrateLockerImagePreferences(lockerImagePlan([], get().mods), {
+          preserveSource: (source) => source.startsWith('gamebanana:'),
+        });
+        const [images, flags, backgrounds, bgFlags, thumbnails, thumbFlags] = await Promise.all([
+          api.getLockerModImages(),
+          api.getLockerModImageFlags(),
+          api.getLockerModBackgrounds(),
+          api.getLockerModBackgroundFlags(),
+          api.getLockerModThumbnails(),
+          api.getLockerModThumbnailFlags(),
+        ]);
+        lockerModImagesLoaded = true;
+        set({
+          lockerModImages: images,
+          lockerHideHeroName: flags,
+          lockerModBackgrounds: backgrounds,
+          lockerBgHideHeroName: bgFlags,
+          lockerModThumbnails: thumbnails,
+          lockerThumbHideHeroName: thumbFlags,
+        });
+      } catch {
+        // Non-fatal: skins just fall back to their GameBanana thumbnail.
+      }
+    })();
+    lockerModImagesInFlight = promise;
+    void promise.finally(() => {
+      if (lockerModImagesInFlight === promise) lockerModImagesInFlight = null;
+    });
+    return promise;
   },
   setLockerModImage: async (skinKey: string, source: string) => {
     const dataUrl = await api.setLockerModImage(skinKey, source);
@@ -768,7 +846,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     });
   },
 
-  // Custom launcher / sidebar background images (issue: unify launcher backgrounds).
+  // Custom launcher/sidebar images and the app-wide wallpaper.
   loadAppearanceImages: async () => {
     try {
       const images = await api.getAppearanceImages();
@@ -777,13 +855,22 @@ export const useAppStore = create<AppState>((set, get) => ({
       // Non-fatal: surfaces just fall back to their built-in art / hero render.
     }
   },
-  setAppearanceImage: async (surface: AppearanceSurface, source: string) => {
+  setAppearanceImage: async (surface: AppearanceImageKey, source: string) => {
     const dataUrl = await api.setAppearanceImage(surface, source);
     set((state) => ({
       appearanceImages: { ...state.appearanceImages, [surface]: dataUrl },
     }));
   },
-  removeAppearanceImage: async (surface: AppearanceSurface) => {
+  setAppearanceWallpaperFromFile: async (filePath: string) => {
+    const result = await api.setAppearanceWallpaperFromFile(filePath);
+    if (result.ok) {
+      set((state) => ({
+        appearanceImages: { ...state.appearanceImages, wallpaper: result.url },
+      }));
+    }
+    return result;
+  },
+  removeAppearanceImage: async (surface: AppearanceImageKey) => {
     await api.removeAppearanceImage(surface);
     set((state) => {
       const next = { ...state.appearanceImages };
@@ -1465,7 +1552,7 @@ export const useAppStore = create<AppState>((set, get) => ({
           Object.keys(get().lockerModBackgrounds).length > 0 ||
           Object.keys(get().lockerModThumbnails).length > 0
         ) {
-          await get().loadLockerModImages();
+          await get().loadLockerModImages({ force: true });
         }
       } catch (imageError) {
         // Group membership already committed in main. Image migration is

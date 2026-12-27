@@ -4,8 +4,9 @@ import { gamebananaRateLimiter } from './rateLimiter';
 
 export function isGameBananaConnectionFailure(error: unknown): boolean {
     if (!(error instanceof Error)) return false;
+    if (error.name === 'TimeoutError') return true;
     if ('code' in error && typeof error.code === 'string' &&
-        /^(ECONNRESET|ECONNREFUSED|EPIPE|EPROTO|ETIMEDOUT|ENETUNREACH|EHOSTUNREACH|UND_ERR_SOCKET|ERR_SSL_.*)$/.test(error.code)) {
+        /^(ECONNRESET|ECONNREFUSED|EPIPE|EPROTO|ETIMEDOUT|ENETUNREACH|EHOSTUNREACH|UND_ERR_SOCKET|UND_ERR_CONNECT_TIMEOUT|UND_ERR_HEADERS_TIMEOUT|ERR_SSL_.*)$/.test(error.code)) {
         return true;
     }
     return error.cause !== undefined && error.cause !== error && isGameBananaConnectionFailure(error.cause);

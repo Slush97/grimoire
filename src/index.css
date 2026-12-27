@@ -405,6 +405,56 @@ body {
   background-size: 100vw 100vh;
 }
 
+/* When a custom wallpaper is active, sticky headers cannot fake transparency by
+   repainting --color-bg-primary (which blocks the wallpaper behind them). Use a
+   feathered frosted scrim on ::before that dissolves cleanly along the left,
+   right, and bottom edges so there are no hard seams next to the sidebar or
+   scrollbar while cards scrolling underneath stay readable across all themes. */
+[data-has-wallpaper='true'] .app-sticky-header {
+  isolation: isolate;
+  background-color: transparent;
+  background-image: none;
+  border-bottom-color: transparent;
+  backdrop-filter: none;
+}
+
+[data-has-wallpaper='true'] .app-sticky-header::before {
+  content: '';
+  position: absolute;
+  inset: 0 0 -14px 0;
+  z-index: -1;
+  pointer-events: none;
+  background: linear-gradient(
+    to bottom,
+    rgb(from var(--color-bg-primary) r g b / 0.38) 0%,
+    rgb(from var(--color-bg-primary) r g b / 0.14) 72%,
+    transparent 100%
+  );
+  backdrop-filter: blur(8px);
+  mask-image:
+    linear-gradient(to bottom, black 0%, black 68%, transparent 100%),
+    linear-gradient(to right, transparent 0%, black 32px, black calc(100% - 32px), transparent 100%);
+  mask-composite: intersect;
+}
+
+[data-has-wallpaper='true'] *:not(.scrollbar-glass) {
+  scrollbar-color: rgb(from var(--color-hl) r g b / 0.28) transparent;
+}
+
+[data-has-wallpaper='true'] *:not(.scrollbar-glass)::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+[data-has-wallpaper='true'] *:not(.scrollbar-glass)::-webkit-scrollbar-thumb {
+  background: rgb(from var(--color-hl) r g b / 0.28);
+  border-color: transparent;
+  background-clip: padding-box;
+}
+
+[data-has-wallpaper='true'] *:not(.scrollbar-glass)::-webkit-scrollbar-thumb:hover {
+  background: var(--color-accent);
+}
+
 /* Themed scrollbars */
 * {
   scrollbar-width: thin;
@@ -3028,7 +3078,9 @@ body {
      flinging past, like the other hover affordances, so placeholders cost no
      style or paint work mid-scroll. */
   .browse-is-scrolling .skeleton,
-  .browse-is-scrolling .reveal-img--skeleton[data-reveal='pending'] {
+  .browse-is-scrolling .reveal-img--skeleton[data-reveal='pending'],
+  .installed-is-scrolling .skeleton,
+  .installed-is-scrolling .reveal-img--skeleton[data-reveal='pending'] {
     animation-play-state: paused;
   }
 
@@ -3317,36 +3369,39 @@ body {
 .premium-glass-card {
   background: linear-gradient(
     135deg,
-    rgba(20, 20, 20, 0.45) 0%,
-    rgba(12, 12, 12, 0.75) 100%
+    rgb(from var(--color-bg-secondary) r g b / 0.88) 0%,
+    rgb(from var(--color-bg-primary) r g b / 0.94) 100%
   );
-  backdrop-filter: blur(14px) saturate(125%);
   border: 1px solid rgb(from var(--color-hl) r g b / 0.08);
   box-shadow: 
     inset 0 1px 0 rgb(from var(--color-hl) r g b / 0.06),
     0 4px 20px rgba(0, 0, 0, 0.35);
-  transition: all 0.3s cubic-bezier(0.16, 1, 0.3, 1);
+  transition: transform 0.25s cubic-bezier(0.16, 1, 0.3, 1),
+    border-color 0.25s cubic-bezier(0.16, 1, 0.3, 1),
+    box-shadow 0.25s cubic-bezier(0.16, 1, 0.3, 1),
+    opacity 0.2s ease;
 }
 
 .premium-glass-card:hover:not(:where(.installed-is-scrolling *)) {
   background: linear-gradient(
     135deg,
-    rgba(25, 25, 25, 0.55) 0%,
-    rgba(18, 18, 18, 0.8) 100%
+    rgb(from var(--color-bg-tertiary) r g b / 0.9) 0%,
+    rgb(from var(--color-bg-secondary) r g b / 0.96) 100%
   );
   border-color: rgb(from var(--color-hl) r g b / 0.16);
   box-shadow:
     inset 0 1px 0 rgb(from var(--color-hl) r g b / 0.08),
     0 12px 32px rgba(0, 0, 0, 0.5);
-  /* Lift only, no scale(): this card has backdrop-filter, and scaling a
-     backdrop-filtered element upscales its whole rasterized surface, softening
-     the thumbnail + text. The lift + glow already read as "pop" without blur. */
+  /* Lift only, no scale(): keeps thumbnail and text crisp on hover. */
   transform: translateY(-3px);
 }
 
 /* Premium Card Hover Glow and Transitions */
 .premium-card-glow {
-  transition: all 0.3s cubic-bezier(0.16, 1, 0.3, 1);
+  transition: transform 0.25s cubic-bezier(0.16, 1, 0.3, 1),
+    border-color 0.25s cubic-bezier(0.16, 1, 0.3, 1),
+    box-shadow 0.25s cubic-bezier(0.16, 1, 0.3, 1),
+    opacity 0.2s ease;
 }
 
 .premium-card-glow:hover:not(:where(.installed-is-scrolling *)) {
@@ -3582,10 +3637,27 @@ body {
   }
 }
 
-/* Installed cards blur their own artwork in a clipped layer. Filtering the
-   backdrop too can leave clipped control glows in Chromium's card texture. */
+/* Installed cards use an opaque glass gradient with subtle top sheen instead
+   of live per-card blur filters, keeping scroll paint fast at 1,000+ mods. */
 .installed-card.premium-glass-card {
   backdrop-filter: none;
+  background-image:
+    radial-gradient(120% 70% at 50% 0%, rgb(from var(--color-hl) r g b / 0.055), transparent 62%),
+    linear-gradient(
+      145deg,
+      rgb(from var(--color-bg-secondary) r g b / 0.92) 0%,
+      rgb(from var(--color-bg-primary) r g b / 0.96) 100%
+    );
+}
+
+.installed-card.premium-glass-card.premium-card-glow-active {
+  background-image:
+    radial-gradient(120% 65% at 50% 0%, color-mix(in srgb, var(--color-accent) 10%, transparent), transparent 64%),
+    linear-gradient(
+      145deg,
+      rgb(from var(--color-bg-secondary) r g b / 0.92) 0%,
+      rgb(from var(--color-bg-primary) r g b / 0.96) 100%
+    );
 }
 
 /* Selected borders retain the conflict border weight, using the user's accent. */

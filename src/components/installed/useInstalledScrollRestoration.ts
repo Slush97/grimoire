@@ -60,7 +60,7 @@ function attachScrollRestoration(
     window.cancelAnimationFrame(frame);
     frame = 0;
     window.clearTimeout(settleTimer);
-    element.removeEventListener('installed-virtual-grid-resize', scheduleRestore);
+    element.removeEventListener('installed-virtual-grid-resize', onGridResize);
     element.removeEventListener('installed-entry-reveal', onIntent);
     element.removeEventListener('wheel', onWheel);
     element.removeEventListener('pointerdown', onIntent, true);
@@ -70,6 +70,11 @@ function attachScrollRestoration(
     frame = 0;
     if (!restoring) return;
     element.scrollTop = target;
+  };
+  const onGridResize = () => {
+    if (!restoring) return;
+    restore();
+    if (element.scrollTop !== target) scheduleRestore();
   };
   function scheduleRestore() {
     if (restoring && !frame) frame = window.requestAnimationFrame(restore);
@@ -94,7 +99,7 @@ function attachScrollRestoration(
 
   element.addEventListener('scroll', onNativeScroll, { passive: true });
   if (restoring) {
-    element.addEventListener('installed-virtual-grid-resize', scheduleRestore);
+    element.addEventListener('installed-virtual-grid-resize', onGridResize);
     element.addEventListener('installed-entry-reveal', onIntent);
     element.addEventListener('wheel', onWheel, { passive: true });
     element.addEventListener('pointerdown', onIntent, { passive: true, capture: true });

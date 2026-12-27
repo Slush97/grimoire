@@ -121,9 +121,13 @@ export function getInstalledGroupTaxonomy(
   representative: InstalledCardTaxonomyInput,
   variants: readonly InstalledCardTaxonomyInput[],
   context: InstalledTaxonomyContext = {},
+  precomputed?: ReadonlyMap<InstalledCardTaxonomyInput, InstalledCardTaxonomy>,
 ): InstalledCardTaxonomy & { tags: string[]; previewHeroName?: string } {
-  const primary = getInstalledCardTaxonomy(representative, context);
-  const taxonomies = variants.map(mod => ({ mod, taxonomy: mod === representative ? primary : getInstalledCardTaxonomy(mod, context) }));
+  const primary = precomputed?.get(representative) ?? getInstalledCardTaxonomy(representative, context);
+  const taxonomies = variants.map(mod => ({
+    mod,
+    taxonomy: mod === representative ? primary : (precomputed?.get(mod) ?? getInstalledCardTaxonomy(mod, context)),
+  }));
   const heroNames = uniqueLabels(taxonomies.flatMap(({ taxonomy }) => taxonomy.heroNames));
   const customLabels = uniqueLabels(taxonomies.flatMap(({ taxonomy }) => taxonomy.customLabels ?? []));
   const categories = new Map<string, { label: string; depth: number }>();

@@ -50,6 +50,16 @@ export function collectInstalledIssueGroups(
   mods: readonly Mod[],
   reports: readonly CompatibilityReview[] = [],
 ): InstalledIssueGroup[] {
+  if (reports.length === 0) {
+    let anyIssue = false;
+    for (const mod of mods) {
+      if (mod.staleModels?.length || (mod.enabled && mod.outdatedVdata?.length) || mod.isUnknown) {
+        anyIssue = true;
+        break;
+      }
+    }
+    if (!anyIssue) return [];
+  }
   const groups: InstalledIssueGroup[] = [];
   const reportById = new Map(reports.map(report => [report.modId, report]));
   for (const entry of buildModEntries(visibleInstalledMods(mods))) {

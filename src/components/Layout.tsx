@@ -1,9 +1,8 @@
-import { Suspense, useEffect, useState } from 'react';
+import { lazy, Suspense, useEffect, useState } from 'react';
 import { useTranslation, Trans } from 'react-i18next';
 import { Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { Loader2 } from 'lucide-react';
 import Sidebar from './Sidebar';
-import WelcomeModal from './WelcomeModal';
 import SyncIndicator from './SyncIndicator';
 import DownloadQueueIndicator from './DownloadQueueIndicator';
 import { ModUpdateNotices, ModUpdateReplacementHost } from './mods/ModUpdatesHost';
@@ -21,22 +20,27 @@ import { CrashAdvisoryHost } from './CrashAdvisories';
 import { getActiveDeadlockPath } from '../lib/appSettings';
 import { applyAccentColor } from '../lib/accentColor';
 import { applyBackgroundGradient } from '../lib/backgroundGradient';
+import { WALLPAPER_DEFAULTS } from '../lib/wallpaper';
 import { applyTheme } from '../lib/applyTheme';
+import AppWallpaper from './AppWallpaper';
 import { useAppStore } from '../stores/appStore';
 import { useCategoryStore } from '../stores/categoryStore';
+import { useCursorPackStore } from '../stores/cursorPackStore';
 import type {
   OneClickSuspiciousFilesData,
   MultiVpkPickData,
   ForgeInstallRequestData,
 } from '../types/electron';
-import MultiVpkPickerModal from './MultiVpkPickerModal';
-import ForgeInstallModal from './ForgeInstallModal';
-import ImportCustomModsModal from './ImportCustomModsModal';
 import type { ImportCustomModResult } from '../lib/api';
 import DiscordPresence from './DiscordPresence';
 import { RequirementsHost } from './requirements/RequirementsHost';
 import { InstalledIssuesController } from './installed/InstalledIssuesController';
 import { LockerViewerHost } from './locker/LockerViewerHost';
+
+const WelcomeModal = lazy(() => import('./WelcomeModal'));
+const MultiVpkPickerModal = lazy(() => import('./MultiVpkPickerModal'));
+const ForgeInstallModal = lazy(() => import('./ForgeInstallModal'));
+const ImportCustomModsModal = lazy(() => import('./ImportCustomModsModal'));
 
 export default function Layout() {
   const { t } = useTranslation();
@@ -68,6 +72,10 @@ export default function Layout() {
   // even when the user has picked a different accent.
   const accentColor = useAppStore((s) => s.settings?.accentColor);
   const backgroundGradient = useAppStore((s) => s.settings?.backgroundGradient);
+  const wallpaper = useAppStore((s) => s.appearanceImages.wallpaper);
+  const wallpaperOpacity = useAppStore((s) => s.settings?.wallpaperOpacity ?? WALLPAPER_DEFAULTS.wallpaperOpacity);
+  const wallpaperBlur = useAppStore((s) => s.settings?.wallpaperBlur ?? WALLPAPER_DEFAULTS.wallpaperBlur);
+  const wallpaperOverlay = useAppStore((s) => s.settings?.wallpaperOverlay ?? WALLPAPER_DEFAULTS.wallpaperOverlay);
   const theme = useAppStore((s) => s.settings?.theme);
   const loadStoreSettings = useAppStore((s) => s.loadSettings);
   const loadAppearanceImages = useAppStore((s) => s.loadAppearanceImages);
@@ -118,7 +126,8 @@ export default function Layout() {
   useEffect(() => {
     const checkFirstRun = async () => {
       try {
-        const settings = await getSettings();
+        await useAppStore.getState().loadSettings();
+        const settings = useAppStore.getState().settings ?? await getSettings();
         const activePath = getActiveDeadlockPath(settings);
         if (activePath) await useGameinfoStore.getState().refresh();
         if (!settings.hasCompletedSetup) {
@@ -173,6 +182,7 @@ export default function Layout() {
       if (now - lastRun < 1500) return;
       lastRun = now;
       state.loadMods({ silent: true });
+      void useCursorPackStore.getState().invalidateAndReload();
     };
     window.addEventListener('focus', onFocus);
     return () => window.removeEventListener('focus', onFocus);
@@ -316,8 +326,21 @@ export default function Layout() {
     );
   }
 
+  const hasWallpaper = Boolean(wallpaper && wallpaperOpacity > 0);
+
   return (
-    <div className="flex h-screen flex-col">
+    <div
+      className="flex h-screen flex-col"
+      data-has-wallpaper={hasWallpaper ? 'true' : undefined}
+    >
+      {hasWallpaper && wallpaper && (
+        <AppWallpaper
+          src={wallpaper}
+          opacity={wallpaperOpacity}
+          blur={wallpaperBlur}
+          overlay={wallpaperOverlay}
+        />
+      )}
       {/* Ambient corner glow. Always mounted and driven purely by CSS vars (empty
           when no gradient is picked), so Settings can live-preview a color while
           dragging the picker. `main` stays transparent for it: body already
@@ -404,35 +427,37 @@ export default function Layout() {
           </div>
         }
       />
-      {forgePrompt && (
-        <ForgeInstallModal
-          key={forgePrompt.requestId}
-          data={forgePrompt}
-          needsGamePath={!getActiveDeadlockPath(useAppStore.getState().settings)}
-          onRespond={respondToForgeInstall}
-        />
-      )}
-      {multiVpkPrompt && (
-        <MultiVpkPickerModal
-          key={multiVpkPrompt.requestId}
-          data={multiVpkPrompt}
-          onConfirm={(selected) => respondToMultiVpk(selected)}
-          onCancel={() => respondToMultiVpk(null)}
-        />
-      )}
-      {batchImportOpen && (
-        <ImportCustomModsModal
-          onClose={closeBatchImport}
-          onImport={importCustomMods}
-          onFinished={reportBatchImport}
-          pendingPaths={batchImportPendingPaths}
-          onConsumedPaths={consumeBatchImportPaths}
-          onSubmittingChange={setBatchImportBusy}
-        />
-      )}
+      <Suspense fallback={null}>
+        {forgePrompt && (
+          <ForgeInstallModal
+            key={forgePrompt.requestId}
+            data={forgePrompt}
+            needsGamePath={!getActiveDeadlockPath(useAppStore.getState().settings)}
+            onRespond={respondToForgeInstall}
+          />
+        )}
+        {multiVpkPrompt && (
+          <MultiVpkPickerModal
+            key={multiVpkPrompt.requestId}
+            data={multiVpkPrompt}
+            onConfirm={(selected) => respondToMultiVpk(selected)}
+            onCancel={() => respondToMultiVpk(null)}
+          />
+        )}
+        {batchImportOpen && (
+          <ImportCustomModsModal
+            onClose={closeBatchImport}
+            onImport={importCustomMods}
+            onFinished={reportBatchImport}
+            pendingPaths={batchImportPendingPaths}
+            onConsumedPaths={consumeBatchImportPaths}
+            onSubmittingChange={setBatchImportBusy}
+          />
+        )}
+        {showWelcome && <WelcomeModal onComplete={handleSetupComplete} />}
+      </Suspense>
       <InstalledIssuesController />
       <RequirementsHost />
-      {showWelcome && <WelcomeModal onComplete={handleSetupComplete} />}
     </div>
   );
 }
