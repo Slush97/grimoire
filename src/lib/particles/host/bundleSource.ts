@@ -10,6 +10,8 @@ export function bundleDefinitionSource(bundle: ParticleBundle): ParticleDefiniti
   const snapshots = new Map<string, ParticleSnapshot>();
 
   return {
+    // Deadlock enables the surface push-off for ground traces in gameinfo.gi.
+    particleTraceOffsetOnlyHit: true,
     loadSystem(path: string): LoadedParticleSystem | null {
       const key = bundleSystemKey(path);
       const system = bundle.systems[key];

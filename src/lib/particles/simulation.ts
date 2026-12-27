@@ -29,6 +29,7 @@ import type { ParticleSpan } from './span';
 import { type ControlPoint, FLOAT_MIN_VALUE, ParticleSystemState } from './state';
 import { upgradeToLatest } from './upgrade';
 import { FLOAT_EPSILON } from './utils/particleMath';
+import { ThreadRandom } from './utils/random';
 import { type ParticleSnapshot, SnapshotBinding } from './utils/snapshotBinding';
 import { stringToken } from './utils/stringToken';
 
@@ -44,6 +45,8 @@ export interface LoadedParticleSystem {
 
 /** Resolves the child systems and snapshots a definition names (VRF's IFileLoader). */
 export interface ParticleDefinitionSource {
+  /** Particles/ParticleTraceOffsetOnlyHit from the game's settings. */
+  readonly particleTraceOffsetOnlyHit?: boolean;
   /** The system at `path` as `m_ChildRef` names it (`particles/x.vpcf`), or null when missing. */
   loadSystem(path: string): LoadedParticleSystem | null;
   /** The snapshot at `path` as `m_hSnapshot` names it, or null. Optional: without it snapshots are absent. */
@@ -351,6 +354,15 @@ export class ParticleSystemSimulation {
     return aabbCenter(this.localBoundingBox);
   }
 
+  /** The last computed bounds used by pin breaks, initially centred at the origin. */
+  get worldBoundingBoxCenter(): Vector3 {
+    return aabbCenter(this.bounds);
+  }
+
+  get particleTraceOffsetOnlyHit(): boolean {
+    return this.source.particleTraceOffsetOnlyHit ?? false;
+  }
+
   /** Control point 0, which places the system in the world. */
   get mainControlPoint(): ControlPoint {
     return this.getControlPoint(0);
@@ -444,6 +456,7 @@ export class ParticleSystemSimulation {
     }
 
     this.systemState.random.start(childSeed(seed, this.childSlotCount - 1), counter);
+    this.systemState.threadRandom = new ThreadRandom();
     this.particleIdCounter = 0;
   }
 

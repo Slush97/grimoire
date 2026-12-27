@@ -1,7 +1,7 @@
 // Ported from ValveResourceFormat (MIT): ValveResourceFormat/Particles/ParticleSystemState.cs.
 //
-// Not ported: the local player and model particle control point runs. Nothing the simulation
-// ports reads them yet.
+// Local player and model particle control point runs are unavailable. View-relative functions
+// use VRF's fallback for a scene without a player.
 
 import { ParticleDetailLevel, ParticleParentSetMode } from './enums';
 import { NO_COLLISION, type ParticleCollision } from './collision';
@@ -78,7 +78,7 @@ export class ParticleSystemState {
   }
 
   readonly random = new ParticleRandom();
-  readonly threadRandom = new ThreadRandom();
+  threadRandom = new ThreadRandom();
 
   /** Whether the system is running its initializers over new particles. */
   initializingParticles = false;
