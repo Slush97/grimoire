@@ -447,6 +447,12 @@ export default function PerformanceConfigCard() {
 
   const overrideCount = status?.overrideCount ?? 0;
   const sortedPresets = sortPresetsByTier(presets);
+  // While the switch is off, presets and options stay pickable so users can
+  // stage a choice before enabling, but drop accent color and recede so the
+  // card cannot be mistaken for active.
+  const sectionTone = `transition-[opacity,filter] duration-150 ease-out motion-reduce:transition-none ${
+    applied ? '' : 'opacity-60 grayscale'
+  }`;
 
   return (
     <Card
@@ -459,7 +465,17 @@ export default function PerformanceConfigCard() {
         <Toggle
           checked={applied}
           onChange={(on) => void onToggle(on)}
-          label={applied ? t('performance.on') : t('performance.off')}
+          label={
+            <span
+              className={
+                applied
+                  ? 'text-text-primary'
+                  : 'text-text-secondary transition-colors group-hover:text-text-primary'
+              }
+            >
+              {applied ? t('performance.on') : t('performance.off')}
+            </span>
+          }
           disabled={busy || !selected || !!status?.canRestoreBackup}
         />
       }
@@ -495,17 +511,24 @@ export default function PerformanceConfigCard() {
       <div
         role="radiogroup"
         aria-label={t('performance.presetsLabel')}
-        className="grid gap-3 p-5 sm:grid-cols-2 xl:grid-cols-3"
+        data-state={applied ? 'active' : 'inactive'}
+        className={`grid gap-3 p-5 sm:grid-cols-2 xl:grid-cols-3 ${sectionTone}`}
       >
         {sortedPresets.map((preset) => {
           const checked = preset.id === selectedId;
           const avatar = AUTHOR_AVATARS[preset.author];
+          const cardStateClass = checked
+            ? applied
+              ? 'border-accent bg-accent/5'
+              : 'border-dashed border-hl/30 bg-hl/[0.04]'
+            : 'border-border hover:border-hl/20';
           return (
             <label
               key={preset.id}
-              className={`flex gap-3 rounded-sm border p-4 transition-colors has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-accent ${
-                checked ? 'border-accent bg-accent/5' : 'border-border hover:border-hl/20'
-              } ${busy ? 'cursor-not-allowed opacity-60' : 'cursor-pointer'}`}
+              data-selected={checked ? 'true' : undefined}
+              className={`flex gap-3 rounded-sm border p-4 transition-colors has-[:focus-visible]:ring-2 ${
+                applied ? 'has-[:focus-visible]:ring-accent' : 'has-[:focus-visible]:ring-hl/60'
+              } ${cardStateClass} ${busy ? 'cursor-not-allowed opacity-60' : 'cursor-pointer'}`}
             >
               <input
                 type="radio"
@@ -513,8 +536,26 @@ export default function PerformanceConfigCard() {
                 checked={checked}
                 onChange={() => void onSelectPreset(preset)}
                 disabled={busy}
-                className="mt-0.5 h-4 w-4 shrink-0 accent-accent cursor-pointer focus:outline-none disabled:cursor-not-allowed"
+                className="sr-only"
               />
+              <span
+                aria-hidden="true"
+                className={`mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full border-2 transition-colors ${
+                  checked
+                    ? applied
+                      ? 'border-accent bg-accent'
+                      : 'border-text-tertiary bg-transparent'
+                    : 'border-hl/25 bg-transparent'
+                }`}
+              >
+                {checked && (
+                  <span
+                    className={`h-1.5 w-1.5 rounded-full ${
+                      applied ? 'bg-accent-foreground' : 'bg-text-tertiary'
+                    }`}
+                  />
+                )}
+              </span>
               <span className="min-w-0 flex-1">
                 <span className="flex items-baseline justify-between gap-2">
                   <span className="text-sm font-medium text-text-primary">
@@ -552,7 +593,10 @@ export default function PerformanceConfigCard() {
       </div>
 
       {selectedVideoVariant && selectedRelease?.videoVariants && (
-        <div className="border-t border-hl/5 px-5 py-4">
+        <div
+          data-state={applied ? 'active' : 'inactive'}
+          className={`border-t border-hl/5 px-5 py-4 ${sectionTone}`}
+        >
           <span className="block text-sm font-medium text-text-primary">
             {t('performance.video.variant.label')}
           </span>
@@ -599,7 +643,10 @@ export default function PerformanceConfigCard() {
         </button>
 
         {advancedOpen && selected && selectedRelease && (
-          <div className="space-y-5 px-5 pb-5">
+          <div
+            data-state={applied ? 'active' : 'inactive'}
+            className={`space-y-5 px-5 pb-5 ${sectionTone}`}
+          >
             <VersionPicker
               versions={selected.versions}
               selected={trackedRelease && !pinned ? null : selectedVersion}
