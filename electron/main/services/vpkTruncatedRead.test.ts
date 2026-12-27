@@ -1,8 +1,8 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, promises as fsp, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { invalidateVpkParseCache, parseVpkDirectoriesAsync, parseVpkDirectory } from './vpk';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { invalidateVpkParseCache, parseVpkDirectoriesAsync, parseVpkDirectory, type VpkParseStats } from './vpk';
 import { parseVpksInWorkers } from './workers';
 
 /**
@@ -121,5 +121,42 @@ describe('VPK directory parsers reject truncated / premature-EOF reads', () => {
       { id: 'intact-large', vpkPath: intactPath, knownFileSize: valid.buffer.length },
     ]);
     expect(workerResults[0].paths).toEqual(syncPaths);
+  });
+
+  it('does not poison vpkParseCache on transient I/O errors or premature EOF', async () => {
+    const valid = buildLargeTreeVpk(2600);
+    const vpkPath = join(dir, 'transient_error_dir.vpk');
+    writeFileSync(vpkPath, valid.buffer);
+    const knownStats = new Map([[vpkPath, { mtimeMs: 12345, size: valid.buffer.length }]]);
+
+    // 1. Simulate a transient EBUSY error on open.
+    const openSpy = vi.spyOn(fsp, 'open').mockRejectedValueOnce(
+      Object.assign(new Error('resource busy'), { code: 'EBUSY' })
+    );
+    const first = await parseVpkDirectoriesAsync([vpkPath], { knownStats });
+    expect(first.get(vpkPath)).toBeNull();
+    openSpy.mockRestore();
+
+    // Subsequent read with the exact same stat fingerprint must retry and succeed.
+    const retryStats: VpkParseStats = { hits: 0, misses: 0 };
+    const second = await parseVpkDirectoriesAsync([vpkPath], { knownStats, stats: retryStats });
+    expect(second.get(vpkPath)).toHaveLength(valid.entryCount);
+    expect(retryStats).toEqual({ hits: 0, misses: 1 });
+
+    // Once parsed successfully, the next call hits the cache.
+    const warmStats: VpkParseStats = { hits: 0, misses: 0 };
+    const third = await parseVpkDirectoriesAsync([vpkPath], { knownStats, stats: warmStats });
+    expect(third.get(vpkPath)).toEqual(second.get(vpkPath));
+    expect(warmStats).toEqual({ hits: 1, misses: 0 });
+
+    // 2. Premature EOF with stale knownStats must also not poison the cache.
+    invalidateVpkParseCache();
+    writeFileSync(vpkPath, valid.buffer.subarray(0, 70 * 1024));
+    const eofRead = await parseVpkDirectoriesAsync([vpkPath], { knownStats });
+    expect(eofRead.get(vpkPath)).toBeNull();
+
+    writeFileSync(vpkPath, valid.buffer);
+    const recovered = await parseVpkDirectoriesAsync([vpkPath], { knownStats });
+    expect(recovered.get(vpkPath)).toHaveLength(valid.entryCount);
   });
 });

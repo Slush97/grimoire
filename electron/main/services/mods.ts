@@ -989,17 +989,25 @@ function pickEnableSlot(forbidden: Set<number>, preferred: Array<number | undefi
     throw new Error(ENABLE_LIMIT_MESSAGE);
 }
 
-// Exact (mtimeMs, size) captured during scanFolder, keyed weakly on the emitted
-// Mod object so downstream consumers like conflict detection can pass verified
-// file stats into parseVpkDirectoriesAsync without re-statting every VPK.
-const modStatSnapshots = new WeakMap<Mod, { mtimeMs: number; size: number }>();
+// Exact (mtimeMs, mtimeDateMs, size) captured during scanFolder, keyed weakly
+// on the emitted Mod object so downstream consumers like conflict detection can
+// pass verified file stats into parseVpkDirectoriesAsync without re-statting
+// every VPK, while matching Date.parse(mod.installedAt) via mtimeDateMs.
+export interface ModStatSnapshot {
+    mtimeMs: number;
+    mtimeDateMs: number;
+    size: number;
+}
 
-export function getModStatSnapshot(mod: Mod): { mtimeMs: number; size: number } | undefined {
+const modStatSnapshots = new WeakMap<Mod, ModStatSnapshot>();
+
+export function getModStatSnapshot(mod: Mod): ModStatSnapshot | undefined {
     return modStatSnapshots.get(mod);
 }
 
 interface ScanEntryCache {
     mtimeMs: number;
+    mtimeDateMs: number;
     size: number;
     enabled: boolean;
     id: string;
@@ -1060,7 +1068,9 @@ async function scanFolder(folder: string, enabled: boolean, diagnostics = false)
 
             const cached = !diagnostics ? scanEntryCache.get(fullPath) : undefined;
             let mod: Mod;
+            let mtimeDateMs: number;
             if (cached && cached.mtimeMs === stats.mtimeMs && cached.size === stats.size && cached.enabled === enabled) {
+                mtimeDateMs = cached.mtimeDateMs;
                 mod = {
                     id: cached.id,
                     name: cached.name,
@@ -1077,11 +1087,14 @@ async function scanFolder(folder: string, enabled: boolean, diagnostics = false)
                 const metaKey = metaKeyFor(fullPath);
                 const id = generateModId(metaKey);
                 const name = extractModName(entry);
-                const installedAt = stats.mtime.toISOString();
+                const mtime = stats.mtime;
+                mtimeDateMs = mtime.getTime();
+                const installedAt = mtime.toISOString();
                 if (!diagnostics) {
                     if (scanEntryCache.size > 4096) scanEntryCache.clear();
                     scanEntryCache.set(fullPath, {
                         mtimeMs: stats.mtimeMs,
+                        mtimeDateMs,
                         size: stats.size,
                         enabled,
                         id,
@@ -1104,7 +1117,7 @@ async function scanFolder(folder: string, enabled: boolean, diagnostics = false)
                 };
             }
 
-            modStatSnapshots.set(mod, { mtimeMs: stats.mtimeMs, size: stats.size });
+            modStatSnapshots.set(mod, { mtimeMs: stats.mtimeMs, mtimeDateMs, size: stats.size });
             return mod;
         } catch (err) {
             if (diagnostics) throw err;

@@ -111,6 +111,7 @@ function conflictFileIndex(sources: string[][]): ConflictFileIndex {
                 continue;
             }
             if (first === i) continue; // Duplicate within the same mod
+            if (first === -1) continue; // Ignored file
             let owners = ownersByFile.get(file);
             if (!owners) {
                 if (shouldIgnoreFile(file)) {
@@ -122,8 +123,6 @@ function conflictFileIndex(sources: string[][]): ConflictFileIndex {
                 ownersByFile.set(file, owners);
                 sharedModFlags[first] = 1;
                 sharedModFlags[i] = 1;
-            } else if (first === -1) {
-                continue;
             } else if (owners[owners.length - 1] !== i) {
                 owners.push(i);
                 sharedModFlags[i] = 1;
@@ -205,7 +204,7 @@ function fileConflictDetail(files: string[]): string {
 function modConflictIdentityFromMeta(
     mod: Mod,
     metadata: metadataService.ModMetadata | undefined,
-    knownMtimeMs?: number
+    knownMtimeDateMs?: number
 ): string {
     if (typeof metadata?.gameBananaId === 'number' && metadata.gameBananaId > 0) {
         if (typeof metadata.gameBananaFileId === 'number' && metadata.gameBananaFileId > 0) {
@@ -217,8 +216,8 @@ function modConflictIdentityFromMeta(
         return `gb:${metadata.gameBananaId}:mod`;
     }
 
-    if (knownMtimeMs !== undefined && Number.isFinite(knownMtimeMs)) {
-        return `local:${mod.size}:${Math.trunc(knownMtimeMs)}`;
+    if (knownMtimeDateMs !== undefined && Number.isFinite(knownMtimeDateMs)) {
+        return `local:${mod.size}:${knownMtimeDateMs}`;
     }
     const parsed = Date.parse(mod.installedAt);
     const installedStamp = Number.isFinite(parsed)
@@ -332,7 +331,7 @@ export async function detectConflicts(deadlockPath: string): Promise<ModConflict
     const enabledMods: Mod[] = [];
     const identityByIndex: string[] = [];
     const knownStats = new Map<string, { mtimeMs: number; size: number }>();
-    let readStatSnapshot: ((mod: Mod) => { mtimeMs: number; size: number } | undefined) | undefined;
+    let readStatSnapshot: ((mod: Mod) => modsService.ModStatSnapshot | undefined) | undefined;
     try {
         const fn = modsService.getModStatSnapshot;
         if (typeof fn === 'function') readStatSnapshot = fn;
@@ -345,7 +344,7 @@ export async function detectConflicts(deadlockPath: string): Promise<ModConflict
         if (meta?.lockerCosmetics || meta?.lockerSounds) continue;
         const st = readStatSnapshot?.(m);
         enabledMods.push(m);
-        identityByIndex.push(modConflictIdentityFromMeta(m, meta, st?.mtimeMs));
+        identityByIndex.push(modConflictIdentityFromMeta(m, meta, st?.mtimeDateMs));
         if (st) knownStats.set(m.path, st);
     }
 

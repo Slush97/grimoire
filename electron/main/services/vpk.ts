@@ -97,7 +97,7 @@ function releaseAsyncReadBuffer(buf: Buffer): void {
 interface VpkCacheEntry {
     mtimeMs: number;
     size: number;
-    paths: string[] | null;
+    paths: string[];
 }
 const vpkParseCache = new Map<string, VpkCacheEntry>();
 
@@ -158,7 +158,9 @@ export function parseVpkDirectoryCached(vpkPath: string, stats?: VpkParseStats):
 
     if (stats) stats.misses++;
     const paths = parseVpkDirectory(vpkPath);
-    vpkParseCache.set(vpkPath, { mtimeMs: stat.mtimeMs, size: stat.size, paths });
+    if (paths !== null) {
+        vpkParseCache.set(vpkPath, { mtimeMs: stat.mtimeMs, size: stat.size, paths });
+    }
     return paths;
 }
 
@@ -235,14 +237,16 @@ export async function parseVpkDirectoriesAsync(
             pending.push(promise.then((paths) => { results.set(vpkPath, paths); }));
         }
 
-        // Settle one path: optionally cache (only when no invalidation happened
-        // since dispatch), then release waiters.
+        // Settle one path: cache successful parses (only when no invalidation
+        // happened since dispatch) so transient I/O errors or premature EOF
+        // never poison the cache, then release waiters.
         const finish = (
             vpkPath: string,
             paths: string[] | null,
             fileStat?: { mtimeMs: number; size: number }
         ): void => {
             if (
+                paths !== null &&
                 fileStat &&
                 globalEpoch === globalEpochAtDispatch &&
                 (cacheEpochs.get(vpkPath) ?? 0) === epochsAtDispatch.get(vpkPath)

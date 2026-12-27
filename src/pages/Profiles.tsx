@@ -466,11 +466,9 @@ export default function Profiles() {
 
   const handleReorderProfiles = async (orderedIds: string[]) => {
     // Move the card at once: waiting for the save would snap it back first.
-    setProfiles((current) => {
-      const next = applyProfileOrder(current, orderedIds);
-      useProfilesStore.getState().setProfiles(next);
-      return next;
-    });
+    const next = applyProfileOrder(profiles, orderedIds);
+    setProfiles(next);
+    useProfilesStore.getState().setProfiles(next);
     try {
       await reorderProfiles(orderedIds);
     } catch (err) {
