@@ -6,6 +6,7 @@ import { promises as fs } from 'node:fs';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import type { KVObject } from '../../../src/lib/particles/kv';
+import { particleFormatName } from '../../../src/lib/particles/upgrade';
 import { readVpkEntryBytes, vpkHasEntry } from './vpk';
 
 export interface VpkmergeRunner {
@@ -43,8 +44,20 @@ export class PackageStack {
         return bytes;
     }
 
-    /** The KV3 DATA block of `entry` as JSON, or null when no package has it. */
-    async decode(entry: string): Promise<KVObject | null> {
+    /** Charge bounded graph walks for the compiled bytes before expanding pose blobs into JSON. */
+    async decode(entry: string, budget?: { remainingBytes: number }): Promise<KVObject | null> {
+        if (budget) {
+            if (budget.remainingBytes <= 0) return null;
+            const bytes = this.read(entry);
+            if (!bytes) return null;
+            if (bytes.length > budget.remainingBytes) {
+                budget.remainingBytes = 0;
+                return null;
+            }
+            budget.remainingBytes -= bytes.length;
+            // Reuse the bytes already read instead of reopening a package for every graph/clip.
+            if (this.scratchDir) return this.decodeLoose(bytes);
+        }
         const owner = this.owner(entry);
         return owner ? JSON.parse(await this.vpkmerge.stdout(['soundevents', entry, '--from-vpk', owner])) as KVObject : null;
     }
@@ -61,7 +74,7 @@ export class PackageStack {
         return this.mipSupport;
     }
 
-    /** The DATA block of `entry` and its stored KV3 format name (null when unknown or unsupported). */
+    /** Stored KV3 name, raw GUID for unknown names, or null when the CLI reports neither. */
     async decodeWithFormat(entry: string): Promise<{ data: KVObject; format: string | null } | null> {
         const owner = this.owner(entry);
         if (!owner) return null;
@@ -69,13 +82,14 @@ export class PackageStack {
             return { data: JSON.parse(await this.vpkmerge.stdout(['soundevents', entry, '--from-vpk', owner])) as KVObject, format: null };
         }
         const wrapped = JSON.parse(await this.vpkmerge.stdout(['soundevents', entry, '--from-vpk', owner, '--with-format'])) as {
-            format?: { name?: string | null };
+            format?: { name?: string | null; guid?: string | null };
             data: KVObject;
         };
-        return { data: wrapped.data, format: typeof wrapped.format?.name === 'string' ? wrapped.format.name : null };
+        const format = wrapped.format?.name ?? wrapped.format?.guid;
+        return { data: wrapped.data, format: particleFormatName(typeof format === 'string' ? format : null) };
     }
 
-    /** Decodes a loose single-block resource (a block of a larger resource re-wrapped as DATA). */
+    /** Decodes a compiled resource or a block re-wrapped as DATA in a temporary file. */
     async decodeLoose(resource: Buffer): Promise<KVObject> {
         await fs.mkdir(this.scratchDir, { recursive: true });
         const file = join(this.scratchDir, `block-${this.looseId}-${this.looseCounter++}.vsndevts_c`);

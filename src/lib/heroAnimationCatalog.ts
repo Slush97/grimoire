@@ -1,3 +1,5 @@
+export type HeroAnimationMotion = 'animated' | 'held' | 'root-driven' | 'event-bearing';
+
 export interface HeroAnimationInfo {
   name: string;
   frameCount: number;
@@ -11,6 +13,9 @@ export interface HeroAnimationInfo {
   requiresBase?: boolean;
   transition?: boolean;
   rootMotion?: boolean;
+  /** Absent when the compiled track table is unavailable or inconclusive. */
+  motion?: HeroAnimationMotion;
+  hasEvents?: boolean;
   standalone?: boolean;
   showcase?: HeroShowcaseAnimation;
 }
@@ -33,11 +38,46 @@ export function heroShowcaseAnimation(clip: { userData?: Record<string, unknown>
     ...('speed' in value && typeof value.speed === 'number' ? { speed: value.speed } : {}) };
 }
 
+interface PreviewClip {
+  name: string;
+  motion?: HeroAnimationMotion;
+  userData?: Record<string, unknown>;
+  tracks?: readonly { times: ArrayLike<number>; values: ArrayLike<number> }[];
+}
+
+/** GLBs from older exporters lack the NM track flags. Compare actual samples
+ * only when deciding whether to replace the proposed default. */
+function previewMotion(clip: PreviewClip): HeroAnimationMotion | undefined {
+  if (clip.motion) return clip.motion;
+  if (!clip.tracks?.length) return undefined;
+  for (const { times, values } of clip.tracks) {
+    const width = values.length / times.length;
+    if (!Number.isInteger(width) || width <= 0) return undefined;
+    for (let i = width; i < values.length; i++) {
+      if (Math.abs(values[i] - values[i % width]) > 1e-6) return 'animated';
+    }
+  }
+  return 'held';
+}
+
+function isIdle(name: string, heroName?: string): boolean {
+  const action = heroAnimationRecipe(name, heroName)?.action;
+  return action === 'idle' || action === 'relaxedIdle';
+}
+
+function isMovingIdle(clip: PreviewClip, heroName?: string): boolean {
+  // Some reviewed hero recipes group a historically still standing idle with
+  // a hero pose. A replacement can supply actual motion under that same name.
+  return (isIdle(clip.name, heroName) || STANDING_IDLE.some(name => name === clip.name)) && previewMotion(clip) === 'animated';
+}
+
 /** The export marks a standing idle as the default when the graph pose is staged. */
-export function preferredHeroAnimation<T extends { name: string; userData?: Record<string, unknown> }>(clips: readonly T[], heroName?: string): T | undefined {
-  return clips.find(clip => clip.userData?.grimoireDefault === true)
+export function preferredHeroAnimation<T extends PreviewClip>(clips: readonly T[], heroName?: string): T | undefined {
+  const preferred = clips.find(clip => clip.userData?.grimoireDefault === true)
     ?? clips.find(clip => heroShowcaseAnimation(clip))
     ?? clips.find(clip => clip.name === preferredHeroAnimationName(clips.map(c => c.name), heroName));
+  if (!preferred || previewMotion(preferred) !== 'held') return preferred;
+  return clips.find(clip => clip !== preferred && isMovingIdle(clip, heroName)) ?? preferred;
 }
 
 export function heroAnimationPlayback(clip: { name: string; userData?: Record<string, unknown> }, heroName?: string): 'loop' | 'hold' {
@@ -161,13 +201,22 @@ export function selectHeroAnimations(clips: readonly HeroAnimationInfo[], heroNa
     if (selected.length >= 8 || selected.some((c) => c.name === clip.name) || frames + clip.frameCount > 10000) continue;
     selected.push(clip); frames += clip.frameCount;
   }
+  // Keep an authored hold available for inspection, but start on a moving idle
+  // when one fits the same export budget. Never substitute a gameplay action.
+  if (selected[0]?.motion === 'held') {
+    const idle = selected.find(c => isMovingIdle(c, heroName))
+      ?? safe.find(c => isMovingIdle(c, heroName) && selected.length < 8 && frames + c.frameCount <= 10000);
+    if (idle) return [idle, ...selected.filter(c => c !== idle)];
+  }
   return selected;
 }
 
 /** The standing idle exported beside a graph default, if any. */
 export function showcaseFallback<T extends HeroAnimationInfo>(clips: readonly T[], heroName?: string): T | undefined {
-  return clips.find((clip) => !clip.showcase
-    && ['idle', 'relaxedIdle'].includes(heroAnimationRecipe(clip.name, heroName)?.action ?? ''));
+  // The exporter prunes a fallback when the graph pose passes the floor check.
+  // A moving idle paired with a known hold must survive that check.
+  if (clips.some(c => c.showcase && c.motion === 'held') && clips[0]?.motion === 'animated') return undefined;
+  return clips.find(clip => !clip.showcase && isIdle(clip.name, heroName));
 }
 
 export function preferredHeroAnimationName(names: readonly string[], heroName?: string): string | undefined {

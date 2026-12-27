@@ -19,6 +19,7 @@ import { type KVObject, type KVValue, getArray, getString, isCollection } from '
 import { type ParticleMaterialData, type SerializedModelMesh, particleResourceKey, readParticleMaterial, serializeModelMesh } from '../../../src/lib/particles/render/particleModels';
 import { readParticleTextureInfo } from '../../../src/lib/particles/render/sheet';
 import { type SerializedSnapshot, readSnapshotResource, serializeSnapshot } from '../../../src/lib/particles/snapshotResource';
+import { particleFormatName } from '../../../src/lib/particles/upgrade';
 import type { AmbientDiscovery } from './heroAmbientDiscovery';
 import type { PackageStack, VpkmergeRunner } from './heroParticleSources';
 import { exportParticleModelMesh } from './particleMeshExport';
@@ -125,7 +126,10 @@ export interface ExportBundleOptions {
     actors?: Record<string, string>;
 }
 
-export async function exportParticleBundle(stack: PackageStack, discovery: AmbientDiscovery, options: ExportBundleOptions): Promise<ParticleBundle> {
+/** Retain event provenance for callers inspecting a freshly exported animation bundle. */
+type DiscoveredParticleBundle = Omit<ParticleBundle, 'effects'> & Pick<AmbientDiscovery, 'effects'>;
+
+export async function exportParticleBundle(stack: PackageStack, discovery: AmbientDiscovery, options: ExportBundleOptions): Promise<DiscoveredParticleBundle> {
     const diagnostics: BundleDiagnostic[] = discovery.notes.map((message) => ({ kind: 'discovery', message }));
     const systems: Record<string, BundleSystem> = {};
     const snapshots: Record<string, SerializedSnapshot> = {};
@@ -191,14 +195,14 @@ export async function exportParticleBundle(stack: PackageStack, discovery: Ambie
                 diagnostics.push({ kind: 'missing-system', message: `${path} is not a particle system definition.` });
                 continue;
             }
-            systems[path] = { data: decoded.data, format: decoded.format };
+            systems[path] = { data: decoded.data, format: particleFormatName(decoded.format) };
 
             for (const child of (getArray(decoded.data, 'm_Children') ?? []).filter(isCollection)) {
                 const ref = getString(child, 'm_ChildRef');
                 if (ref) next.push({ path: bundleSystemKey(ref), depth: depth + 1 });
             }
 
-            const snapshotPath = getString(decoded.data, 'm_hSnapshot')?.replace(/\\/g, '/');
+            const snapshotPath = getString(decoded.data, 'm_hSnapshot')?.replace(/\\/g, '/').replace(/_c$/, '');
             if (snapshotPath && !(snapshotPath in snapshots) && !snapshotPaths.has(snapshotPath)) {
                 if (!SNAPSHOT_PATH.test(snapshotPath) || snapshotPath.includes('..')) {
                     diagnostics.push({ kind: 'missing-snapshot', message: `${path} names an invalid snapshot path.` });
@@ -317,7 +321,7 @@ export async function exportParticleBundle(stack: PackageStack, discovery: Ambie
     const { model, attachments } = result.value;
     const actors = await actorsReady;
     if ('error' in actors) throw actors.error;
-    const bundle: ParticleBundle = {
+    const bundle: DiscoveredParticleBundle = {
         version: PARTICLE_BUNDLE_VERSION,
         hero: options.hero,
         modelEntry: discovery.modelEntry,

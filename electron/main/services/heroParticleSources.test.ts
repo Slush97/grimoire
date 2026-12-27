@@ -3,6 +3,28 @@ import { join } from 'node:path';
 import { expect, it } from 'vitest';
 import { PackageStack, type VpkmergeRunner } from './heroParticleSources';
 
+it.each([
+    [null, 'c726819c-1f3b-4d66-8945-f1bf0f03be4e', 'vpcf67'],
+    [null, 'future-guid', 'future-guid'],
+    ['vpcf68', 'future-guid', 'vpcf68'],
+    [null, null, null],
+])('decodes the stored format %s with GUID %s', async (name, guid, expected) => {
+    const stack = new PackageStack([], {
+        stdout: async (args) => args.includes('--help') ? '--with-format' : JSON.stringify({ format: { name, guid }, data: { x: 1 } }),
+    }, '');
+    stack.owner = () => 'pak01_dir.vpk';
+    expect(await stack.decodeWithFormat('particles/test.vpcf_c')).toEqual({ format: expected, data: { x: 1 } });
+});
+
+it('reserves compiled bytes before launching concurrent graph decodes', async () => {
+    const stack = new PackageStack([], { stdout: async () => '{}' }, '');
+    stack.read = () => Buffer.alloc(4);
+    stack.owner = () => 'pak01_dir.vpk';
+    const budget = { remainingBytes: 7 };
+    expect(await Promise.all([stack.decode('a', budget), stack.decode('b', budget)])).toEqual([{}, null]);
+    expect(budget.remainingBytes).toBe(0);
+});
+
 it('keeps embedded block files distinct across concurrent stacks in one process', async () => {
     const root = join(process.cwd(), '.codex-run');
     await fs.mkdir(root, { recursive: true });

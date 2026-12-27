@@ -4,6 +4,31 @@ import { heroAnimationPlayback, heroAnimationRecipe, heroShowcaseAnimation, isSt
 const clip = (name: string, extra: Partial<HeroAnimationInfo> = {}): HeroAnimationInfo => ({ name, frameCount: 61, fps: 30, durationSeconds: 2, looping: true, default: false, ...extra });
 
 describe('whole hero showcase actions', () => {
+  it('retains a held showcase but prefers a proven animated idle, including after export', () => {
+    const showcase = { graph: 'ui.vnmgraph_c', state: 'heroSelect', playback: 'hold' } as const;
+    const held = clip('ui_hero_select', { motion: 'held', showcase });
+    const idle = clip('weapon_stand_idle', { motion: 'animated' });
+    const selected = selectHeroAnimations([held, idle], 'Yamato');
+    expect(selected).toEqual([idle, held]);
+    expect(showcaseFallback(selected, 'Yamato')).toBeUndefined();
+    expect(preferredHeroAnimation(selected, 'Yamato')).toBe(idle);
+    const loaded = [
+      { name: held.name, userData: { grimoireShowcase: showcase }, tracks: [{ times: [0, 0.3], values: [1, 2, 3, 1, 2, 3] }] },
+      { name: idle.name, tracks: [{ times: [0, 0.3], values: [1, 2, 3, 1, 3, 3] }] },
+    ];
+    expect(preferredHeroAnimation(loaded, 'Yamato')).toBe(loaded[1]);
+    expect(preferredHeroAnimation(loaded.slice(0, 1), 'Yamato')).toBe(loaded[0]);
+    const replacement = clip('primary_stand_idle', { motion: 'animated' });
+    expect(selectHeroAnimations([held, replacement], 'Yamato')).toEqual([replacement, held]);
+  });
+  it('keeps event-bearing stills and does not promote a reload or unsafe idle over a hold', () => {
+    const held = clip('ui_hero_select', { motion: 'held' });
+    const reload = clip('primary_stand_reload', { motion: 'event-bearing', hasEvents: true });
+    const idle = clip('weapon_stand_idle', { motion: 'animated', additive: true });
+    expect(selectHeroAnimations([held, reload, idle], 'Yamato')).toEqual([held, reload]);
+    expect(selectHeroAnimations([held, { ...reload, motion: 'animated' }], 'Yamato')[0]).toBe(held);
+    expect(selectHeroAnimations([{ ...held, motion: 'event-bearing', hasEvents: true }, { ...idle, additive: false }], 'Yamato')[0]?.name).toBe(held.name);
+  });
   it('preserves graph defaults and playback through animation extras while keeping secondary actions', () => {
     const showcase = { graph: 'ui.vnmgraph_c', state: 'shop', playback: 'loop' } as const;
     const clips = [clip('primary_stand_idle'), clip('primary_airdash'), clip('melee_hit'), clip('new_shop', { showcase })];
