@@ -30,6 +30,8 @@ export interface DownloadTransferOptions {
     agent?: Agent;
     /** Reconnect a resumable transfer whose connection gets throttled. False disables it. */
     throttleReconnect?: ThrottleReconnectOptions | false;
+    /** Monotonic clock in ms for transfer speed windows. Defaults to performance.now. */
+    now?: () => number;
 }
 
 export interface ThrottleReconnectOptions {
@@ -41,6 +43,12 @@ export interface ThrottleReconnectOptions {
     /** Consecutive slow windows before reconnecting. */
     slowWindows: number;
     maxReconnects: number;
+    /** Skip reconnecting when at most this many bytes remain in the response. */
+    minRemainingBytes?: number;
+    /** Skip reconnecting when the remaining bytes can finish within this duration at current speed. */
+    minRemainingMs?: number;
+    /** Stop reconnecting on a server after this many consecutive reconnects fail to recover speed. */
+    maxConsecutiveNonRecoveries?: number;
 }
 
 // GameBanana mirrors throttle each connection after a burst (measured: 44 MB/s
@@ -52,7 +60,21 @@ const DEFAULT_THROTTLE_RECONNECT: ThrottleReconnectOptions = {
     slowRatio: 0.25,
     slowWindows: 3,
     maxReconnects: 20,
+    minRemainingBytes: 2 * 1024 * 1024,
+    minRemainingMs: 2_000,
+    maxConsecutiveNonRecoveries: 2,
 };
+
+interface ThrottleState {
+    /** Highest observed window speed across connections to this server. */
+    peakBytesPerSecond: number;
+    /** True when the current connection was opened by a throttle reconnect. */
+    isReconnect: boolean;
+    /** Consecutive throttle reconnects on this server that never recovered speed. */
+    consecutiveNonRecoveries: number;
+    /** Set once consecutiveNonRecoveries hits the circuit-breaker limit. */
+    tripped: boolean;
+}
 
 const DEFAULT_MIRROR_CONNECTION_TIMEOUT_MS = 10_000;
 
@@ -350,8 +372,15 @@ async function consumeResponse(
     signal?: AbortSignal,
     throttle?: ThrottleReconnectOptions,
     // Shared by every connection to one server: a later connection can start
-    // already throttled, so its own peak would hide the slowdown.
-    peak = { bytesPerSecond: 0 },
+    // already throttled, so its own peak would hide the slowdown, and repeated
+    // non-recovering reconnects must trip a per-server circuit breaker.
+    throttleState: ThrottleState = {
+        peakBytesPerSecond: 0,
+        isReconnect: false,
+        consecutiveNonRecoveries: 0,
+        tripped: false,
+    },
+    now: () => number = () => performance.now(),
 ): Promise<void> {
     let file: FileHandle;
     try {
@@ -384,9 +413,10 @@ async function consumeResponse(
     armStallTimer();
     let transferError: Error | undefined;
     let closeError: unknown;
-    let windowStart = Date.now();
+    let windowStart = now();
     let windowBytes = 0;
     let slowWindows = 0;
+    let recoveredOnThisAttempt = !throttleState.isReconnect;
     try {
         for await (const value of response) {
             if (signal?.aborted) throw cancellationError();
@@ -395,21 +425,53 @@ async function consumeResponse(
             await writeAll(file, chunk);
             received += chunk.length;
             onProgress(startingOffset + received, total ?? 0);
-            if (!throttle) continue;
+            if (!throttle || throttleState.tripped) continue;
             windowBytes += chunk.length;
-            const now = Date.now();
-            if (now - windowStart < throttle.windowMs) continue;
-            const bytesPerSecond = (windowBytes * 1_000) / (now - windowStart);
-            peak.bytesPerSecond = Math.max(peak.bytesPerSecond, bytesPerSecond);
-            slowWindows = peak.bytesPerSecond >= throttle.minPeakBytesPerSecond
-                && bytesPerSecond < peak.bytesPerSecond * throttle.slowRatio
-                ? slowWindows + 1
-                : 0;
+            const currentTime = now();
+            const elapsedMs = currentTime - windowStart;
+            if (elapsedMs <= 0 || elapsedMs < throttle.windowMs) continue;
+            const bytesPerSecond = (windowBytes * 1_000) / elapsedMs;
+            throttleState.peakBytesPerSecond = Math.max(throttleState.peakBytesPerSecond, bytesPerSecond);
+            const isSlow = throttleState.peakBytesPerSecond >= throttle.minPeakBytesPerSecond
+                && bytesPerSecond < throttleState.peakBytesPerSecond * throttle.slowRatio;
+            if (isSlow) {
+                slowWindows += 1;
+            } else {
+                slowWindows = 0;
+                if (throttleState.isReconnect && throttleState.peakBytesPerSecond >= throttle.minPeakBytesPerSecond) {
+                    recoveredOnThisAttempt = true;
+                    throttleState.consecutiveNonRecoveries = 0;
+                }
+            }
+            windowStart = currentTime;
+            windowBytes = 0;
             if (slowWindows >= throttle.slowWindows) {
+                const remainingBytes = expectedResponseBytes !== undefined
+                    ? expectedResponseBytes - received
+                    : undefined;
+                const minRemainingBytes = throttle.minRemainingBytes ?? DEFAULT_THROTTLE_RECONNECT.minRemainingBytes!;
+                const minRemainingMs = throttle.minRemainingMs ?? DEFAULT_THROTTLE_RECONNECT.minRemainingMs!;
+                const finishableSoon = remainingBytes !== undefined && (
+                    remainingBytes <= 0
+                    || remainingBytes <= minRemainingBytes
+                    || (bytesPerSecond > 0 && (remainingBytes * 1_000) / bytesPerSecond <= minRemainingMs)
+                );
+                if (finishableSoon) {
+                    slowWindows = 0;
+                    continue;
+                }
+                if (!recoveredOnThisAttempt) {
+                    throttleState.consecutiveNonRecoveries += 1;
+                    const maxNonRecoveries = throttle.maxConsecutiveNonRecoveries
+                        ?? DEFAULT_THROTTLE_RECONNECT.maxConsecutiveNonRecoveries!;
+                    if (throttleState.consecutiveNonRecoveries >= maxNonRecoveries) {
+                        throttleState.tripped = true;
+                        slowWindows = 0;
+                        continue;
+                    }
+                }
                 throw new ThrottledConnectionError('Download connection was throttled; reconnecting');
             }
-            windowStart = now;
-            windowBytes = 0;
         }
         if (signal?.aborted) throw cancellationError();
         if (!response.readableEnded) {
@@ -446,7 +508,7 @@ async function attemptCandidate(
     state: DownloadTransferCheckpoint,
     options: Pick<DownloadTransferOptions,
         'onProgress' | 'onResponseFilename' | 'connectionTimeoutMs' | 'stallTimeoutMs' | 'signal' |
-        'resolveRedirectCandidates' | 'agent' | 'throttleReconnect'> & { throttlePeak?: { bytesPerSecond: number } },
+        'resolveRedirectCandidates' | 'agent' | 'throttleReconnect' | 'now'> & { throttleState?: ThrottleState },
     onAccepted?: () => void,
 ): Promise<void> {
     const offset = await fileSize(destinationPath);
@@ -514,8 +576,12 @@ async function attemptCandidate(
     if (mode === 'a') state.validator = state.validator ?? responseValidator(response.headers);
     onAccepted?.();
     // Reconnecting resumes with Range, so it needs a validator, and never
-    // follows a response where the server already ignored the Range.
-    const throttle = options.throttleReconnect && state.validator && (mode === 'a' || offset === 0)
+    // follows a response where the server already ignored Range or advertised
+    // that it does not accept range requests.
+    const acceptRangesNone = response.headers['accept-ranges']?.trim().toLowerCase() === 'none';
+    const throttle = options.throttleReconnect
+        && state.validator
+        && (mode === 'a' || (offset === 0 && !acceptRangesNone))
         ? options.throttleReconnect
         : undefined;
     await consumeResponse(
@@ -529,7 +595,8 @@ async function attemptCandidate(
         options.onProgress,
         options.signal,
         throttle,
-        options.throttlePeak,
+        options.throttleState,
+        options.now,
     );
 
     const completedSize = await fileSize(destinationPath);
@@ -608,7 +675,13 @@ export async function downloadTransfer(options: DownloadTransferOptions): Promis
             // One bounded retry lets a candidate that cannot safely resume use
             // a clean full request instead of being skipped outright. A throttled
             // connection resumes on the same server, a bounded number of times.
-            const throttlePeak = { bytesPerSecond: 0 };
+            const throttleState: ThrottleState = {
+                peakBytesPerSecond: 0,
+                isReconnect: false,
+                consecutiveNonRecoveries: 0,
+                tripped: false,
+            };
+            let selectedEmitted = previousServer === undefined;
             for (let safeRestarts = 0, reconnects = 0; ;) {
                 try {
                     await attemptCandidate(url, destinationPath, state, {
@@ -616,11 +689,13 @@ export async function downloadTransfer(options: DownloadTransferOptions): Promis
                         signal: interruptedSignal,
                         connectionTimeoutMs: candidateConnectionTimeoutMs,
                         stallTimeoutMs,
-                        throttlePeak,
-                        throttleReconnect: reconnects < (throttleReconnect ? throttleReconnect.maxReconnects : 0)
+                        throttleState,
+                        throttleReconnect: !throttleState.tripped
+                            && reconnects < (throttleReconnect ? throttleReconnect.maxReconnects : 0)
                             ? throttleReconnect
                             : false,
-                    }, previousServer === undefined ? undefined : () => {
+                    }, selectedEmitted ? undefined : () => {
+                        selectedEmitted = true;
                         onServerStatus?.({ phase: 'selected', server });
                     });
                     return;
@@ -628,9 +703,11 @@ export async function downloadTransfer(options: DownloadTransferOptions): Promis
                     if (error instanceof ThrottledConnectionError) {
                         await checkInterruption();
                         reconnects += 1;
+                        throttleState.isReconnect = true;
                         continue;
                     }
                     if (!(error instanceof RestartTransferError) || safeRestarts++ > 0) throw error;
+                    throttleState.isReconnect = false;
                     await removePartial(destinationPath).catch((cleanupError) => {
                         throw new FatalDiskError(cleanupError);
                     });
