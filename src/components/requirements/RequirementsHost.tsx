@@ -1,11 +1,12 @@
-import { useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router-dom';
 import { ArrowLeft, ExternalLink, Power, PowerOff, X } from 'lucide-react';
 import { Modal, ModalBody, ModalFooter } from '../common/Modal';
 import { Button, CheckboxMark, IconButton, ModalHeader } from '../common/ui';
-import ModDetailsModal from '../ModDetailsModal';
 import { RequirementIdentity, RequirementsPanel, RequirementTypeTag } from './RequirementsPanel';
+
+const ModDetailsModal = lazy(() => import('../ModDetailsModal'));
 import { useAppStore } from '../../stores/appStore';
 import { checkQuickInstallRequirements, useRequirementsStore, type RequirementToggleChoice, type RequirementToggleReview } from '../../stores/requirementsStore';
 import { getModDetails, downloadMod } from '../../lib/api';
@@ -202,7 +203,7 @@ export function RequirementsHost() {
       <ModalBody><h2 id="requirement-other-game" className="font-reaver text-2xl">{details.name}</h2><p className="mt-3 text-sm text-text-secondary">{t('requirements.otherGame')}</p></ModalBody>
       <ModalFooter><Button onClick={close}>{t('requirements.back')}</Button><Button onClick={() => window.open(`https://gamebanana.com/${target.section === 'Sound' ? 'sounds' : target.section === 'Wip' ? 'wips' : 'mods'}/${target.id}`, '_blank', 'noopener,noreferrer')}>{t('requirements.gamebanana')}</Button></ModalFooter>
     </Modal>;
-    return <ModDetailsModal key={targetKey} mod={details} section={target.section} installed={installed.length > 0}
+    return <Suspense fallback={null}><ModDetailsModal key={targetKey} mod={details} section={target.section} installed={installed.length > 0}
       installedFileIds={new Set(installed.flatMap(mod => mod.gameBananaFileId ? [mod.gameBananaFileId] : []))}
       activeFileIds={new Set(installed.filter(mod => mod.enabled).flatMap(mod => mod.gameBananaFileId ? [mod.gameBananaFileId] : []))}
       hideNsfwPreviews={shouldBlurNsfw(settings)} requirementsLayer onBack={close} onClose={close}
@@ -212,7 +213,7 @@ export function RequirementsHost() {
           await downloadMod(target.id, fileId, fileName, target.section, details.category?.id, details.name);
           await useAppStore.getState().loadMods({ force: true });
         } catch (error) { showToast(String(error), { tone: 'error' }); }
-      }} />;
+      }} /></Suspense>;
   }
   if (toggleReview) return <RequirementToggleDialog key={toggleReview.key + toggleReview.mode} review={toggleReview} />;
   if (!review) return null;

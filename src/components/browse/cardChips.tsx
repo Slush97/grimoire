@@ -16,11 +16,11 @@ function readableChipTone(tone: BrowseReadableChipTone = 'neutral', onImage = fa
   if (onImage) {
     switch (tone) {
       case 'accent':
-        return 'border-accent/40 bg-black/55 text-accent backdrop-blur-sm';
+        return 'border-accent/40 bg-black/75 text-accent';
       case 'danger':
-        return 'border-state-danger/45 bg-black/55 text-state-danger backdrop-blur-sm';
+        return 'border-state-danger/45 bg-black/75 text-state-danger';
       default:
-        return 'border-hl/20 bg-black/55 text-white/90 backdrop-blur-sm';
+        return 'border-hl/20 bg-black/75 text-white/90';
     }
   }
   switch (tone) {
@@ -109,7 +109,7 @@ function BrowseReadableChipOverflow({ chips, onImage }: { chips: BrowseReadableC
         }}
         className={`inline-flex h-6 shrink-0 items-center rounded-sm border px-2 text-2xs font-medium leading-none cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/60 ${
           onImage
-            ? 'border-hl/20 bg-black/55 text-white/90 backdrop-blur-sm'
+            ? 'border-hl/20 bg-black/75 text-white/90'
             : 'border-hl/[0.1] bg-hl/[0.04] text-text-secondary'
         }`}
       >

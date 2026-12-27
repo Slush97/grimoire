@@ -49,16 +49,25 @@ export function FloatingPanelArea({ viewport, topBoundary, inset = 0, children }
       setBounds(current => current?.x === next.x && current.y === next.y
         && current.width === next.width && current.height === next.height ? current : next);
     };
+    const ancestorSet = new Set<EventTarget>(ancestors.slice(1));
+    const onScroll = (event: Event) => {
+      const target = event.target;
+      // Scrolling inside the viewport cannot move the viewport's own outer bounds.
+      // Only react when an ancestor of viewport (or the document/window) scrolls.
+      if (target === window || target === document || (target !== null && ancestorSet.has(target))) {
+        measure();
+      }
+    };
     const observer = new ResizeObserver(measure);
     ancestors.forEach(element => observer.observe(element));
     if (topBoundary) observer.observe(topBoundary);
     measure();
     window.addEventListener('resize', measure);
-    window.addEventListener('scroll', measure, true);
+    window.addEventListener('scroll', onScroll, true);
     return () => {
       observer.disconnect();
       window.removeEventListener('resize', measure);
-      window.removeEventListener('scroll', measure, true);
+      window.removeEventListener('scroll', onScroll, true);
     };
   }, [viewport, topBoundary, inset]);
 

@@ -2,6 +2,7 @@ import ShufflePool from '../components/locker/ShufflePool';
 import { lazy, memo, Suspense, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ComponentType, type SVGProps } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
+import type { TFunction } from 'i18next';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { ArrowDownToLine, ArrowLeft, ArrowUpToLine, Box, ChevronDown, ChevronsDownUp, ChevronsUpDown, ExternalLink, Filter, Ghost, Images, Layers, Music, Palette, Shield, Shirt, Shuffle, Sparkles, Star, Trash2 } from 'lucide-react';
 import { useAppStore } from '../stores/appStore';
@@ -10,8 +11,11 @@ import { useShallow } from 'zustand/react/shallow';
 import {
   getGamebananaCategories,
   getHeroColorSupport,
-  getLockerOverview,
 } from '../lib/api';
+import { useLockerOverviewStore } from '../stores/lockerOverviewStore';
+import { getPendingDownloadCompletions } from '../lib/downloadActivity';
+import { VirtualizedGlobalModGrid } from '../components/locker/VirtualizedGlobalModGrid';
+import { getLockerLibraryIndex } from '../components/locker/lockerLibraryIndex';
 import { getActiveDeadlockPath, shouldBlurNsfw } from '../lib/appSettings';
 import { generalPropModel } from '../lib/categoryPaths';
 import { modRestoreKey } from '../lib/soloRestore';
@@ -41,7 +45,7 @@ const SoulContainerImportModal = lazy(() => import('../components/locker/SoulCon
 const SpiritUrnImportModal = lazy(() => import('../components/locker/SpiritUrnImportModal'));
 import AudioPreviewPlayer from '../components/AudioPreviewPlayer';
 import type { GameBananaCategoryNode } from '../types/gamebanana';
-import type { GlobalModType, LockerOverview, Mod } from '../types/mod';
+import type { GlobalModType, Mod } from '../types/mod';
 import { ViewModeToggle, EmptyState, ConfirmModal } from '../components/common/PageComponents';
 import { Button, ToggleIndicator } from '../components/common/ui';
 import { Skeleton } from '../components/common/Skeleton';
@@ -59,12 +63,8 @@ import {
   getHeroNamePath,
   getHeroRenderPath,
   getHeroWikiUrl,
-  groupGlobalMods,
   groupLockerSkins,
-  groupModsByCategory,
   heroListMissesRoster,
-  isLockerManagedMod,
-  isLockerManagedSound,
   isPropContainerType,
   modLoadOrder,
   readStoredFavorites,
@@ -73,7 +73,6 @@ import {
   type HeroCategory,
 } from '../lib/lockerUtils';
 import {
-  getManualOnlyShuffleKeys,
   shuffleExclusionKey,
   shuffleGroupKind,
   shufflePoolKey,
@@ -121,30 +120,12 @@ function useOverlayExit<T>(value: T | null): { item: T | null; closing: boolean 
 
 let lockerPageScrollTop = 0;
 let lockerCategoriesCache: GameBananaCategoryNode[] | null = null;
+const heroColorSupportCache = new Map<string, boolean>();
 const lockerLoadedImageUrls = new Set<string>();
-const lockerLoadingImageUrls = new Set<string>();
-const lockerImageListeners = new Set<() => void>();
 
 function rememberLockerImageLoaded(src: string | undefined) {
-  if (!src || lockerLoadedImageUrls.has(src)) return;
+  if (!src) return;
   lockerLoadedImageUrls.add(src);
-  for (const listener of lockerImageListeners) listener();
-}
-
-function prewarmLockerImage(src: string | undefined) {
-  if (!src || typeof window === 'undefined') return;
-  if (lockerLoadedImageUrls.has(src) || lockerLoadingImageUrls.has(src)) return;
-  lockerLoadingImageUrls.add(src);
-  const image = new Image();
-  image.decoding = 'async';
-  image.onload = () => {
-    lockerLoadingImageUrls.delete(src);
-    rememberLockerImageLoaded(src);
-  };
-  image.onerror = () => {
-    lockerLoadingImageUrls.delete(src);
-  };
-  image.src = src;
 }
 
 function RainbowPaletteIcon({ className = '', title }: { className?: string; title?: string }) {
@@ -303,17 +284,6 @@ export default function Locker() {
   const [urnImportOpen, setUrnImportOpen] = useState(false);
   // "Add mods to Global" picker modal, openable from Locker > General > Global.
   const [globalPickerOpen, setGlobalPickerOpen] = useState(false);
-  // Enabled soul-container imports (they override the same model), so the modal
-  // can warn + offer to replace rather than silently stack two.
-  const existingSoulImports = useMemo(
-    () => mods.filter((m) => m.enabled && m.globalType === 'soul-container'),
-    [mods]
-  );
-  // Enabled spirit-urn imports (single in-game slot), same warn-or-replace flow.
-  const existingUrnImports = useMemo(
-    () => mods.filter((m) => m.enabled && m.globalType === 'spirit-urn'),
-    [mods]
-  );
   // List-view accordion state. The Settings preference decides the initial
   // state; after that, manual expand/collapse stays under the user's control.
   const [expandedHeroes, setExpandedHeroes] = useState<Set<number>>(() => new Set());
@@ -336,17 +306,11 @@ export default function Locker() {
   const [favoriteHeroes, setFavoriteHeroes] = useState<number[]>(() =>
     readStoredFavorites()
   );
+  const favoriteHeroSet = useMemo(() => new Set(favoriteHeroes), [favoriteHeroes]);
   // Applied Locker overrides (hero card art + ability sounds + ability recolors
-  // + trippy paints), keyed by hero name. Lives off the mod list, so it's
-  // fetched separately and feeds the per-hero card/effect indicator icons.
-  const [lockerOverview, setLockerOverview] = useState<LockerOverview | null>(null);
-  const refreshLockerOverview = useCallback(async () => {
-    try {
-      setLockerOverview(await getLockerOverview());
-    } catch {
-      setLockerOverview(null);
-    }
-  }, []);
+  // + trippy paints), keyed by hero name. Shared with Installed via store cache.
+  const lockerOverview = useLockerOverviewStore((s) => s.overview);
+  const wasInDrillInRef = useRef(false);
   const lockerScrollRef = useRef<HTMLDivElement | null>(null);
   const latestLockerScrollTopRef = useRef(lockerPageScrollTop);
   const heroTypeaheadRef = useRef(heroTypeahead);
@@ -363,31 +327,25 @@ export default function Locker() {
   }, [loadLockerModImages]);
 
   useEffect(() => {
-    if (activeDeadlockPath) {
-      loadMods({ silent: useAppStore.getState().modsLoaded });
+    if (!activeDeadlockPath) return;
+    if (!useAppStore.getState().modsLoaded) {
+      loadMods({ silent: false });
+    } else if (getPendingDownloadCompletions().length > 0) {
+      void loadMods({ afterCurrent: true, silent: true });
     }
   }, [activeDeadlockPath, loadMods]);
 
   const cursorPackCount = useCursorPackStore((s) => s.packs.length);
   const loadCursorPacks = useCursorPackStore((s) => s.load);
 
-  // Refresh on any completed download so a newly-installed mod (and its
-  // freshly-classified globalType) surfaces here without leaving the page,
-  // matching the Installed page's behavior.
-  useEffect(() => {
-    if (!activeDeadlockPath) return;
-    const unsubscribe = window.electronAPI.onDownloadComplete(() => {
-      loadMods();
-      void loadCursorPacks();
-    });
-    return unsubscribe;
-  }, [activeDeadlockPath, loadMods, loadCursorPacks]);
-
   useEffect(() => {
     void loadCursorPacks();
   }, [loadCursorPacks]);
 
   useEffect(() => {
+    if (lockerCategoriesCache !== null && !heroListMissesRoster(buildHeroList(lockerCategoriesCache))) {
+      return;
+    }
     let active = true;
     const loadCategories = async () => {
       const hasCache = lockerCategoriesCache !== null;
@@ -478,18 +436,41 @@ export default function Locker() {
   );
 
   // Hero cards and ability effects can only be applied from inside a hero
-  // drill-in, so the override overview is fresh enough if we (re)load it on
-  // mount and whenever the user returns to the grid (no overlay open).
+  // drill-in. Reuse the shared cached overview on tab switches and force a
+  // refresh when returning from a hero/global drill-in.
   useEffect(() => {
-    if (selectedHeroId === null && !globalSelected) void refreshLockerOverview();
-  }, [selectedHeroId, globalSelected, refreshLockerOverview]);
+    if (selectedHeroId !== null || globalSelected) {
+      wasInDrillInRef.current = true;
+      return;
+    }
+    const force = wasInDrillInRef.current;
+    wasInDrillInRef.current = false;
+    void useLockerOverviewStore.getState().load({ force });
+  }, [selectedHeroId, globalSelected]);
 
-  // Build basic hero list first (needed for mod categorization)
-  const baseHeroList = useMemo(() => buildHeroList(categories), [categories]);
-  const heroNamesForColorSupport = useMemo(
-    () => Array.from(new Set(baseHeroList.map((hero) => hero.name))).sort((a, b) => a.localeCompare(b)),
-    [baseHeroList]
+  // Cached single-pass derivation of Locker hero/global buckets so navigating
+  // back from Installed or Browse skips re-partitioning 1,000+ mods.
+  const lockerLibrary = useMemo(
+    () => getLockerLibraryIndex(mods, categories),
+    [mods, categories]
   );
+  const {
+    baseHeroList,
+    heroNamesForColorSupport,
+    visibleMods,
+    excludedShuffleKeys,
+    globalGroups,
+    heroMods,
+    heroSounds,
+    priorityMods,
+    otherMods,
+    existingSoulImports,
+    existingUrnImports,
+    installedSkinCount,
+    installedSoundCount,
+    uniqueGlobalModCount,
+    nonCursorGlobalTypeCount,
+  } = lockerLibrary;
 
   useEffect(() => {
     let active = true;
@@ -500,16 +481,29 @@ export default function Locker() {
       };
     }
 
+    const missing = heroNamesForColorSupport.filter((name) => !heroColorSupportCache.has(name));
+    if (missing.length === 0) {
+      const cached: Record<string, boolean> = {};
+      for (const name of heroNamesForColorSupport) cached[name] = heroColorSupportCache.get(name) ?? false;
+      setAbilityRecolorSupport(cached);
+      return () => {
+        active = false;
+      };
+    }
+
     Promise.all(
-      heroNamesForColorSupport.map(async (heroName) => ({
+      missing.map(async (heroName) => ({
         heroName,
         supported: await getHeroColorSupport(heroName),
       }))
     )
       .then((entries) => {
+        for (const entry of entries) heroColorSupportCache.set(entry.heroName, entry.supported);
         if (!active) return;
         const next: Record<string, boolean> = {};
-        for (const entry of entries) next[entry.heroName] = entry.supported;
+        for (const heroName of heroNamesForColorSupport) {
+          next[heroName] = heroColorSupportCache.get(heroName) ?? false;
+        }
         setAbilityRecolorSupport(next);
       })
       .catch((err) => {
@@ -521,64 +515,8 @@ export default function Locker() {
     };
   }, [heroNamesForColorSupport]);
 
-  // Global-typed mods live on their own axis (the Global card / drill-in), so
-  // keep them out of the hero grouping entirely. Without this a fuzzy name
-  // match would file e.g. "Lowpoly Holliday Soul Container" into Holliday's
-  // pile instead of Soul Containers. Filter absorbed merge sources up front so
-  // Locker categories, Global tab, and shuffle never see hidden merge sources.
-  const visibleMods = useMemo(() => visibleInstalledMods(mods), [mods]);
-  const excludedShuffleKeys = useMemo(() => getManualOnlyShuffleKeys(visibleMods), [visibleMods]);
-  const lockerMods = useMemo(
-    () => visibleMods.filter((m) => isLockerManagedMod(m) && !getEffectiveGlobalType(m)),
-    [visibleMods]
-  );
-  // Non-hero sounds live in General; hero sounds keep their hero placement.
-  const lockerSounds = useMemo(
-    () => visibleMods.filter((m) => isLockerManagedSound(m) && !getEffectiveGlobalType(m)),
-    [visibleMods]
-  );
-  const globalGroups = useMemo(() => groupGlobalMods(visibleMods), [visibleMods]);
-  // Calculate heroMods, passing heroList for name-based category inference
-  const heroMods = useMemo(() => {
-    return groupModsByCategory(lockerMods, baseHeroList);
-  }, [lockerMods, baseHeroList]);
-  const heroSounds = useMemo(() => {
-    return groupModsByCategory(lockerSounds, baseHeroList);
-  }, [lockerSounds, baseHeroList]);
-  const priorityMods = useMemo(
-    () =>
-      visibleMods
-        .filter((mod) => !!mod.priorityMod)
-        .sort((a, b) => {
-          if (a.enabled !== b.enabled) return a.enabled ? -1 : 1;
-          if (a.enabled) return modLoadOrder(a) - modLoadOrder(b);
-          return a.name.localeCompare(b.name);
-        }),
-    [visibleMods]
-  );
-  const otherMods = useMemo(() => {
-    const assigned = new Set([
-      ...[...heroMods.map.values(), ...heroSounds.map.values()].flat().map(mod => mod.id),
-      ...GLOBAL_MOD_TYPE_ORDER.flatMap(type => globalGroups[type].map(mod => mod.id)),
-    ]);
-    return visibleMods.filter(mod => !assigned.has(mod.id));
-  }, [visibleMods, heroMods, heroSounds, globalGroups]);
-  const globalCount = useMemo(
-    () => new Set([
-      ...GLOBAL_MOD_TYPE_ORDER.flatMap(type => globalGroups[type].map(mod => mod.id)),
-      ...priorityMods.map(mod => mod.id),
-      ...otherMods.map(mod => mod.id),
-    ]).size + cursorPackCount,
-    [globalGroups, priorityMods, otherMods, cursorPackCount]
-  );
-  const globalTypeCount = useMemo(
-    () =>
-      GLOBAL_MOD_TYPE_ORDER.filter(type => globalGroups[type].length > 0).length
-      + (cursorPackCount > 0 ? 1 : 0)
-      + (priorityMods.length > 0 ? 1 : 0)
-      + (otherMods.length > 0 ? 1 : 0),
-    [globalGroups, priorityMods.length, otherMods.length, cursorPackCount]
-  );
+  const globalCount = uniqueGlobalModCount + cursorPackCount;
+  const globalTypeCount = nonCursorGlobalTypeCount + (cursorPackCount > 0 ? 1 : 0);
   // Expand any selected mod to its full variant group (both GameBanana and
   // local groups) over visible mods so Locker never splits a group's Global
   // placement or touches absorbed merge sources.
@@ -647,8 +585,8 @@ export default function Locker() {
     },
     [heroMods, lockerModThumbnails, lockerThumbHideHeroName, lockerHideHeroName]
   );
-  const installedSkinCount = useMemo(() => countLockerSkins(lockerMods), [lockerMods]);
-  const installedSoundCount = useMemo(() => countLockerSkins(lockerSounds), [lockerSounds]);
+  // Applied Locker overrides (hero card art + ability sounds + ability recolors
+  // + trippy paints), keyed by hero name. Shared with Installed via store cache.
   // Canonical hero names that currently have an applied card / ability sound /
   // effect (recolor or trippy paint), derived from the override overview. Keyed
   // by canonicalHeroName so "The Doorman" and "Doorman" resolve to one hero.
@@ -711,8 +649,8 @@ export default function Locker() {
   // Sorted hero list for display
   const heroList = useMemo(() => {
     return [...baseHeroList].sort((a, b) => {
-      const aFav = favoriteHeroes.includes(a.id);
-      const bFav = favoriteHeroes.includes(b.id);
+      const aFav = favoriteHeroSet.has(a.id);
+      const bFav = favoriteHeroSet.has(b.id);
       // Favorites first
       if (aFav !== bFav) return aFav ? -1 : 1;
       // Then heroes with any applied customization: anything active in-game floats
@@ -731,7 +669,7 @@ export default function Locker() {
       // Then alphabetically
       return a.name.localeCompare(b.name);
     });
-  }, [baseHeroList, favoriteHeroes, heroMods, heroSounds, heroHasActive]);
+  }, [baseHeroList, favoriteHeroSet, heroMods, heroSounds, heroHasActive]);
 
   // When "hide empty" is on, drop heroes with no assigned skins/sounds. Favorites
   // are kept so an intentional pin never disappears. Uses the same content test
@@ -739,13 +677,13 @@ export default function Locker() {
   const displayedHeroList = useMemo(() => {
     if (!hideEmptyHeroes) return heroList;
     return heroList.filter((hero) => {
-      if (favoriteHeroes.includes(hero.id)) return true;
+      if (favoriteHeroSet.has(hero.id)) return true;
       return (
         (heroMods.map.get(hero.id)?.length ?? 0) > 0 ||
         (heroSounds.map.get(hero.id)?.length ?? 0) > 0
       );
     });
-  }, [heroList, hideEmptyHeroes, favoriteHeroes, heroMods, heroSounds]);
+  }, [heroList, hideEmptyHeroes, favoriteHeroSet, heroMods, heroSounds]);
 
   const applyHeroTypeaheadState = useCallback((next: HeroTypeaheadState) => {
     heroTypeaheadRef.current = next;
@@ -983,13 +921,6 @@ export default function Locker() {
     [selectedHeroMods]
   );
 
-  useEffect(() => {
-    for (const hero of heroList) {
-      prewarmLockerImage(getHeroRenderPath(hero.name));
-      prewarmLockerImage(getHeroNamePath(hero.name));
-    }
-  }, [heroList]);
-
   useLayoutEffect(() => {
     let frame: number | null = null;
     let attempts = 0;
@@ -1041,10 +972,14 @@ export default function Locker() {
   // something installed: hero skins, or a General classification bucket. The
   // Global (priority root) pile deliberately does not count, since the planner
   // never re-rolls those.
-  const hasShuffleableMods = visibleMods.some((mod) => {
-    const kind = shuffleGroupKind(mod, { heroList, excludedSkinKeys: excludedShuffleKeys });
-    return kind === 'hero' || kind === 'bucket';
-  });
+  const hasShuffleableMods = useMemo(
+    () =>
+      visibleMods.some((mod) => {
+        const kind = shuffleGroupKind(mod, { heroList, excludedSkinKeys: excludedShuffleKeys });
+        return kind === 'hero' || kind === 'bucket';
+      }),
+    [visibleMods, heroList, excludedShuffleKeys],
+  );
 
   // Hero ids with at least one skin in the launch-shuffle pool. Drives the
   // gallery card's shuffle badge (only shown while the master switch is armed).
@@ -1202,7 +1137,7 @@ export default function Locker() {
         )}
       <div data-locker-gallery-header
         className={`sticky top-0 z-40 border-b border-border px-4 py-3 sm:px-6 ${settings?.sidebarTransparent
-          ? 'app-background-fixed' : 'bg-bg-primary/95 backdrop-blur supports-[backdrop-filter]:bg-bg-primary/80'} ${
+          ? 'app-background-fixed' : 'bg-bg-primary/95'} ${
           heroOverlay.item || globalOverlay.item || missingOverlay.item ? 'invisible pointer-events-none' : ''}`}>
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="text-sm text-text-secondary">
@@ -1289,11 +1224,12 @@ export default function Locker() {
               inShufflePool={shuffleOnLaunch && shufflePoolHeroes.has(hero.id)}
               cardImage={heroCardImage(hero.id)}
               hideHeroName={heroHideName(hero.id)}
-              isFavorite={favoriteHeroes.includes(hero.id)}
+              isFavorite={favoriteHeroSet.has(hero.id)}
               typeaheadClassName={heroTypeaheadCardState(hero.id)}
               onNavigate={goToHero}
               onBrowse={openHeroInBrowse}
               onToggleFavorite={toggleFavoriteHero}
+              t={t}
             />
           ))}
         </div>
@@ -1320,10 +1256,10 @@ export default function Locker() {
               className="pointer-events-none absolute inset-0 bg-gradient-to-r from-bg-secondary via-bg-secondary/80 to-bg-secondary/30"
             />
             <div className="relative z-10 min-w-0 flex-1">
-              <div className="font-semibold text-text-primary drop-shadow-[0_1px_4px_rgba(0,0,0,0.7)]">
+              <div className="font-semibold text-text-primary [text-shadow:0_1px_4px_rgba(0,0,0,0.7)]">
                 {t('locker.page.global')}
               </div>
-              <div className="text-xs text-text-secondary drop-shadow-[0_1px_3px_rgba(0,0,0,0.7)]">
+              <div className="text-xs text-text-secondary [text-shadow:0_1px_3px_rgba(0,0,0,0.7)]">
                 {globalCount > 0
                   ? `${t('locker.page.modCount', { count: globalCount })} · ${t('locker.page.categoryCount', { count: globalTypeCount })}`
                   : t('locker.page.globalEmptyHint')}
@@ -1351,7 +1287,7 @@ export default function Locker() {
               shuffleVariantChoices={shuffleVariants}
               onSetShuffleVariant={setShuffleVariant}
               shuffleArmed={shuffleOnLaunch}
-              isFavorite={favoriteHeroes.includes(hero.id)}
+              isFavorite={favoriteHeroSet.has(hero.id)}
               onToggleFavorite={() =>
                 setFavoriteHeroes((prev) =>
                   prev.includes(hero.id)
@@ -1386,7 +1322,7 @@ export default function Locker() {
             skinList={selectedHeroMods}
             soundList={selectedHeroSoundList}
             skinCount={selectedHeroSkinCount}
-            isFavorite={favoriteHeroes.includes(overlayHero.id)}
+            isFavorite={favoriteHeroSet.has(overlayHero.id)}
             onBack={() => navigate('/locker')}
             onToggleFavorite={() =>
               setFavoriteHeroes((prev) =>
@@ -1560,6 +1496,7 @@ interface HeroGalleryCardProps {
   /** Typeahead highlight/dim classes, merged into the card root. Applied to the
    *  card itself rather than a wrapper so the ring tracks the hover transform. */
   typeaheadClassName?: string;
+  t: TFunction;
 }
 
 const GLOBAL_BG = getAssetPath('/locker/global-bg.webp');
@@ -1598,16 +1535,16 @@ function GlobalGalleryCard({ count, typeCount, onNavigate, typeaheadClassName = 
         {/* The count badge only earns its spot once something is installed; an
             empty Global card leans on the bottom import hint instead. */}
         {!isEmpty && (
-          <div className="absolute left-2 top-2 z-20 rounded-full bg-black/45 px-2 py-0.5 text-[10px] font-medium text-white/85 backdrop-blur-sm">
+          <div className="absolute left-2 top-2 z-20 rounded-full bg-black/75 px-2 py-0.5 text-[10px] font-medium text-white/90">
             {t('locker.page.modCount', { count })}
           </div>
         )}
       </div>
-      <div className="absolute inset-x-0 bottom-0 flex flex-col items-end bg-gradient-to-t from-black/70 to-transparent p-2 text-right sm:p-3">
-        <div className="font-reaver text-lg leading-tight tracking-wide text-white drop-shadow-[0_2px_12px_rgba(0,0,0,0.6)]">
+      <div className="absolute inset-x-0 bottom-0 flex flex-col items-end bg-gradient-to-t from-black/75 to-transparent p-2 text-right sm:p-3">
+        <div className="font-reaver text-lg leading-tight tracking-wide text-white [text-shadow:0_2px_10px_rgba(0,0,0,0.75)]">
           {t('locker.page.global')}
         </div>
-        <div className="text-2xs text-white/70 drop-shadow-[0_2px_12px_rgba(0,0,0,0.6)]">
+        <div className="text-2xs text-white/75 [text-shadow:0_1px_6px_rgba(0,0,0,0.75)]">
           {isEmpty
             ? t('locker.page.globalEmptyHint')
             : t('locker.page.categoryCount', { count: typeCount })}
@@ -1694,6 +1631,11 @@ function LockerGlobalView({ groups, priorityMods, hideNsfw, onBack, onToggle, on
   // toggling its own background (which snaps). Refs feed its measured position.
   const tabRefs = useRef<Map<GeneralTabId, HTMLButtonElement | null>>(new Map());
   const [tabIndicator, setTabIndicator] = useState<{ top: number; height: number } | null>(null);
+  const [playingGlobalModId, setPlayingGlobalModId] = useState<string | null>(null);
+  const pinnedGlobalModIds = useMemo(
+    () => (playingGlobalModId ? new Set([playingGlobalModId]) : undefined),
+    [playingGlobalModId],
+  );
   // Any type is a valid selection now (empty tabs render their own empty
   // state), so the active tab is simply whatever the user picked.
   const activeType = selectedType;
@@ -1802,35 +1744,8 @@ function LockerGlobalView({ groups, priorityMods, hideNsfw, onBack, onToggle, on
         <div
           className="absolute inset-0"
           style={{
-            backdropFilter: 'blur(48px) saturate(135%)',
-            WebkitBackdropFilter: 'blur(48px) saturate(135%)',
-            WebkitMaskImage: 'linear-gradient(to right, black 0%, black 18%, transparent 92%)',
-            maskImage: 'linear-gradient(to right, black 0%, black 18%, transparent 92%)',
-          }}
-        />
-        <div
-          className="absolute inset-0"
-          style={{
-            backdropFilter: 'blur(24px)',
-            WebkitBackdropFilter: 'blur(24px)',
-            WebkitMaskImage: 'linear-gradient(to right, black 0%, black 12%, transparent 72%)',
-            maskImage: 'linear-gradient(to right, black 0%, black 12%, transparent 72%)',
-          }}
-        />
-        <div
-          className="absolute inset-0"
-          style={{
-            backdropFilter: 'blur(10px)',
-            WebkitBackdropFilter: 'blur(10px)',
-            WebkitMaskImage: 'linear-gradient(to right, black 0%, black 8%, transparent 52%)',
-            maskImage: 'linear-gradient(to right, black 0%, black 8%, transparent 52%)',
-          }}
-        />
-        <div
-          className="absolute inset-0"
-          style={{
             background:
-              'linear-gradient(to right, var(--color-bg-secondary) 0%, rgba(26,26,26,0.95) 28%, rgba(26,26,26,0.75) 50%, rgba(26,26,26,0.4) 70%, rgba(26,26,26,0.15) 85%, transparent 96%)',
+              'linear-gradient(to right, var(--color-bg-secondary) 0%, rgba(20,20,20,0.96) 30%, rgba(20,20,20,0.78) 54%, rgba(20,20,20,0.42) 74%, rgba(20,20,20,0.14) 88%, transparent 98%)',
           }}
         />
       </div>
@@ -1977,16 +1892,10 @@ function LockerGlobalView({ groups, priorityMods, hideNsfw, onBack, onToggle, on
                     })}
                   </p>
                 </div>
-              ) : (
-              <div className={LOCKER_CARD_GRID_CLASS}>
-                {activeMods.map((mod, cardIndex) => {
+              ) : (() => {
+                const renderGlobalCard = (mod: Mod) => {
                   const shuffleKind = shuffleKinds.get(mod.id) ?? null;
-                  // Only mods the planner can re-roll get shuffle controls.
-                  // Legacy priority-root mods stay out.
                   const shuffleOptIn = shuffleKind === 'hero' || shuffleKind === 'bucket';
-                  // Axis-qualified: a classified mod pools under its bucket, so
-                  // one click here can never arm the hero-skin sibling of the
-                  // same GameBanana submission (or inherit its variant choice).
                   const shuffleKey = shufflePoolKey(mod);
                   const inShufflePool = shuffleOptIn && includedShuffleKeys.has(shuffleKey);
                   const activateCard = async (target: HTMLElement) => {
@@ -2012,34 +1921,8 @@ function LockerGlobalView({ groups, priorityMods, hideNsfw, onBack, onToggle, on
                   return (
                     <LockerGeneralCard active={mod.enabled}
                       data-locker-mod-card={mod.id}
-                      // Prop containers key on the content-stable sha256: their
-                      // id/metaKey change when toggled, which would otherwise
-                      // remount the card and reload its 3D model on every select.
-                      // Other types keep the plain id key (original behavior).
-                      key={
-                        isPropPreview ? mod.sha256 ?? mod.id : mod.id
-                      }
+                      key={isPropPreview ? mod.sha256 ?? mod.id : mod.id}
                       data-nsfw-hover-reveal={revealNsfwOnHover || undefined}
-                      // Cards stagger in as the grid mounts; the delay is capped
-                      // so a large grid still finishes settling quickly. fill-mode
-                      // 'both' holds the hidden start frame through the delay so a
-                      // delayed card never flashes visible first.
-                      //
-                      // Skipped for prop containers: their model is painted by the
-                      // shared overlay canvas, which ignores the card's CSS
-                      // opacity, so an opacity entrance would briefly float the
-                      // model over an invisible card. (The pane wrapper's fade is
-                      // skipped on these tabs too, see above.) The model's own
-                      // load-in covers their entrance instead.
-                      style={
-                        isPropPreview
-                          ? undefined
-                          : {
-                              animationDelay: `${Math.min(cardIndex, 12) * 35}ms`,
-                              animationFillMode: 'both',
-                            }
-                      }
-                      className={isPropPreview ? '' : 'animate-scale-in'}
                     >
                       <div className={`${LOCKER_CARD_MEDIA_CLASS} ${isPatronPreview ? 'aspect-[3/4]' : 'aspect-video'}`}>
                         {isPropPreview ? (
@@ -2066,7 +1949,7 @@ function LockerGlobalView({ groups, priorityMods, hideNsfw, onBack, onToggle, on
                               nsfw={mod.nsfw}
                               hideNsfw={hideNsfw}
                               className="h-full w-full"
-                              imageClassName="origin-center transform-gpu will-change-transform transition-transform duration-200 group-hover/card:scale-[1.03]"
+                              imageClassName="origin-center transition-transform duration-200 group-hover/card:scale-[1.03]"
                               fallback={
                                 <div className="flex h-full w-full items-center justify-center text-xs text-text-secondary">
                                   {t('locker.page.noPreview')}
@@ -2078,33 +1961,29 @@ function LockerGlobalView({ groups, priorityMods, hideNsfw, onBack, onToggle, on
                         {!isPropPreview && <LockerCardHeader {...status}>{cardActions}</LockerCardHeader>}
                       </div>
 
-                      {/* Title only — the whole card is the enable/disable control. */}
                       <div className="mt-auto px-0.5">
-                        <h3
-                          className={LOCKER_CARD_TITLE_CLASS}
-                          title={mod.name}
-                        >
+                        <h3 className={LOCKER_CARD_TITLE_CLASS} title={mod.name}>
                           {mod.name}
                         </h3>
                       </div>
 
-                      {/* Audio preview for sound-backed global mods (Killstreak
-                          Music). Sits above the full-card toggle overlay (z-20 >
-                          z-10) and stops propagation so play/seek never also
-                          toggles the mod, mirroring the hero Sounds tab. */}
                       {mod.audioUrl && (
                         <div
                           className="relative z-20 mt-2 px-0.5"
                           onClick={(e) => e.stopPropagation()}
                           onMouseDown={(e) => e.stopPropagation()}
                         >
-                          <AudioPreviewPlayer src={mod.audioUrl} compact volume={soundVolume} />
+                          <AudioPreviewPlayer
+                            src={mod.audioUrl}
+                            compact
+                            volume={soundVolume}
+                            onPlayingChange={(playing) =>
+                              setPlayingGlobalModId((prev) => (playing ? mod.id : prev === mod.id ? null : prev))
+                            }
+                          />
                         </div>
                       )}
 
-                      {/* Full-card click target: clicking anywhere enables/disables
-                          the mod. Kept as a transparent overlay (not a wrapping
-                          button) so the heading/markup stays valid. */}
                       <button
                         type="button"
                         onClick={e => { void activateCard(e.currentTarget); }}
@@ -2119,9 +1998,27 @@ function LockerGlobalView({ groups, priorityMods, hideNsfw, onBack, onToggle, on
                       />
                     </LockerGeneralCard>
                   );
-                })}
-              </div>
-              )}
+                };
+
+                if (isPropPreview) {
+                  return (
+                    <div className={LOCKER_CARD_GRID_CLASS}>
+                      {activeMods.map((mod) => renderGlobalCard(mod))}
+                    </div>
+                  );
+                }
+
+                const hasAudioCards = activeMods.some((mod) => Boolean(mod.audioUrl));
+                return (
+                  <VirtualizedGlobalModGrid
+                    items={activeMods}
+                    scrollRef={paneRef}
+                    hasAudioCards={hasAudioCards}
+                    pinnedItemIds={pinnedGlobalModIds}
+                    renderItem={(mod) => renderGlobalCard(mod)}
+                  />
+                );
+              })()}
             </>
           ) : (
             <p className="text-sm text-white/70">{t('locker.page.noGlobalNonHeroCosmeticsInstalledYet')}</p>
@@ -2182,8 +2079,8 @@ const HeroGalleryCard = memo(function HeroGalleryCard({
   onBrowse,
   onToggleFavorite,
   typeaheadClassName = '',
+  t,
 }: HeroGalleryCardProps) {
-  const { t } = useTranslation();
   // The customization axes this hero actually has, in display order. Drives the
   // top-left indicator icons. Empty = no pill.
   const facetKeys = HERO_FACET_ORDER.filter((key) => facets[key]);
@@ -2208,7 +2105,7 @@ const HeroGalleryCard = memo(function HeroGalleryCard({
   const facePositionX = getHeroFacePosition(hero.name).x;
   const [fallbackStep, setFallbackStep] = useState(0);
   const [nameFailed, setNameFailed] = useState(false);
-  const [, setImageCacheVersion] = useState(0);
+  const skeletonRef = useRef<HTMLDivElement | null>(null);
 
   // A user-provided card image (issue #208) wins over the render chain. Data
   // URLs paint immediately, so they skip the loaded-image gate / skeleton.
@@ -2220,19 +2117,6 @@ const HeroGalleryCard = memo(function HeroGalleryCard({
         ? (hero.iconUrl ?? '')
         : '');
   const isRenderReady = !!cardImage || (!!renderSrc && lockerLoadedImageUrls.has(renderSrc));
-
-  useEffect(() => {
-    const tick = () => setImageCacheVersion((version) => version + 1);
-    lockerImageListeners.add(tick);
-    return () => {
-      lockerImageListeners.delete(tick);
-    };
-  }, []);
-
-  useEffect(() => {
-    prewarmLockerImage(renderSrc);
-    prewarmLockerImage(namePath);
-  }, [namePath, renderSrc]);
 
   const handleRenderError = () => {
     if (fallbackStep === 0) {
@@ -2250,38 +2134,40 @@ const HeroGalleryCard = memo(function HeroGalleryCard({
     <div
       onClick={() => onNavigate(hero)}
       data-locker-hero-id={hero.id}
-      className={`always-dark group relative w-full overflow-hidden rounded-2xl border border-border bg-bg-secondary text-left shadow-sm transition-transform duration-300 hover:-translate-y-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/70 cursor-pointer ${typeaheadClassName}`}
+      className={`always-dark group relative w-full overflow-hidden rounded-2xl border border-border bg-bg-secondary text-left shadow-sm transition-transform duration-300 hover:-translate-y-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/70 cursor-pointer [contain:layout_style_paint] ${typeaheadClassName}`}
     >
-      <div className="absolute inset-0 bg-gradient-to-t from-black/70 via-black/10 to-transparent opacity-80" />
+      <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-black/15 to-transparent opacity-85" />
       <div className="absolute inset-0 bg-[radial-gradient(circle_at_top,_rgba(255,255,255,0.06),_transparent_55%)] opacity-60 transition-opacity duration-300 group-hover:opacity-100" />
       <div className="relative aspect-[3/4]">
         {!isRenderReady && fallbackStep < 3 && (
-          <div className="absolute inset-0 skeleton-shimmer bg-bg-tertiary" aria-hidden />
+          <div ref={skeletonRef} className="absolute inset-0 skeleton-shimmer bg-bg-tertiary" aria-hidden />
         )}
         {renderSrc && fallbackStep < 3 && (
           <>
             <div
-              className="absolute inset-0 h-full w-full bg-cover will-change-transform backface-visibility-hidden group-hover:scale-[1.06] scale-100 transition-transform duration-500"
+              className="absolute inset-0 h-full w-full bg-cover group-hover:scale-[1.06] scale-100 transition-transform duration-500"
               style={{
                 backgroundImage: `url(${JSON.stringify(renderSrc)})`,
                 backgroundPosition: cardImage ? 'center' : `${facePositionX}% 20%`,
-                imageRendering: 'auto',
                 transform: 'translateZ(0)',
               }}
               aria-label={hero.name}
               role="img"
             />
-            <img
-              src={renderSrc}
-              alt=""
-              aria-hidden
-              className="pointer-events-none absolute h-px w-px opacity-0"
-              decoding="async"
-              onLoad={() => {
-                if (!cardImage) rememberLockerImageLoaded(renderSrc);
-              }}
-              onError={cardImage ? undefined : handleRenderError}
-            />
+            {!cardImage && !isRenderReady && (
+              <img
+                src={renderSrc}
+                alt=""
+                aria-hidden
+                className="pointer-events-none absolute h-px w-px opacity-0"
+                decoding="async"
+                onLoad={() => {
+                  if (skeletonRef.current) skeletonRef.current.style.display = 'none';
+                  rememberLockerImageLoaded(renderSrc);
+                }}
+                onError={handleRenderError}
+              />
+            )}
           </>
         )}
         {fallbackStep === 3 && (
@@ -2303,7 +2189,7 @@ const HeroGalleryCard = memo(function HeroGalleryCard({
         }}
         aria-label={t('locker.page.browseHeroSkins', { hero: hero.name })}
         title={t('locker.page.browseHeroSkins', { hero: hero.name })}
-        className="absolute right-9 top-2 z-20 flex items-center justify-center rounded-full border border-hl/30 bg-black/40 p-1 text-white/85 opacity-0 backdrop-blur-sm transition-opacity hover:bg-black/60 focus-visible:opacity-100 group-hover:opacity-100"
+        className="absolute right-9 top-2 z-20 flex items-center justify-center rounded-full border border-hl/30 bg-black/70 p-1 text-white/90 opacity-0 transition-opacity hover:bg-black/85 focus-visible:opacity-100 group-hover:opacity-100"
       >
         <ExternalLink className="h-3 w-3" />
       </button>
@@ -2319,19 +2205,16 @@ const HeroGalleryCard = memo(function HeroGalleryCard({
         className={`absolute right-2 top-2 z-20 flex items-center justify-center rounded-full border p-1 transition-opacity ${
           isFavorite
             ? 'border-yellow-400/60 bg-yellow-400/20 text-yellow-300 opacity-100'
-            : 'border-hl/30 bg-black/40 text-white/85 backdrop-blur-sm opacity-0 group-hover:opacity-100 focus-visible:opacity-100 hover:bg-black/60'
+            : 'border-hl/30 bg-black/70 text-white/90 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 hover:bg-black/85'
         }`}
       >
         <Star className={`w-3 h-3 ${isFavorite ? 'fill-current' : ''}`} />
       </button>
       {/* Customization indicators (top-left): one icon per axis the hero has
-          something on (skin / sound / card art / ability effect). Active glyphs
-          are filled with a vertical sheen gradient and hardened with a thin dark
-          rim so they read as polished chips; installed-but-off stays a faint
-          outline. Filled vs outline reads at a glance without the accent color. */}
+          something on (skin / sound / card art / ability effect). */}
       {(facetKeys.length > 0 || inShufflePool) && (
         <div
-          className="absolute left-2 top-2 z-20 flex items-center gap-1.5 rounded-full bg-black/55 px-2 py-1 ring-1 ring-inset ring-hl/10 backdrop-blur-sm"
+          className="absolute left-2 top-2 z-20 flex items-center gap-1.5 rounded-full bg-black/75 px-2 py-1 ring-1 ring-inset ring-hl/15"
           title={[facetTitle, inShufflePool ? t('locker.randomize.inPool') : ''].filter(Boolean).join(' • ')}
           aria-label={[facetTitle, inShufflePool ? t('locker.randomize.inPool') : ''].filter(Boolean).join(' • ')}
         >
@@ -2343,8 +2226,8 @@ const HeroGalleryCard = memo(function HeroGalleryCard({
                 key={key}
                 className={`h-3.5 w-3.5 ${
                   active
-                    ? 'text-[#3b4250] drop-shadow-[0_1px_1px_rgba(0,0,0,0.85)]'
-                    : 'fill-none text-white/40 drop-shadow-[0_1px_2px_rgba(0,0,0,0.7)]'
+                    ? 'text-[#3b4250]'
+                    : 'fill-none text-white/45'
                 }`}
                 fill={active ? `url(#${FACET_SHEEN_ID})` : 'none'}
                 strokeWidth={active ? 1.5 : 2}
@@ -2354,7 +2237,7 @@ const HeroGalleryCard = memo(function HeroGalleryCard({
           })}
           {inShufflePool && (
             <Shuffle
-              className="h-3.5 w-3.5 text-accent drop-shadow-[0_1px_2px_rgba(0,0,0,0.7)]"
+              className="h-3.5 w-3.5 text-accent"
               strokeWidth={2.25}
               aria-hidden
             />
@@ -2366,16 +2249,15 @@ const HeroGalleryCard = memo(function HeroGalleryCard({
       {!(hideHeroName && cardImage) && (
         <div className="absolute bottom-0 left-0 right-0 p-2 sm:p-3 flex flex-col items-end text-right">
           {nameFailed ? (
-            <div className="text-sm font-semibold text-white drop-shadow-[0_2px_12px_rgba(0,0,0,0.6)]">{hero.name}</div>
+            <div className="text-sm font-semibold text-white [text-shadow:0_2px_10px_rgba(0,0,0,0.75)]">{hero.name}</div>
           ) : (
             <div className="relative w-[70%] h-6 sm:h-7 ml-auto">
               <img
                 src={namePath}
                 alt={hero.name}
-                className="absolute inset-0 w-full h-full object-contain object-right drop-shadow-[0_2px_12px_rgba(0,0,0,0.6)] will-change-transform backface-visibility-hidden group-hover:scale-105 scale-100 transition-transform duration-300"
+                className="absolute inset-0 w-full h-full object-contain object-right group-hover:scale-105 scale-100 transition-transform duration-300"
                 style={{ transform: 'translateZ(0)' }}
-                decoding="sync"
-                loading="eager"
+                decoding="async"
                 onLoad={() => rememberLockerImageLoaded(namePath)}
                 onError={() => setNameFailed(true)}
               />
@@ -2387,7 +2269,7 @@ const HeroGalleryCard = memo(function HeroGalleryCard({
   );
 });
 
-function HeroCard({
+const HeroCard = memo(function HeroCard({
   hero,
   mods,
   sounds,
@@ -2495,17 +2377,17 @@ function HeroCard({
         >
           <div className="min-w-0 flex-1">
             <div className="flex min-w-0 items-center gap-2">
-              <div className="truncate font-semibold drop-shadow-[0_1px_4px_rgba(0,0,0,0.7)]">
+              <div className="truncate font-semibold [text-shadow:0_1px_4px_rgba(0,0,0,0.7)]">
                 {hero.name}
               </div>
               {hasAbilityRecolor && (
                 <RainbowPaletteIcon
-                  className="h-3.5 w-3.5 flex-shrink-0 text-accent drop-shadow-[0_1px_4px_rgba(0,0,0,0.7)]"
+                  className="h-3.5 w-3.5 flex-shrink-0 text-accent"
                   title={t('locker.page.abilityColorRecoloringAvailable')}
                 />
               )}
             </div>
-            <div className="text-xs text-text-secondary drop-shadow-[0_1px_3px_rgba(0,0,0,0.7)]">
+            <div className="text-xs text-text-secondary [text-shadow:0_1px_3px_rgba(0,0,0,0.7)]">
               {countLabel}
             </div>
           </div>
@@ -2597,4 +2479,4 @@ function HeroCard({
       )}
     </div>
   );
-}
+});

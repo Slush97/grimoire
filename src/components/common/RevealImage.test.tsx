@@ -130,3 +130,35 @@ it('refetches a src that failed earlier when it comes back', () => {
   act(() => root.render(<RevealImage src={a} alt="" />));
   expect(img().getAttribute('src')).toBe(a);
 });
+
+it('does not mark a replacement src as revealed before it actually loads', async () => {
+  const first = 'https://images.gamebanana.com/loaded-first.jpg';
+  const replacement = 'https://images.gamebanana.com/broken-replacement.jpg';
+
+  // Load and reveal the first image so a subsequent mount starts cached -> instant.
+  act(() => root.render(<RevealImage src={first} alt="" />));
+  await act(async () => {
+    img().dispatchEvent(new Event('load'));
+  });
+  act(() => root.unmount());
+  root = createRoot(host);
+  act(() => root.render(<RevealImage src={first} alt="" />));
+  act(() => {
+    img().dispatchEvent(new Event('load'));
+  });
+  expect(img().dataset.reveal).toBe('instant');
+
+  // Switch to a replacement src that has not loaded yet and fails.
+  Object.defineProperty(img(), 'complete', { configurable: true, get: () => false });
+  Object.defineProperty(img(), 'naturalWidth', { configurable: true, get: () => 0 });
+  act(() => root.render(<RevealImage src={replacement} alt="" />));
+  act(() => {
+    img().dispatchEvent(new Event('error'));
+  });
+
+  // Mounting the replacement src fresh must start as pending, not falsely cached.
+  act(() => root.unmount());
+  root = createRoot(host);
+  act(() => root.render(<RevealImage src={replacement} alt="" />));
+  expect(img().dataset.reveal).toBe('pending');
+});

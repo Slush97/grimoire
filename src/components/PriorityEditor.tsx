@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { ArrowUpToLine } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
+import type { TFunction } from 'i18next';
 import { Input } from './common/forms';
 import { Tag } from './common/ui';
 
@@ -20,6 +21,7 @@ interface Props {
   /** Commit a new load-order position. Installed.tsx repositions the mod in the
    *  global enabled order and reorders the pakNN slots on disk to match. */
   onCommit?: (newPosition: number) => Promise<void>;
+  t?: TFunction;
 }
 
 /**
@@ -32,15 +34,54 @@ interface Props {
  * blur commit; Escape cancels. Valid range is 1..max (the enabled-mod count);
  * onCommit repositions the mod and reorders the pakNN slots on disk to match.
  */
-export default function PriorityEditor({
+const PRIORITY_LABEL_SENTINEL = '\u0000__PRIORITY_VAL__\u0000';
+
+function compilePriorityValueLabel(t: TFunction, key: string): (value: number) => string {
+  const sample = t(key, { value: PRIORITY_LABEL_SENTINEL });
+  const index = sample.indexOf(PRIORITY_LABEL_SENTINEL);
+  if (index === -1) return () => sample;
+  const prefix = sample.slice(0, index);
+  const suffix = sample.slice(index + PRIORITY_LABEL_SENTINEL.length);
+  return (value) => `${prefix}${value}${suffix}`;
+}
+
+interface CachedPriorityLabels {
+  chip: string;
+  hint: string;
+  orderHint: string;
+  loadOrder: string;
+  orderAriaLabel: (value: number) => string;
+  chipAriaLabel: (value: number) => string;
+  listsLoadOrder: (value: number) => string;
+}
+
+const priorityLabelsCache = new WeakMap<TFunction, CachedPriorityLabels>();
+
+function getPriorityLabels(t: TFunction): CachedPriorityLabels {
+  let cached = priorityLabelsCache.get(t);
+  if (cached) return cached;
+  cached = {
+    chip: t('installed.priority.chip'),
+    hint: t('installed.priority.hint'),
+    orderHint: t('installed.priority.orderHint'),
+    loadOrder: t('installed.priorityEditor.loadOrder'),
+    orderAriaLabel: compilePriorityValueLabel(t, 'installed.priority.orderAriaLabel'),
+    chipAriaLabel: compilePriorityValueLabel(t, 'installed.priorityEditor.chipAriaLabel'),
+    listsLoadOrder: compilePriorityValueLabel(t, 'installed.lists.loadOrder'),
+  };
+  priorityLabelsCache.set(t, cached);
+  return cached;
+}
+
+function PriorityEditorInner({
   modName,
   value,
   max,
   variant = 'inline',
   global = false,
   onCommit,
-}: Props) {
-  const { t } = useTranslation();
+  t,
+}: Props & { t: TFunction }) {
   const editableCommit = global && max <= 1 ? undefined : onCommit;
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState('');
@@ -103,26 +144,27 @@ export default function PriorityEditor({
     // Fall through so the chip stays stable while the popover is open.
   }
 
+  const labels = getPriorityLabels(t);
   const chipLabel = global
     ? max > 1
-      ? `${t('installed.priority.chip')} #${value}`
-      : t('installed.priority.chip')
+      ? `${labels.chip} #${value}`
+      : labels.chip
     : `#${value}`;
   const chipAriaLabel = global
     ? editableCommit
-      ? t('installed.priority.orderAriaLabel', { value })
-      : t('installed.priority.chip')
+      ? labels.orderAriaLabel(value)
+      : labels.chip
     : editableCommit
-      ? t('installed.priorityEditor.chipAriaLabel', { value })
-      : t('installed.lists.loadOrder', { value });
+      ? labels.chipAriaLabel(value)
+      : labels.listsLoadOrder(value);
   const tooltipText = global
     ? editableCommit
-      ? t('installed.priority.orderHint')
-      : t('installed.priority.hint')
-    : t('installed.priorityEditor.loadOrder');
-  const popoverHeading = global
-    ? t('installed.priority.orderHeading')
-    : t('installed.priorityEditor.loadOrder');
+      ? labels.orderHint
+      : labels.hint
+    : labels.loadOrder;
+  const popoverHeading = editing
+    ? (global ? t('installed.priority.orderHeading') : labels.loadOrder)
+    : '';
 
   // Rendered as a span+role=button rather than a <button> because this widget
   // sits inside the ModCard's outer "view details" <button>; nesting buttons
@@ -209,4 +251,14 @@ export default function PriorityEditor({
       )}
     </span>
   );
+}
+
+function PriorityEditorStandalone(props: Props) {
+  const { t } = useTranslation();
+  return <PriorityEditorInner {...props} t={t} />;
+}
+
+export default function PriorityEditor(props: Props) {
+  if (props.t) return <PriorityEditorInner {...props} t={props.t} />;
+  return <PriorityEditorStandalone {...props} />;
 }

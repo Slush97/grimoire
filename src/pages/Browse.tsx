@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useLayoutEffect, useCallback, useMemo, useRef, useId } from 'react';
+import React, { Suspense, lazy, useState, useEffect, useLayoutEffect, useCallback, useMemo, useRef, useId } from 'react';
 import { gameBananaCategoryLabel } from '../lib/gameBananaCategories';
 import { useTranslation } from 'react-i18next';
 import {
@@ -70,7 +70,7 @@ import { DropdownSelect, Input } from '../components/common/forms';
 import { AnchoredPopover } from '../components/common/AnchoredPopover';
 import { Button, CheckboxMark, ViewOptionControl } from '../components/common/ui';
 import { ConfirmModal, EmptyState } from '../components/common/PageComponents';
-import ModDetailsModal from '../components/ModDetailsModal';
+const ModDetailsModal = lazy(() => import('../components/ModDetailsModal'));
 import { checkQuickInstallRequirements } from '../stores/requirementsStore';
 import { HiddenCreatorsModal, HiddenModsModal } from '../components/HiddenContentManager';
 import ImportCollectionModal from '../components/ImportCollectionModal';
@@ -82,6 +82,8 @@ import { mergeSourceInstalls } from '../lib/updateCheck';
 import { visibleInstalledMods } from '../lib/visibleMods';
 import { showToast } from '../stores/toastStore';
 import { useCursorPackStore } from '../stores/cursorPackStore';
+import { listenForCatalogSyncChanges, useCatalogStore } from '../stores/catalogStore';
+import { getPendingDownloadCompletions } from '../lib/downloadActivity';
 import { BrowseArtistBanner } from '../components/browse/BrowseArtistBanner';
 import { BrowseErrorDescription } from '../components/browse/BrowseErrorDescription';
 import { ModCardSkeleton } from '../components/browse/BrowseModCard';
@@ -97,10 +99,6 @@ import {
 import { usePrefersReducedMotion } from '../components/browse/cardUtils';
 
 const EMPTY_CATEGORIES: GameBananaCategoryNode[] = [];
-// Row count below which the local catalog mirror is treated as unusable. A
-// part-synced catalog returns misleadingly thin results, so the filters that
-// depend on it stay disabled until it is worth querying.
-const LOCAL_CACHE_MIN_ROWS = 100;
 const SEARCH_AUTO_APPLY_MIN_LENGTH = 3;
 
 function searchAutoApplies(query: string): boolean {
@@ -234,6 +232,8 @@ type BrowseResultCacheEntry = {
 type QueuedDownloadState = {
   position: number;
 };
+
+let cachedBrowseSections: GameBananaSection[] | null = null;
 
 const BROWSE_CARD_SIZE_MIN = 220;
 const BROWSE_CARD_SIZE_BASE = 118;
@@ -398,6 +398,8 @@ export default function Browse() {
   const perPage = BROWSE_REQUEST_SIZE; // Keep network pages stable while the grid buffers partial rows.
   const [sections, setSections] = useState<GameBananaSection[]>([]);
   const categoryTrees = useCategoryStore((state) => state.treesByModel);
+  const pathsByModel = useCategoryStore((state) => state.pathsByModel);
+  const categoryHeroNames = useCategoryStore((state) => state.heroNames);
   const loadCategoryTree = useCategoryStore((state) => state.load);
   const categoryModel = categoryModelForSection(section);
   const categories = categoryTrees[categoryModel] ?? EMPTY_CATEGORIES;
@@ -619,75 +621,29 @@ export default function Browse() {
   // nothing logged. Now the sync-progress stream re-checks it, and
   // `catalogSyncing` lets the UI say why a filter is unavailable instead of
   // quietly dropping it.
-  const [hasLocalCache, setHasLocalCache] = useState(false);
-  const [catalogSyncing, setCatalogSyncing] = useState(false);
-  // `hasLocalCache` starts false and only becomes true once an async count
-  // comes back, so it is indistinguishable from "genuinely no catalog" until
-  // then. Fetching before the answer arrives would always open remote and
-  // then need a corrective second request. Gate the first fetch on this.
-  const [catalogChecked, setCatalogChecked] = useState(false);
-  // A combined feed is served only from the local catalog, so a section can
-  // join one only after its full sync has finished. The total row count is no
-  // gate: Mods sync first and cross LOCAL_CACHE_MIN_ROWS on their own, and
-  // WiPs hover around that threshold even when fully mirrored.
-  const [syncedSections, setSyncedSections] = useState<string[]>([]);
-
-  const refreshLocalCacheState = useCallback(async (reason: string) => {
-    try {
-      const [count, status] = await Promise.all([
-        window.electronAPI.getLocalModCount(),
-        window.electronAPI.getSyncStatus(),
-      ]);
-      const ready = count >= LOCAL_CACHE_MIN_ROWS;
-      const synced = Object.keys(status).filter((key) => (status[key]?.lastSync ?? 0) > 0);
-      setHasLocalCache(ready);
-      setSyncedSections((prev) => (prev.join() === synced.join() ? prev : synced));
-      traceBrowse(`catalog check (${reason}): count=${count} threshold=${LOCAL_CACHE_MIN_ROWS} ready=${ready} synced=${synced.join(',')}`);
-    } catch (err) {
-      setHasLocalCache(false);
-      setSyncedSections([]);
-      traceBrowse(`catalog check (${reason}) failed: ${String(err)}`);
-    } finally {
-      setCatalogChecked(true);
-    }
-  }, []);
+  const hasLocalCache = useCatalogStore((s) => s.hasLocalCache);
+  const catalogSyncing = useCatalogStore((s) => s.catalogSyncing);
+  const storeCatalogChecked = useCatalogStore((s) => s.catalogChecked);
+  const syncedSections = useCatalogStore((s) => s.syncedSections);
+  const canReuseCatalog = Boolean(initialCache) && storeCatalogChecked && !useCatalogStore.getState().dirty;
+  const [mountCatalogReady, setMountCatalogReady] = useState(canReuseCatalog);
+  const catalogChecked = mountCatalogReady && storeCatalogChecked;
 
   useEffect(() => {
     let cancelled = false;
-    void refreshLocalCacheState('mount');
-
-    // Terminal phases arrive once per section (Mod, Sound, Wip) and the run
-    // continues after a failed one, so a phase alone cannot say whether the
-    // whole sync is done. Ask, rather than assuming this was the last section.
-    const refreshSyncingFlag = (reason: string) => {
-      window.electronAPI.isSyncInProgress()
-        .then((inProgress) => {
-          if (cancelled) return;
-          setCatalogSyncing(inProgress);
-          if (inProgress) traceBrowse(`catalog sync in progress (${reason})`);
-        })
-        .catch(() => { /* indicator only; routing runs off the count */ });
-    };
-    refreshSyncingFlag('mount');
-
-    const unsub = window.electronAPI.onSyncProgress((data) => {
-      if (cancelled) return;
-      if (data.phase === 'fetching') {
-        setCatalogSyncing(true);
-        return;
-      }
-      refreshSyncingFlag(`after ${data.phase} ${data.section}`);
-      // A finished section can push the catalog over the usable threshold.
-      // Re-checking here is what stops a cold start from disabling the
-      // catalog-backed filters for the rest of the mount.
-      void refreshLocalCacheState(`sync ${data.phase} ${data.section}`);
-    });
-
+    const unsub = listenForCatalogSyncChanges();
+    if (!canReuseCatalog) {
+      void useCatalogStore.getState().refresh('mount').finally(() => {
+        if (!cancelled) setMountCatalogReady(true);
+      });
+    }
     return () => {
       cancelled = true;
       unsub();
     };
-  }, [refreshLocalCacheState]);
+    // canReuseCatalog is derived once on mount from initialCache and shared store state.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   // 'none' = client-side post-filter for Sound mods without a hero in the
   // title. The fetch path sees it as "no category filter" so the API doesn't
@@ -1385,8 +1341,10 @@ export default function Browse() {
   }, [cacheCurrentBrowseResults, fetchFilterStamp, page, useLocalSearch]);
 
   useEffect(() => {
+    const trees = useCategoryStore.getState().treesByModel;
     const models = new Set(['ModCategory', ...sectionStamp.split(',').map(categoryModelForSection)]);
     for (const model of models) {
+      if (trees[model] !== undefined) continue;
       void loadCategoryTree(model).catch(() => {
         // Offline without a cached tree: retain the supplied category labels.
       });
@@ -1394,6 +1352,10 @@ export default function Browse() {
   }, [sectionStamp, loadCategoryTree]);
 
   useEffect(() => {
+    if (initialCache && cachedBrowseSections && cachedBrowseSections.length > 0) {
+      setSections(cachedBrowseSections);
+      return;
+    }
     let active = true;
 
     const loadSections = async () => {
@@ -1402,9 +1364,12 @@ export default function Browse() {
         const filtered = data.filter((entry) => SECTION_WHITELIST.has(entry.modelName));
         if (!active) return;
         if (filtered.length === 0) {
-          setSections([{ pluralTitle: 'Mods', modelName: 'Mod', categoryModelName: 'ModCategory', itemCount: 0 }]);
+          const fallback = [{ pluralTitle: 'Mods', modelName: 'Mod', categoryModelName: 'ModCategory', itemCount: 0 }];
+          cachedBrowseSections = fallback;
+          setSections(fallback);
           return;
         }
+        cachedBrowseSections = filtered;
         setSections(filtered);
         if (!filtered.some((entry) => entry.modelName === section)) {
           setSection(filtered[0].modelName);
@@ -1504,26 +1469,13 @@ export default function Browse() {
   }, [fetchMods, searchLocal, useLocalSearch, refreshKey, catalogChecked]);
 
   useEffect(() => {
-    if (activeDeadlockPath) {
+    if (!activeDeadlockPath) return;
+    if (!useAppStore.getState().modsLoaded) {
       loadMods();
+    } else if (getPendingDownloadCompletions().length > 0) {
+      void loadMods({ afterCurrent: true, silent: true });
     }
   }, [activeDeadlockPath, loadMods]);
-
-  useEffect(() => {
-    const completeUnsub = window.electronAPI.onDownloadComplete(() => {
-      // Refresh unconditionally, not only for downloads this page started.
-      // 1-Click protocol installs, collection/profile imports and the
-      // DeadlockForge bridge all complete with ids Browse never tracked, and
-      // an open details overlay would otherwise keep offering "Install" for a
-      // mod that is now on disk.
-      loadMods();
-      void loadCursorPacks();
-    });
-
-    return () => {
-      completeUnsub();
-    };
-  }, [loadMods, loadCursorPacks]);
 
   useEffect(() => {
     void loadCursorPacks();
@@ -2347,38 +2299,40 @@ export default function Browse() {
   // build it once and let `variant` decide the presentation.
   const renderModDetails = (variant: BrowseDetailsView) =>
     selectedMod ? (
-      <ModDetailsModal
-        variant={variant}
-        onChangeView={setBrowseDetailsView}
-        mod={selectedMod}
-        section={selectedDetailsSection}
-        installed={installedItemKeys.has(`${selectedDetailsSection}:${selectedMod.id}`)}
-        updateAvailable={selectedUpdate.flagged}
-        updateFileIds={selectedUpdate.updateFileIds}
-        archivedByAuthor={selectedUpdate.archived}
-        replaceableFiles={selectedUpdate.replaceableFiles}
-        onReplace={handleDownload}
-        installedFileIds={installedFileIds}
-        installedFileStates={installedFileStates}
-        onEnableFile={toggleMod}
-        hideNsfwPreviews={browseBlurNsfwPreviews}
-        dateAdded={selectedModDates?.dateAdded}
-        dateModified={selectedModDates?.dateModified}
-        isNavigating={!!modalNavigation}
-        navigationDirection={modalNavigation?.direction}
-        navigationLabel={modalNavigation?.label}
-        onClose={closeSelectedMod}
-        onDownload={handleDownload}
-        onNavigatePrevious={previousSelectedMod ? navigateToPreviousMod : undefined}
-        onNavigateNext={nextSelectedMod ? navigateToNextMod : undefined}
-        previousLabel={previousSelectedMod?.name}
-        nextLabel={nextSelectedMod?.name}
-        onDeleteFile={deleteMod}
-        onViewArtist={viewArtist}
-        onHideArtist={requestHideCreator}
-        onHideMod={hiddenModKeys.has(hiddenModKey(selectedDetailsSection, selectedMod.id)) ? undefined : hideMod}
-        onOpenGameBananaItem={handleOpenGameBananaItem}
-      />
+      <Suspense fallback={null}>
+        <ModDetailsModal
+          variant={variant}
+          onChangeView={setBrowseDetailsView}
+          mod={selectedMod}
+          section={selectedDetailsSection}
+          installed={installedItemKeys.has(`${selectedDetailsSection}:${selectedMod.id}`)}
+          updateAvailable={selectedUpdate.flagged}
+          updateFileIds={selectedUpdate.updateFileIds}
+          archivedByAuthor={selectedUpdate.archived}
+          replaceableFiles={selectedUpdate.replaceableFiles}
+          onReplace={handleDownload}
+          installedFileIds={installedFileIds}
+          installedFileStates={installedFileStates}
+          onEnableFile={toggleMod}
+          hideNsfwPreviews={browseBlurNsfwPreviews}
+          dateAdded={selectedModDates?.dateAdded}
+          dateModified={selectedModDates?.dateModified}
+          isNavigating={!!modalNavigation}
+          navigationDirection={modalNavigation?.direction}
+          navigationLabel={modalNavigation?.label}
+          onClose={closeSelectedMod}
+          onDownload={handleDownload}
+          onNavigatePrevious={previousSelectedMod ? navigateToPreviousMod : undefined}
+          onNavigateNext={nextSelectedMod ? navigateToNextMod : undefined}
+          previousLabel={previousSelectedMod?.name}
+          nextLabel={nextSelectedMod?.name}
+          onDeleteFile={deleteMod}
+          onViewArtist={viewArtist}
+          onHideArtist={requestHideCreator}
+          onHideMod={hiddenModKeys.has(hiddenModKey(selectedDetailsSection, selectedMod.id)) ? undefined : hideMod}
+          onOpenGameBananaItem={handleOpenGameBananaItem}
+        />
+      </Suspense>
     ) : null;
 
   return (
@@ -2397,7 +2351,7 @@ export default function Browse() {
         className={`sticky top-0 z-40 px-4 py-3 sm:px-6 border-b border-border ${
           settings?.sidebarTransparent
             ? 'app-background-fixed'
-            : 'bg-bg-primary/95 backdrop-blur supports-[backdrop-filter]:bg-bg-primary/80'
+            : 'bg-bg-primary/95'
         }`}
       >
         {artistMode && submitter ? (
@@ -2940,6 +2894,10 @@ export default function Browse() {
               onModClick={handleModClick}
               onQuickDownload={handleQuickDownload}
               onEnable={toggleMod}
+              revealNsfwOnHover={settings?.revealNsfwOnHover ?? false}
+              alwaysShowNsfwTag={settings?.browseAlwaysShowNsfwTag ?? false}
+              pathsByModel={pathsByModel}
+              categoryHeroNames={categoryHeroNames}
             />
           );
         })()}

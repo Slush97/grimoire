@@ -1,6 +1,6 @@
 import type { GameBananaFileServerDiagnostics } from '../../../src/types/electron';
 import { gamebananaRateLimiter } from './rateLimiter';
-import { fetchGameBananaDownload } from './gamebananaDownloadProxy';
+import { createGameBananaDownloadFetch } from './gamebananaDownloadProxy';
 
 const FILESERVERS_URL = 'https://gamebanana.com/apiv11/Util/Fileservers?_nPage=1';
 const GRIMOIRE_FILES_URL =
@@ -372,12 +372,17 @@ async function probeWithRange(
 export function createGameBananaFileServerSelector(
     overrides: Partial<GameBananaFileServerSelectorDependencies> = {},
 ): GameBananaFileServerSelector {
+    const probeTimeoutMs = overrides.probeTimeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS;
     const baseDependencies = {
-        fetchImpl: overrides.fetchImpl ?? fetchGameBananaDownload,
+        fetchImpl:
+            overrides.fetchImpl ??
+            createGameBananaDownloadFetch(
+                Math.min(3_000, Math.max(1, Math.floor(probeTimeoutMs / 2))),
+            ),
         now: overrides.now ?? Date.now,
         cacheTtlMs: overrides.cacheTtlMs ?? DEFAULT_CACHE_TTL_MS,
         requestTimeoutMs: overrides.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS,
-        probeTimeoutMs: overrides.probeTimeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS,
+        probeTimeoutMs,
         probeBytes: overrides.probeBytes ?? DEFAULT_PROBE_BYTES,
     };
     const probeCandidate =
@@ -495,7 +500,7 @@ export function createGameBananaFileServerSelector(
             return candidateUrls([], assignedName, source);
         }
         if (servers.length === 0) return candidateUrls([], assignedName, source);
-        if (cachedOrder) return candidateUrls(cachedOrder, assignedName, source);
+        if (cachedOrder && cachedOrder.length > 0) return candidateUrls(cachedOrder, assignedName, source);
         const probeGeneration = routingGeneration;
 
         // GameBanana hosts a file on only some mirrors. The one it redirected to
@@ -538,7 +543,7 @@ export function createGameBananaFileServerSelector(
             )
             .map(({ server }) => server);
         if (routingGeneration === probeGeneration) {
-            cachedOrder = measured.map(({ name }) => name);
+            cachedOrder = measured.length > 0 ? measured.map(({ name }) => name) : null;
             lastLocalProbe = {
                 testedAt: baseDependencies.now(),
                 results: probes.map(({ server, bytesPerSecond }) => ({

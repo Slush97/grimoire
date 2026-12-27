@@ -22,6 +22,7 @@ import { downloadTransfer, DownloadSuspendedError, isDownloadSuspended, type Dow
 import { getActiveDeadlockPath, loadSettings } from './settings';
 import { isCopyingModsToDev } from './devMods';
 import { getGameBananaDownloadProxyAgent } from './gamebananaDownloadProxy';
+import { isSystemDownloadProxyAgent } from './downloadProxyTransport';
 import { getVpkLabels } from './vpk';
 /** Preserve user grouping when another original file of a submission is downloaded. */
 function inheritDownloadedGroup(metadata: ModMetadata): ModMetadata {
@@ -578,8 +579,46 @@ export async function downloadFile(
     const cancel = () => abort?.abort(new Error('CANCELLED_BY_USER'));
     if (abort) currentCancelHandler = cancel;
     try {
+        const interruptedSignal = pauseSignal
+            ? AbortSignal.any([transferSignal, pauseSignal])
+            : transferSignal;
+        const agent = await new Promise<Awaited<ReturnType<typeof getGameBananaDownloadProxyAgent>>>((resolve, reject) => {
+            if (transferSignal.aborted) { reject(new Error('CANCELLED_BY_USER')); return; }
+            if (pauseSignal?.aborted) { reject(new DownloadSuspendedError()); return; }
+            let settled = false;
+            const onAbort = () => {
+                if (settled) return;
+                settled = true;
+                reject(transferSignal.aborted ? new Error('CANCELLED_BY_USER') : new DownloadSuspendedError());
+            };
+            interruptedSignal.addEventListener('abort', onAbort, { once: true });
+            getGameBananaDownloadProxyAgent(url).then(
+                (value) => {
+                    if (settled) return;
+                    settled = true;
+                    interruptedSignal.removeEventListener('abort', onAbort);
+                    resolve(value);
+                },
+                (error) => {
+                    if (settled) return;
+                    settled = true;
+                    interruptedSignal.removeEventListener('abort', onAbort);
+                    reject(error);
+                },
+            );
+        });
+        let reusedInitialAgent = false;
         await downloadTransfer({
-            agent: await getGameBananaDownloadProxyAgent(url),
+            agent,
+            resolveAgent: !agent || isSystemDownloadProxyAgent(agent)
+                ? (target) => {
+                    if (!reusedInitialAgent && target === url) {
+                        reusedInitialAgent = true;
+                        return Promise.resolve(agent);
+                    }
+                    return getGameBananaDownloadProxyAgent(target);
+                }
+                : undefined,
             candidateUrls: [url], destinationPath: destPath, onProgress,
             onResponseFilename, connectionTimeoutMs,
             stallTimeoutMs: Math.min(responseTimeoutMs, 60_000),
