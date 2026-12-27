@@ -25,6 +25,15 @@ describe('nextClack', () => {
 });
 
 describe('the fan', () => {
+  it('uses the magnitude for reverse spin and silences a stalled fan', () => {
+    for (const pace of [0, .5, 1, 4, 9, 22]) {
+      expect(fanPitch(-pace)).toBe(fanPitch(pace));
+      expect(fanPitch(-pace)).toBeGreaterThan(0);
+      expect(fanLevel(-pace)).toBe(fanLevel(pace));
+    }
+    expect(fanLevel(0)).toBe(0);
+  });
+
   it('hums higher and louder the faster it turns', () => {
     expect(fanPitch(1)).toBe(1);
     expect(fanPitch(9)).toBeGreaterThan(fanPitch(5));
@@ -36,7 +45,11 @@ describe('openToySound', () => {
   it('is silent, and harmless, at no volume or where there is no audio', () => {
     for (const volume of [0, 0.7, Number.NaN]) {
       const sound = openToySound(volume);
-      expect(() => { sound.key(); sound.tap(); sound.crack(); sound.jolt(); sound.fan(4); sound.mute(true); sound.close(); }).not.toThrow();
+      expect(() => {
+        sound.key(); sound.tap(); sound.crack(); sound.jolt(); sound.fan(-4); sound.mute(true);
+        sound.pitchedKey(-7); sound.radioTune(); sound.knob(); sound.latch(); sound.degauss(); sound.hookSnap();
+        sound.bubble(0); sound.quiet(true); sound.powerDown(); sound.powerUp(); sound.close();
+      }).not.toThrow();
     }
   });
 });

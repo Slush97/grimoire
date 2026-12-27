@@ -2058,7 +2058,16 @@ body {
 .preview-loader.loader-toy {
   --loader-width: min(94cqw, 96cqh);
   --toy-heat: 0;
+  --toy-amber: rgb(255 189 82);
+  --toy-brass: rgb(237 204 142);
+  --toy-pilot: drop-shadow(0 0 5px orange) drop-shadow(0 0 13px darkorange);
   animation: none;
+  outline: none;
+}
+
+.preview-loader.loader-toy:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: -2px;
 }
 
 .loader-toy .preview-loader__planchette { animation-delay: 0s; }
@@ -2126,13 +2135,20 @@ body {
 }
 
 .loader-toy__tally[data-resting] { opacity: 0.45; }
+.loader-toy__tally[data-complete][data-resting] { opacity: .97; }
+.loader-toy__tally[data-complete] > svg {
+  fill: rgb(255 228 139);
+  background: var(--loader-ink);
+  box-shadow: 0 0 5px var(--toy-amber);
+}
 .loader-toy__tally[data-new] { animation: loaderToyTally 3.2s ease-out backwards; }
+.loader-toy:is([data-program='cake'], [data-program='esoc']) .loader-toy__tally { --toy-pop: 1.2; }
 
 /* It ends on whatever it is at rest: no last keyframe for its opacity. */
 @keyframes loaderToyTally {
-  0% { opacity: 0; transform: scale(1.7); }
+  0% { opacity: 0; transform: scale(var(--toy-pop, 1.7)); }
   12%, 75% { opacity: 1; }
-  12% { transform: scale(1.7); }
+  12% { transform: scale(var(--toy-pop, 1.7)); }
   32%, 100% { transform: none; }
 }
 
@@ -2280,6 +2296,129 @@ body {
   21%, 35%, 50%, 100% { opacity: 0; }
 }
 
+/* The chamber sign leaves room for the discovery tally. Only its cherry survives the trip. */
+.loader-toy[data-program='cake'] {
+  --toy-blue: rgb(33 151 255);
+  --toy-orange: rgb(255 132 22);
+}
+.loader-toy__sign {
+  position: absolute;
+  height: 74%;
+  top: 5.5%;
+  overflow: visible;
+  animation: toyMaterialize .38s ease-out;
+}
+@keyframes toyMaterialize {
+  from { opacity: 0; scale: .72 1.05; }
+  58% { opacity: 1; scale: 1.04 .97; }
+}
+.loader-toy__portal {
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(ellipse 23% 70% at left, var(--toy-blue), transparent),
+              radial-gradient(ellipse 23% 70% at right, var(--toy-orange), transparent);
+  opacity: 0;
+  animation: toyRim .66s ease-out;
+}
+@keyframes toyRim {
+  0% { scale: .7 0; }
+  30% { opacity: .87; scale: .98 1; }
+  100% { scale: 1.14 .8; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .loader-toy[data-program='cake']:not([data-phase='lie']) .preview-loader__rays::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+    background: conic-gradient(from 140deg at 50% 0, transparent, var(--toy-orange) 12deg, transparent 39deg,
+                               var(--toy-blue) 68deg, transparent 80deg);
+    opacity: 0;
+    animation: toyRim .66s ease-out;
+  }
+}
+.loader-toy[data-phase='lie'] .loader-toy__portal {
+  background: linear-gradient(90deg, transparent, var(--toy-orange) 32%, white, var(--toy-blue) 68%, transparent);
+  animation: toyPortal .31s ease-out;
+}
+@keyframes toyPortal {
+  from { translate: -100%; }
+  28%, 66% { opacity: .85; }
+  to { translate: 100%; }
+}
+.loader-toy[data-phase='lie'] .loader-toy__sign { animation: none; }
+.loader-toy[data-phase='lie'] .loader-toy__cherry {
+  transform-origin: 36px 30px;
+  animation: toyCherry .64s both;
+  opacity: 0;
+}
+@keyframes toyCherry {
+  0% { opacity: 1; transform: none; animation-timing-function: ease-out; }
+  27% { transform: translate(88px, -12px) scale(.55); animation-timing-function: ease-in; }
+  60% { transform: translate(87px, 50px) scale(.46); animation-timing-function: linear; }
+  75% { transform: translate(78px, 84px) scale(.52, .38); animation-timing-function: ease-out; }
+  88% { transform: translate(75px, 74px) scale(.46); animation-timing-function: ease-in; }
+  100% { opacity: 1; transform: translate(72px, 84px) scale(.46); }
+}
+.loader-toy__lie {
+  display: grid;
+  width: 78%;
+  gap: calc(var(--loader-width) * .009);
+  translate: 0 -12%;
+  animation: toyConfess .34s ease-out;
+}
+@keyframes toyConfess {
+  0%, 36% { opacity: 0; transform: skewX(-15deg) scaleY(.1); }
+}
+
+/* One slow stroke in the pond. The faster kick and its bubbles play on top of that drift. */
+.loader-toy__pond {
+  --toy-pond: rgb(116 147 101);
+  --toy-blush: rgb(255 149 142);
+}
+.loader-toy__swim { animation: toySwim 2.2s ease-in-out infinite alternate; }
+@keyframes toySwim {
+  from { translate: -.75px -1px; }
+  to { translate: .75px 1px; }
+}
+.loader-toy__tail {
+  transform-origin: 1px 11px;
+  animation: toyFin .72s ease-in-out infinite alternate;
+}
+@keyframes toyFin {
+  from { transform: skewY(-5deg) scaleX(.86); }
+  to { transform: skewY(5deg); }
+}
+.loader-toy__pike[data-dart] { animation: toyDart .75s ease-in-out; }
+.loader-toy__pike[data-dart] .loader-toy__tail { animation-duration: .095s; }
+@keyframes toyDart {
+  19% { translate: 3px 1px; }
+  45% { translate: -3px -3px; }
+  76% { translate: -1px 1px; }
+}
+.loader-toy__bubble {
+  fill: color-mix(in srgb, var(--loader-ink) 68%, var(--toy-pond));
+  transform: translate(9px, calc(24px - var(--i) * 8px)) scale(calc(.45 + var(--i) * .2));
+  animation: toyBubble 3.6s linear calc(-.46s - var(--i) * 1.2s) infinite;
+}
+@keyframes toyBubble {
+  0% { transform: translate(7px, 28px) scale(.28); opacity: 0; }
+  12% { opacity: 1; }
+  36% { transform: translate(11px, 20px) scale(.6); }
+  76% { transform: translate(8px, 11px) scale(.75); }
+  88% { opacity: 1; }
+  100% { transform: translate(12px, 5px) scale(.9); opacity: 0; }
+}
+.loader-toy__burst .loader-toy__bubble {
+  transform: translate(calc(14px + var(--i) * 4px), calc(19px - var(--i) * 5px)) scale(.5);
+  animation: toyBubbles 1s ease-out calc(var(--i) * .09s) both;
+}
+@keyframes toyBubbles {
+  from { transform: translate(7px, 27px) scale(.3); opacity: 0; }
+  25% { transform: translate(calc(4px + var(--i) * 6px), 17px) scale(.45); opacity: 1; }
+  72% { opacity: 1; }
+  to { transform: translate(calc(7px + var(--i) * 13px), 4px) scale(.64); opacity: 0; }
+}
+
 /* What some lines do to the picture. A storm of static over the hero: */
 .loader-toy[data-mood='storm'] .preview-loader__static > i {
   opacity: 1;
@@ -2291,8 +2430,17 @@ body {
 .loader-toy[data-mood='storm'] :is(.preview-loader__screenlight, .preview-loader__rays) { animation-duration: 0.7s; }
 
 /* the book rattled like a door that will not open, and the desk with it: */
-.loader-toy[data-mood='stuck'] .preview-loader__book { animation: loaderToyStuck 1.5s linear infinite; }
+.loader-toy[data-mood='stuck'] .preview-loader__book { height: 77%; animation: loaderToyStuck 1.5s linear infinite; }
 .loader-toy[data-mood='stuck'] .preview-loader__pc { animation: loaderToyShudder 1.5s linear infinite; }
+.loader-toy__jam {
+  position: absolute;
+  width: 100%;
+  animation: toyJam 1.5s steps(1) infinite;
+}
+@keyframes toyJam {
+  0%, 9%, 21%, 36%, 100% { opacity: 0; }
+  4%, 12%, 25% { opacity: 1; }
+}
 
 .loader-toy:is([data-mood='stuck'], [data-mood='awesome']) .preview-loader__book > span > b,
 .loader-toy:is([data-mood='stuck'], [data-mood='awesome']) .preview-loader__page-tops { animation: none !important; }
@@ -2304,12 +2452,12 @@ body {
 
 @keyframes loaderToyStuck {
   0%, 30%, 100% { transform: none; }
-  4% { transform: translateX(-5%) rotate(-2deg); }
-  8% { transform: translateX(4%) rotate(1.5deg); }
-  12% { transform: translateX(-4%) rotate(-1.5deg); }
-  16% { transform: translateX(3%) rotate(1deg); }
-  20% { transform: translateX(-2%); }
-  24% { transform: translateX(1%); }
+  4% { transform: translateX(-10%) rotate(-5deg); }
+  8% { transform: translateX(8%) rotate(4deg); }
+  12% { transform: translateX(-7%) rotate(-3deg); }
+  16% { transform: translateX(5%) rotate(2deg); }
+  20% { transform: translateX(-3%); }
+  24% { transform: translateX(6%) rotate(2deg); }
 }
 
 @keyframes loaderToyShudder {
@@ -2345,10 +2493,10 @@ body {
   to { filter: saturate(3) hue-rotate(360deg); }
 }
 
-.loader-toy__rgb-room {
+.loader-toy__rgb-room, .loader-toy__window {
   clip-path: polygon(29.7% 31.7%, 36.9% 27.7%, 37.3% 36%, 37.9% 46%, 37.6% 56.2%, 32.3% 62.8%, 32% 62.8%, 31% 46%, 30.1% 38%);
-  animation: loaderToyHueDeep 4s linear infinite;
 }
+.loader-toy__rgb-room { animation: loaderToyHueDeep 4s linear infinite; }
 
 .preview-loader__glow.loader-toy__rgb-glow {
   mask-image: linear-gradient(to right, black 39%, transparent 46%), linear-gradient(to bottom, transparent 20%, black 27%);
@@ -2398,6 +2546,463 @@ body {
   .preview-loader__glow.loader-toy__rgb-glow,
   .loader-toy[data-rgb] .preview-loader__seat,
   .loader-toy[data-rgb] .preview-loader__keylight { animation: none; }
+}
+
+/* The glass and its controls share the baked screen's tilt. The tally and rows are later
+   siblings of the glass, so even the last few pixels of a selector receive their own knock. */
+.loader-toy__hit {
+  padding: 0;
+  border: 0;
+  background: none;
+  touch-action: none;
+}
+.loader-toy__hit:focus-visible { outline: 2px solid var(--loader-light); }
+.loader-toy__hit:is([data-part^='row'], [data-part='tally']) { rotate: 3.4deg; }
+.loader-toy__hit:is([data-part^='knob'], [data-part='fan']) { border-radius: 50%; }
+.loader-toy__etch {
+  width: 100%;
+  height: 100%;
+  rotate: 5deg;
+  stroke-width: 2.3;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+  fill: none;
+  stroke: var(--toy-brass);
+  opacity: .62;
+  filter: drop-shadow(0 -1px 0 rgb(19 12 6));
+  transition: opacity .16s, stroke .16s, filter .16s, transform .16s;
+}
+.loader-toy__etch circle,
+.loader-toy__hit--knob2 path, .loader-toy__hit--knob3 path { fill: var(--toy-brass); }
+.loader-toy__hit:is(:hover, :focus-visible) .loader-toy__etch {
+  stroke: var(--loader-phosphor);
+  opacity: 1;
+  filter: drop-shadow(0 0 4px var(--loader-light));
+}
+.loader-toy__hit:active .loader-toy__etch { transform: translate(1px, 1px) scale(.88) rotate(14deg); transition-duration: .04s; }
+.loader-toy__hit--knob2:active .loader-toy__etch { transform: scale(.88) rotate(-14deg); }
+.loader-toy__hit[data-part^='row']:hover { background: rgb(12 69 36 / .065); }
+.loader-toy__hit[data-key] > svg {
+  position: absolute;
+  pointer-events: none;
+  top: 26%;
+  left: 30%;
+  width: 40%;
+  rotate: 4deg;
+  fill: var(--loader-phosphor);
+  opacity: 0;
+  filter: drop-shadow(0 1px 2px var(--loader-ink));
+}
+.loader-toy:not([data-phase='out']) .loader-toy__hit[data-key]:hover > svg { opacity: .94; }
+.loader-toy__hit[data-key]:active > svg { translate: 0 28%; }
+.loader-toy__tally > svg + svg { display: none; }
+.loader-toy__tally[data-signal],
+.loader-toy:has(.loader-toy__hit--tally:is(:hover, :focus-visible)) .loader-toy__tally { opacity: 1; }
+.loader-toy:has(.loader-toy__hit--tally:hover) .loader-toy__tally:not([data-signal]) > svg:first-child { display: none; }
+.loader-toy:has(.loader-toy__hit--tally:hover) .loader-toy__tally:not([data-signal]) > svg + svg {
+  display: block;
+  animation: toyFlip .36s ease-out;
+}
+@keyframes toyFlip { from { transform: rotateX(-90deg); } }
+.loader-toy .preview-loader__type { translate: 0 -5%; }
+.loader-toy:is([data-program='log'], [data-phase='choose']) .preview-loader__type { translate: 0; }
+.loader-toy[data-phase='choose'] .preview-loader__type > div:last-child { opacity: .78; }
+.loader-toy[data-program='log'] .preview-loader__type > div:first-child { opacity: .72; }
+.loader-toy[data-program='hint'] .preview-loader__static > i { animation: toySignal .46s steps(4) both, previewLoaderStatic .3s steps(1, end) infinite; }
+@keyframes toySignal { from { opacity: 1; filter: contrast(4); } to { opacity: .5; filter: none; } }
+
+.loader-toy__overlay {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  pointer-events: none;
+}
+.loader-toy__drawing { position: absolute; width: 100%; height: 100%; }
+.loader-toy__tube { color: var(--loader-ink); fill: var(--loader-ink); }
+.loader-toy__dial, .loader-toy__wick, .loader-toy__pilot, .loader-toy__flame, .loader-toy__standby {
+  fill: rgb(255 228 130);
+  stroke: var(--toy-amber);
+  filter: var(--toy-pilot);
+}
+.loader-toy__pilot, .loader-toy__flame { opacity: 0; transition: opacity .18s; }
+.loader-toy:has(.loader-toy__hit--radio:is(:hover, :focus-visible)) .loader-toy__pilot { opacity: .54; }
+.loader-toy:has(.loader-toy__hit--candle:is(:hover, :focus-visible)) .loader-toy__flame {
+  opacity: .88;
+  transform-origin: 319px 36px;
+  animation: toyFlare .55s ease-in-out infinite;
+}
+.loader-toy__dial { animation: toyGlint 1.15s both; }
+.loader-toy__dial[data-pulses='3'] { animation: toyGlint .69s 3 both; }
+.loader-toy__dial[data-lit], .loader-toy__wick[data-lit] { animation: toyPilot .68s ease-in-out infinite alternate; }
+@keyframes toyGlint { 0%, 100% { opacity: 0; } 12%, 41% { opacity: 1; } }
+@keyframes toyPilot { from { opacity: .66; } to { opacity: 1; } }
+.loader-toy__wick { transform-origin: 319px 36px; animation: toyGlint 1.8s both, toyFlare 1s ease-out; }
+@keyframes toyFlare { 20% { transform: scale(1.45, 1.38) skewX(-8deg); } }
+.loader-toy__smoke { stroke: antiquewhite; stroke-width: 2; fill: none; animation: toySmoke 1.3s ease-out .48s both; }
+@keyframes toySmoke {
+  0% { opacity: 0; translate: 0 11px; }
+  25% { opacity: .75; }
+  100% { opacity: 0; translate: -6px -16px; }
+}
+.loader-toy__arc { fill: none; stroke-width: 4; stroke-dasharray: 22 188; animation: toySpark .48s linear both; }
+@keyframes toySpark { to { stroke-dashoffset: -193; } }
+.loader-toy__verdict { fill: var(--loader-light); filter: drop-shadow(0 0 5px limegreen); animation: toyGlint 3.6s both; }
+.loader-toy[data-program='seance'] :is(.preview-loader__layer, .preview-loader__keys) { filter: brightness(.7); transition: filter .65s; }
+
+/* The little animal leaves the confines of the tube, but keeps its dots. */
+.loader-toy__hex { position: absolute; width: 42%; bottom: 20%; animation: toyHop .32s ease-out; }
+@keyframes toyHop { 48% { translate: 0 var(--hop); } }
+.loader-toy__frog { animation: toyBlink 3.1s steps(1) infinite; }
+.loader-toy__blink { opacity: 0; animation: toyShut 3.1s steps(1) infinite; }
+@keyframes toyShut { 0%, 63%, 68%, 100% { opacity: 0; } 64%, 67% { opacity: 1; } }
+@keyframes toyBlink { 0%, 63%, 68%, 100% { opacity: 1; } 64%, 67% { opacity: 0; } }
+.loader-toy__escape, .loader-toy__eyes {
+  fill: var(--loader-light);
+  filter: drop-shadow(0 1px 1px darkgreen) drop-shadow(0 0 1.4px limegreen);
+}
+.loader-toy:has(.loader-toy__hit--frog:is(:hover, :focus-visible)) .loader-toy__escape {
+  filter: drop-shadow(0 1px 1px darkgreen) drop-shadow(0 0 2.5px limegreen);
+  fill: var(--loader-phosphor);
+}
+.loader-toy:has(.loader-toy__hit--frog:hover) .loader-toy__escape > path {
+  transform-origin: 6.5px 10px;
+  transform: scale(1.09, .9);
+}
+.loader-toy__eyes { animation: toyPeek 1.3s ease-out both, toyBlink 3.1s 1.3s steps(1) infinite; }
+@keyframes toyPeek { 0%, 32% { opacity: 0; translate: 0 4px; } to { opacity: 1; translate: 0; } }
+
+/* Midboss. A full bright bar is the last moment before the rival's fist arrives. */
+.loader-toy[data-program='midboss']:not([data-phase='result']) .preview-loader__type {
+  --dot: calc(var(--loader-width) * .00185);
+  position: absolute;
+  min-height: 0;
+  width: auto;
+  left: 7%;
+  top: 20%;
+}
+.loader-toy[data-program='midboss'] .preview-loader__type > div > svg { display: none; }
+.loader-toy[data-phase='result'] .preview-loader__type { min-height: 0; width: auto; }
+.loader-toy[data-program='midboss'][data-phase='charging'] .preview-loader__type {
+  --dot: calc(var(--loader-width) * .002);
+  top: 25%;
+}
+.loader-toy__tube[data-release] .preview-loader__type {
+  --loader-ink: var(--loader-phosphor);
+  background: rgb(21 66 43);
+  box-shadow: 0 0 0 calc(var(--dot) * 1.4) rgb(21 66 43);
+  animation: toyNow .25s ease-out;
+}
+@keyframes toyNow { 35% { scale: 1.12; } }
+.loader-toy__tube[data-release] .loader-toy__target { stroke-width: 1.5; }
+.loader-toy[data-phase='ready'] .loader-toy__crystal { animation: toyHover .87s ease-in-out infinite alternate; }
+@keyframes toyHover { from { translate: 0 -2px; } to { translate: 0 1px; } }
+.loader-toy[data-phase='charging'] .loader-toy__crystal { animation: toyDrop var(--charge-time) linear both; }
+.loader-toy:is([data-phase='stolen'], [data-phase='late']) .loader-toy__crystal { translate: 0 16px; }
+.loader-toy[data-phase='whiff'] .loader-toy__crystal { translate: 0 4px; }
+@keyframes toyDrop { from { translate: 0 0; } to { translate: 0 16px; } }
+.loader-toy[data-phase='ready'] .loader-toy__rival { animation: toyImpatient .24s infinite alternate; }
+@keyframes toyImpatient { to { translate: 0 -1.4px; } }
+.loader-toy__charge, .loader-toy__shards { opacity: 0; }
+.loader-toy[data-phase='charging'] .loader-toy__charge {
+  transform-origin: 9px 38.5px;
+  animation: toyCharge var(--charge-time) linear both;
+}
+@keyframes toyCharge {
+  0% { transform: scaleX(0); opacity: .55; }
+  100% { transform: scaleX(1); opacity: 1; }
+}
+.loader-toy__tube[data-release] .loader-toy__charge { opacity: 1 !important; }
+.loader-toy[data-phase='charging'] .loader-toy__player { translate: -4px 2px; transition: translate .6s; }
+.loader-toy[data-phase='charging'] .preview-loader__keylight {
+  animation: toyGather .55s calc((1 - var(--gather)) * .65s) ease-out both;
+}
+@keyframes toyGather { from { opacity: .32; } to { opacity: 1; filter: brightness(3); } }
+.loader-toy[data-phase='stolen'] .loader-toy__player { animation: toyWin .54s ease-out both; }
+@keyframes toyWin {
+  26%, 43% { translate: 13px -11px; }
+  65% { translate: 2px -2px; }
+  86%, 100% { translate: 2px -12px; }
+}
+.loader-toy[data-phase='late'] .loader-toy__rival { animation: toyPunch .42s ease-out both; }
+.loader-toy__drawing[data-open] .loader-toy__rival { opacity: .28; }
+@keyframes toyPunch { 34%, 59% { translate: 13px -11px; } }
+.loader-toy[data-phase='whiff'] .loader-toy__player { animation: toyWhiff .48s ease-in-out; }
+@keyframes toyWhiff { 44% { translate: 18px 0; } }
+.loader-toy:is([data-phase='late'], [data-phase='stolen']) .loader-toy__crystal { opacity: 0; transition: opacity .01s .13s; }
+.loader-toy[data-phase='stolen'] .loader-toy__shards { animation: toyBurst .43s .12s both; }
+@keyframes toyBurst { from { transform: scale(.25); opacity: 1; } to { transform: scale(2.1); opacity: 0; } }
+
+/* Only the material layers go dark. The glass is a hole in the bake with a bright backing,
+   so it needs a black face of its own when the horizontal line disappears. */
+.loader-toy[data-phase='out'] .preview-loader__pc > img:not(.preview-loader__screenlight, .preview-loader__glow),
+.loader-toy[data-phase='out'] .preview-loader__keys { filter: brightness(.19); transition: filter .32s; }
+.loader-toy[data-phase='out'] :is(.preview-loader__screenlight, .preview-loader__rays, .preview-loader__glow, .preview-loader__keylight, .preview-loader__steam) {
+  animation: none !important;
+  opacity: 0;
+}
+.loader-toy[data-phase='out'] .preview-loader__screen,
+.loader-toy[data-phase='still'] .preview-loader__screen,
+.loader-toy[data-phase='shutdown'] .preview-loader__screen,
+.loader-toy[data-phase='collapse'] .preview-loader__screen { background: rgb(10 13 12); }
+.loader-toy[data-phase='out'] .preview-loader__seat { opacity: .12; }
+.loader-toy[data-phase='out'] .preview-loader__pc > img.loader-toy__taper {
+  clip-path: polygon(30.9% 3.6%, 32.6% 3.6%, 33.2% 10.9%, 31.3% 10.9%);
+  filter: brightness(1.3) sepia(.6) drop-shadow(0 0 8px orange);
+}
+.loader-toy[data-phase='out'] .loader-toy__hit[data-part^='knob'] { background: none; }
+
+.loader-toy[data-phase='out'] .loader-toy__tube,
+.loader-toy[data-phase='collapse'] .loader-toy__tube,
+.loader-toy[data-phase='shutdown'] .loader-toy__tube {
+  background: var(--loader-phosphor);
+  animation: toyBlack .39s ease-in both;
+}
+.loader-toy[data-phase='shutdown'] .loader-toy__tube { animation-delay: .63s; }
+@keyframes toyBlack {
+  56% { transform: scale(1,.018); filter: brightness(3); opacity: 1; }
+  to { transform: scale(.01,.018); opacity: 0; }
+}
+.loader-toy[data-phase='out'][data-tuned] .loader-toy__tube { animation: loaderToyPowerOn .37s both; }
+.loader-toy__crank {
+  display: grid;
+  justify-items: center;
+  gap: calc(var(--loader-width) * .012);
+  width: 72%;
+  opacity: .6;
+}
+.loader-toy__crank > svg { width: 100%; }
+.loader-toy__crank > svg + svg { width: 46%; }
+.loader-toy[data-cranks='1'] .loader-toy__crank { opacity: .82; }
+.loader-toy[data-cranks='2'] .loader-toy__crank { opacity: 1; }
+.loader-toy__standby { animation: toyPilot .83s ease-in-out infinite alternate; }
+.loader-toy[data-tuned] .loader-toy__standby { opacity: 0; animation: none; }
+.loader-toy__spark {
+  fill: none;
+  stroke: var(--loader-light);
+  stroke-width: 3;
+  filter: drop-shadow(0 0 4px var(--loader-light));
+  animation: toyStrike .39s steps(2) both;
+}
+@keyframes toyStrike {
+  0%, 45% { opacity: 1; stroke-dasharray: 11 3; }
+  23%, 69% { opacity: .44; stroke-dasharray: 5 18; translate: 0 -5px; }
+  to { opacity: 0; stroke-dasharray: 14 2; }
+}
+.loader-toy[data-phase='out'][data-lit] .loader-toy__grille {
+  background: radial-gradient(closest-side, rgb(255 168 59 / .24), transparent);
+  position: absolute;
+  animation: toyPilot .6s ease-in-out alternate infinite;
+}
+.loader-toy[data-phase='out'][data-cranks='1'] .preview-loader__seat { opacity: .58; }
+.loader-toy[data-phase='out'][data-cranks='1'] .preview-loader__glow { opacity: .29; }
+.loader-toy[data-phase='out'][data-cranks='2'] .preview-loader__seat { opacity: .95; }
+.loader-toy[data-phase='out'][data-cranks='2'] :is(.preview-loader__glow, .preview-loader__keylight) { opacity: .65; }
+.loader-toy[data-phase='out'][data-cranks='2'] .preview-loader__keys { filter: brightness(.8); }
+.loader-toy[data-phase='listen'] .preview-loader__keys > i { transition: filter .05s, transform .075s; }
+.loader-toy[data-phase='duck'] .preview-loader__type { translate: 0 -10%; }
+.loader-toy__duck { position: absolute; bottom: 26%; width: 13%; animation: toyDuck .73s .25s linear both; }
+@keyframes toyDuck { from { translate: -470% 0; } to { translate: 470% 0; } }
+
+/* Conflicting local mods act on separate parts of the desk. The extra mug is cut out of the
+   same bake, so the vibration leaves the case, fan and keyboard alone. */
+.loader-toy[data-coffee='decaf'] .preview-loader__steam,
+.loader-toy[data-frozen] .preview-loader__steam { visibility: hidden; }
+.loader-toy[data-coffee='espresso'] .preview-loader__steam:not(.loader-toy__puff) { animation: loaderToyPuff .56s ease-out infinite; width: 7%; }
+.loader-toy[data-coffee='espresso'] .preview-loader__steam > svg { animation-duration: .52s; }
+.loader-toy[data-coffee='espresso'] .preview-loader__keys > i { animation: toyJitter .17s steps(2) infinite alternate; animation-delay: calc(var(--rank) * -.037s); }
+.loader-toy__cup {
+  clip-path: polygon(7.7% 82%, 7.8% 74%, 11% 71%, 11.2% 67%, 18% 64.7%, 23% 65.5%, 25% 78%, 21% 82%);
+  animation: toyJitter .09s linear infinite alternate;
+}
+@keyframes toyJitter { from { translate: -.7px .6px; } to { translate: .8px -.8px; } }
+.loader-toy[data-resolution='low res'] .preview-loader__screen { filter: contrast(2.6); }
+.loader-toy[data-resolution='low res'] .loader-toy__tube {
+  mask-image: repeating-linear-gradient(black 0 3px, transparent 3px 4px);
+}
+.loader-toy[data-resolution='low res'] .preview-loader__type svg { stroke: var(--loader-ink); stroke-width: .32; }
+.loader-toy[data-resolution='missing']:not([data-phase='out'], [data-phase='still']) .preview-loader__screen {
+  background: repeating-conic-gradient(magenta 0 25%, black 25% 50%) 50% / 25% 30%;
+}
+/* Extend the backing into the gaps without moving a glyph or the row's hit target. */
+.loader-toy[data-resolution='missing'] .preview-loader__type > div:has(em, .loader-toy__cursor) {
+  background: var(--loader-phosphor);
+  border-radius: var(--dot);
+  box-shadow: 0 0 0 var(--dot) var(--loader-phosphor);
+}
+.loader-toy[data-resolution='missing'] .loader-toy__cursor { background: var(--loader-phosphor); }
+.loader-toy[data-resolution='missing'] :is(.preview-loader__screenlight, .preview-loader__keylight, .preview-loader__rays) {
+  filter: saturate(5) hue-rotate(150deg);
+}
+.loader-toy[data-resolution='missing'] .preview-loader__screen { --loader-ink: white; }
+.loader-toy[data-resolution='missing'] :is(.preview-loader__type, .loader-toy__tally) { --loader-ink: rgb(21 66 43); }
+
+.loader-toy__swing { position: absolute; height: 77%; right: 13%; top: 0; transform-origin: 50% 0; animation: toySwing .72s ease-in-out both; }
+@keyframes toySwing { from { rotate: -44deg; } 64% { rotate: 46deg; } to { rotate: -12deg; } }
+.loader-toy__cable {
+  fill: none;
+  stroke: var(--loader-light);
+  stroke-dasharray: 11 3;
+  stroke-width: 5;
+  filter: drop-shadow(0 2px 2px black);
+  animation: toyWinch .2s linear infinite;
+}
+@keyframes toyWinch { to { stroke-dashoffset: 14; } }
+.loader-toy[data-phase='tug'] .preview-loader__keys > i:nth-last-child(-n+5) { animation: toyJitter .08s infinite alternate; }
+.loader-toy:is([data-phase='yank'], [data-phase='trapped']) :is(.preview-loader__planchette, .loader-toy__rgb-mouse) {
+  opacity: 0;
+  transition: opacity .13s .2s;
+}
+.loader-toy__mouse { position: absolute; width: 14%; left: var(--toy-u, 52%); top: var(--toy-v, 53%); filter: drop-shadow(1px 1px 0 var(--loader-phosphor)); }
+.loader-toy[data-phase='gravity'] .preview-loader__screen { background: var(--loader-phosphor); }
+.loader-toy__hole { animation: toyGravity 1.85s ease-in-out both; }
+@keyframes toyGravity {
+  from { transform: scale(.04) rotate(0deg); }
+  68% { transform: scale(1.08) rotate(215deg); }
+  to { transform: scale(.01) rotate(520deg); }
+}
+.loader-toy__spiral { animation: toySpiral 1.08s linear infinite; }
+@keyframes toySpiral { from { transform: scale(1.35) rotate(0); } to { transform: scale(.32) rotate(360deg); } }
+.loader-toy[data-phase='gravity'] .preview-loader__steam { animation: toyShear 1.85s ease-in both; }
+@keyframes toyShear { to { transform: rotate(54deg) scaleY(1.85); } }
+.loader-toy[data-phase='gravity'] .preview-loader__keys > i {
+  animation: toyLift .91s ease-in-out both;
+  animation-delay: calc((var(--distance) - .3) * 3.3s);
+}
+@keyframes toyLift { 48% { translate: 0 calc(var(--loader-width) * -.0058); } }
+.loader-toy[data-phase='gravity'] .preview-loader__glow { animation: toyDim .55s 1.4s both; }
+@keyframes toyDim { to { opacity: 0; } }
+.loader-toy[data-phase='still'] .loader-toy__tube { visibility: hidden; }
+.loader-toy[data-phase='still'] :is(.preview-loader__glow, .preview-loader__screenlight, .preview-loader__rays) { animation: none; opacity: 0; }
+.loader-toy__mallow { fill: antiquewhite; filter: drop-shadow(0 2px 3px saddlebrown); }
+.loader-toy__mallow ellipse { fill: white; }
+.loader-toy:is([data-phase='reverse'], [data-phase='shutdown']) :is(.preview-loader__steam > svg, .preview-loader__book *),
+.loader-toy:is([data-phase='reverse'], [data-phase='shutdown']) .loader-toy__puff { animation-direction: reverse !important; }
+.loader-toy[data-phase='reverse'] .preview-loader__steam > svg { animation-duration: 1.15s; }
+
+.loader-toy__ice { fill: aliceblue; stroke: lightblue; filter: drop-shadow(0 0 3px deepskyblue); animation: toyFrost 2.33s ease-out both; }
+@keyframes toyFrost { from { clip-path: inset(0 88% 0 12%); } 65% { clip-path: inset(0 76% 0 12%); opacity: 1; } to { opacity: 0; } }
+.loader-toy__door, .loader-toy__behind { display: flex; position: absolute; inset: 0; align-items: center; justify-content: center; }
+.loader-toy__door { background: var(--loader-phosphor); animation: toyDoors 2.4s ease-in-out both; }
+.loader-toy__door--left { clip-path: inset(0 50% 0 0); --travel: -50%; }
+.loader-toy__door--right { clip-path: inset(0 0 0 50%); --travel: 50%; }
+@keyframes toyDoors { 0%, 8%, 100% { translate: 0; } 32%, 74% { translate: var(--travel); } }
+.loader-toy[data-program='noclip'] .preview-loader__book { animation: toyNoclip 3s linear infinite; }
+@keyframes toyNoclip { from { translate: -120%; } to { translate: 120%; } }
+
+/* Details cut from the bake. Keep the reflection on the cabinet window, away from the CRT. */
+.loader-toy__chamber {
+  opacity: 0;
+  fill: var(--toy-amber);
+  transition: opacity .23s, fill .19s;
+}
+.loader-toy[data-strain] .loader-toy__chamber {
+  opacity: .44;
+  filter: drop-shadow(0 0 12px orange);
+  animation: toyShimmer .19s ease-in-out infinite alternate;
+}
+.loader-toy[data-strain='2'] .loader-toy__chamber { opacity: .53; fill: rgb(255 146 38); }
+.loader-toy[data-strain='3'] .loader-toy__chamber { opacity: .61; fill: orangered; }
+.loader-toy[data-strain='4'] .loader-toy__chamber { opacity: .69; fill: rgb(255 54 10); filter: drop-shadow(0 0 17px orangered); }
+@keyframes toyShimmer { to { translate: 1px -2px; } }
+.loader-toy__brass {
+  clip-path: polygon(15.2% 55.4%, 16.2% 54.3%, 17.7% 54.1%, 18.2% 55%, 16.3% 57%, 15.2% 56.6%);
+  animation: toyRattle .48s both;
+}
+@keyframes toyRattle {
+  15%, 46% { translate: -3px 2px; filter: brightness(1.4); }
+  30%, 64% { translate: 3px -1px; }
+  100% { opacity: 0; }
+}
+.loader-toy__seam { animation: toyGlint .85s both; fill: var(--loader-light); filter: drop-shadow(0 0 5px limegreen); }
+.loader-toy__hit--latch:hover { background: radial-gradient(closest-side, rgb(255 211 123 / .32), transparent); }
+.loader-toy__bob {
+  clip-path: polygon(18.6% 69%, 19.3% 67.8%, 21.4% 68%, 20.8% 69.2%, 19.5% 69.6%);
+  opacity: .76;
+  visibility: hidden;
+}
+.loader-toy:not([data-frozen]):has(.loader-toy__hit--mug:hover) .loader-toy__bob {
+  visibility: visible;
+  animation: toyBob .87s ease-in-out infinite alternate;
+}
+@keyframes toyBob { to { translate: -1px -3px; } }
+.loader-toy:has(.loader-toy__hit--mat:is(:hover, :focus-visible)) .preview-loader__planchette {
+  filter: drop-shadow(0 0 3px var(--loader-light)) brightness(1.19);
+}
+
+/* Each hero borrows one reflection on the desk. */
+.loader-toy[data-hero='Bebop'] .preview-loader__planchette { animation: toyHookGlint 3.4s ease-in-out infinite; }
+@keyframes toyHookGlint {
+  0%, 42%, 100% { filter: none; }
+  19% { filter: drop-shadow(0 0 6px var(--loader-light)) brightness(1.27); }
+}
+.loader-toy__rime, .loader-toy__pull {
+  fill: none;
+  stroke: var(--loader-phosphor);
+  stroke-width: 3;
+  opacity: 0;
+}
+.loader-toy__rime {
+  stroke: aliceblue;
+  stroke-dasharray: 32 184;
+  filter: drop-shadow(0 0 3px lightskyblue);
+  animation: toyRime 3.6s ease-in-out infinite;
+}
+@keyframes toyRime {
+  0%, 67% { opacity: 0; }
+  25%, 47% { opacity: .92; }
+  75%, 100% { stroke-dashoffset: -216; }
+}
+.loader-toy__pull {
+  transform-origin: 325px 320px;
+  animation: toyPull 2.6s ease-out infinite;
+}
+@keyframes toyPull {
+  from { scale: 1.2; }
+  28% { opacity: .74; }
+  60%, 100% { scale: .32; opacity: 0; }
+}
+.loader-toy:is([data-hero='Paradox'], [data-hero='Doorman']) .preview-loader__screen::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(transparent 37%, var(--loader-light) 48%, var(--loader-phosphor) 50%, transparent 51%);
+  animation: toyScan 3.6s ease-in-out infinite;
+}
+.loader-toy[data-hero='Doorman'] .preview-loader__screen::after {
+  background: linear-gradient(90deg, transparent 45%, var(--loader-phosphor) 49%, var(--loader-ink) 50%, var(--loader-phosphor) 51%, transparent 55%);
+  animation: toySplit 3.6s ease-in-out infinite;
+}
+@keyframes toyScan {
+  from { translate: 0 60%; opacity: 0; }
+  13%, 34% { opacity: .65; }
+  52%, 100% { translate: 0 -60%; opacity: 0; }
+}
+@keyframes toySplit {
+  0%, 55%, 100% { opacity: 0; scale: .5 0; }
+  24% { opacity: .81; scale: 1 1; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .loader-toy .loader-toy__overlay *, .loader-toy .loader-toy__cup, .loader-toy .preview-loader__fan,
+  .loader-toy .preview-loader__keylight, .loader-toy[data-phase='charging'] .preview-loader__keylight,
+  .loader-toy .loader-toy__grille, .loader-toy[data-phase='out'][data-lit] .loader-toy__grille,
+  .loader-toy[data-mood='awesome'] .preview-loader__whirl { animation: none !important; }
+  .loader-toy[data-phase='out']:not([data-tuned]) .loader-toy__tube { opacity: 0; }
+  .loader-toy[data-phase='out'][data-tuned] .loader-toy__tube { background: var(--loader-phosphor); }
+  .loader-toy[data-phase='lie'] .loader-toy__cherry { opacity: 1; transform: translate(72px, 84px) scale(.46); }
+  .loader-toy__door { translate: var(--travel); }
+  .loader-toy .loader-toy__blink { display: none; }
+  .loader-toy .loader-toy__smoke, .loader-toy .loader-toy__arc { visibility: hidden; }
+  .loader-toy .loader-toy__wick:not([data-lit]), .loader-toy .loader-toy__dial:not([data-lit]) { opacity: .4; }
+  .loader-toy__tally[data-new] { opacity: 1; }
+  .loader-toy__tube[data-release] .loader-toy__charge { opacity: 1; stroke: currentColor; }
+  .loader-toy .preview-loader__screen::after, .loader-toy .preview-loader__planchette,
+  .loader-toy .loader-toy__bob, .loader-toy .loader-toy__brass { animation: none !important; }
+  .loader-toy .preview-loader__screen::after { opacity: .32; }
+  .loader-toy .loader-toy__etch { transition: none; }
+  .loader-toy .loader-toy__seam, .loader-toy .loader-toy__spark { opacity: .62; }
+  .loader-toy .loader-toy__pull, .loader-toy .loader-toy__rime { opacity: .6; }
 }
 
 /* Skeletons (common/Skeleton.tsx). One sweep for the whole screen: the glint

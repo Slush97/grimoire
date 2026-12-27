@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { GLYPH_CELL, KEY_BOXES, PHRASES, glyphPath, wrapToScreen } from '../components/common/previewLoaderArt';
+import {
+  FROG_KEYS, FUSE, MODS, NOTES, PHANTOM, TOY_REGISTRY, channel, finaleDue, frogKey, logLines, modChoice,
+  oracle, punch, recorder, repeatNote, restore, signalLabel, stationPattern, stepLogPage, tapePoint, tune,
+} from './loaderToy';
 import { CAP_CHARS, EGG, KNOCKS, TOY_BLANK, TOY_FINDS, TOY_ROWS, knockCounter, phraseListener, toyCap, toyChar, toyCommand, toyDemoLine, toyFind, toyFinds, toyLines, toyType, type ToyScreen } from './loaderToy';
 
 const typed = (text: string, screen: ToyScreen = TOY_BLANK) => [...text].reduce((now, char) => toyType(now, { char }), screen);
@@ -211,6 +215,17 @@ describe('what the computer types by itself', () => {
   it('is asked for with help, and that is not the same as being left alone', () => {
     expect(toyCommand('help')).toEqual({ kind: 'phrases', asked: true });
   });
+
+  it('starts help at the right lesson for this save and leaves idle typing alone', () => {
+    const first = (count: number) => Array.from({ length: 3 }, (_, i) => toyDemoLine(i, true, count));
+    expect(first(0)).toEqual(['nerf bebop', 'log', 'hint']);
+    for (const n of [1, 7, 15, 16]) expect(first(n)).toEqual(['log', 'hint', 'nerf bebop']);
+    const [message, hero, log] = first(TOY_FINDS.length);
+    expect(wrapToScreen(message)).toEqual(['all 17!', 'try a', 'hero']);
+    expect(toyCommand(hero)?.kind).toBe('hero');
+    expect(log).toBe('log');
+    expect(toyDemoLine(0, false, TOY_FINDS.length)).toBe('nerf bebop');
+  });
 });
 
 describe('finds', () => {
@@ -241,5 +256,198 @@ describe('finds', () => {
     for (const kept of [null, '', 'not json', '{"a":1}', '7']) expect(toyFinds(kept)).toEqual([]);
     expect(toyFinds(JSON.stringify(TOY_FINDS))).toEqual([...TOY_FINDS]);
     expect(new Set(TOY_FINDS).size).toBe(TOY_FINDS.length);
+  });
+});
+
+describe('the station dial', () => {
+  function fits(rows: readonly string[]) {
+    expect(rows.length).toBeLessThanOrEqual(4);
+    for (const row of rows) {
+      expect(row.length, row).toBeLessThanOrEqual(8);
+      for (const mark of row) if (mark !== ' ') expect(glyphPath(mark), row).not.toBe('');
+    }
+  }
+  it('appends the cake and pike after the previous fifteen slots, including saves in discovery order', () => {
+    const legacy = ['nerf bebop', 'door stuck', 'grimoire is awesome', 'book', 'gamer', 'yoshi'];
+    const old = [...legacy, 'frog', 'midboss', 'seance', 'blackout', 'numbers', 'mods', 'hook', 'singularity', 'rewind'];
+    expect(TOY_FINDS.slice(0, 6)).toEqual(legacy);
+    expect(TOY_FINDS).toEqual([...old, 'cake', 'esoc']);
+    expect(toyFinds(JSON.stringify([...legacy].reverse()))).toEqual(legacy);
+    expect(toyFinds(JSON.stringify([...old].reverse()))).toEqual(old);
+  });
+  it('routes mod shortcuts directly to their slots and accepts plain reset words', () => {
+    expect(toyCommand('low res')).toEqual({ kind: 'mods', slot: 6 });
+    expect(toyCommand('missing')).toEqual({ kind: 'mods', slot: 7 });
+    expect(toyCommand('error')).toEqual({ kind: 'mods', slot: 7 });
+    for (const word of ['clear', 'cls', 'reset', 'normal', 'vanilla', 'stock', 'default', 'off', 'fix', 'undo']) {
+      expect(toyCommand(word)).toEqual({ kind: 'clear' });
+    }
+  });
+  it('draws every name, alias, masked channel, detail and all 51 signals on the real CRT', () => {
+    const keys = new Set<string>();
+    TOY_REGISTRY.forEach(({ id, aliases, clues, title }, i) => {
+      expect(title.length).toBeLessThanOrEqual(7);
+      fits(['>' + title]);
+      for (const name of [id, ...aliases]) {
+        fits(wrapToScreen(name));
+        const key = name.replace(/\W/g, '');
+        expect(keys.has(key)).toBe(false);
+        keys.add(key);
+        expect(toyFind(toyCommand(name), 'input', true)).toBe(id);
+        expect(toyFind(toyCommand(key), 'input', true)).toBe(id);
+      }
+      expect(clues).toHaveLength(3);
+      for (const clue of clues) {
+        expect(clue.length, id).toBeLessThanOrEqual(3); // Leave row four to the signal strength.
+        expect(clue.join(' '), id).not.toContain('--');
+        fits(clue);
+      }
+      for (const found of [[], TOY_FINDS]) for (const detail of [false, true]) fits(logLines(i, detail, found));
+      expect(logLines(i, false, [])[0]).toBe(`log p${Math.floor(i / 3) + 1}/6`);
+      for (const tier of [1, 2, 3]) {
+        const label = signalLabel({ index: i, tier, lines: clues[tier - 1] });
+        expect(label.length).toBeLessThanOrEqual(7);
+        fits([label]);
+      }
+      expect(logLines(i, false, [])[i % 3 + 1]).toBe(`${i + 1}. ???`);
+      expect(logLines(i, true, TOY_FINDS).slice(0, 3).join(' ').trim()).toBe(wrapToScreen(id).join(' '));
+    });
+  });
+  it('leaves a separate dot for every missing letter of a playable command', () => {
+    for (const { id, clues } of TOY_REGISTRY) {
+      const mask = clues[2];
+      if (id === 'seance') expect(mask).toEqual(['end with', 'a ?']);
+      else if (id === 'gamer') expect(mask).toEqual(['r..', 'or', 'g....']);
+      else if (id === 'esoc') expect(mask).toEqual(['e...', 'or', 's....']);
+      else if (id === 'grimoire is awesome') expect(mask).toEqual(['grimoire', 'is', 'a......']);
+      else {
+        const words = (id === 'singularity' ? 'black hole' : id).split(' ');
+        expect(mask).toEqual(words.map((word) => word[0] + '.'.repeat(word.length - 1)));
+      }
+    }
+    expect(TOY_REGISTRY[5].clues[1]).toEqual(['deadlock', 'lead dev']);
+    expect(TOY_REGISTRY[13].clues[1]).toEqual(['dynamo.', 'tap the', 'fan.']);
+    expect(TOY_REGISTRY[10].clues[1]).toEqual(['station', '06. copy', 'its keys']);
+    for (const line of ['station 06', 'shortwave', 'station', '0451', 'ritual']) {
+      expect(toyCommand(line)).toEqual({ kind: 'numbers' });
+      expect(toyFind(toyCommand(line))).toBeNull();
+    }
+  });
+  it('skips solved channels and stays on the same clue at full gain', () => {
+    let signal = tune([], undefined, 14);
+    for (const tier of [2, 3, 3, 3]) {
+      signal = tune([], signal);
+      expect(signal).toMatchObject({ index: 14, tier });
+    }
+    expect(tune(['rewind'], signal)).toMatchObject({ index: 15, tier: 1 });
+    expect(tune(['rewind', 'cake', 'esoc', 'nerf bebop'], signal)).toMatchObject({ index: 1, tier: 1 });
+    expect(tune([], signal, 6)).toMatchObject({ index: 6, tier: 1 });
+    expect(tune(TOY_FINDS).lines).toEqual(['no news', 'is good', 'news.']);
+    expect(channel(-1)).toBe(16);
+    expect(channel(17)).toBe(0);
+  });
+  it('pads the last log page and clamps only the missing third row when paging either way', () => {
+    expect(logLines(15, false, [])).toEqual(['log p6/6', '16. ???', '17. ???', '']);
+    expect(logLines(16, false, TOY_FINDS)).toEqual(['log p6/6', 'cake', 'esoc', '']);
+    for (const [index, left, right] of [[0, 15, 3], [1, 16, 4], [2, 16, 5], [14, 11, 16], [15, 12, 0], [16, 13, 1]]) {
+      expect(stepLogPage(index, -1)).toBe(left);
+      expect(stepLogPage(index, 1)).toBe(right);
+    }
+  });
+  it('awards only intentional invocations, with a win required for the numbers station', () => {
+    for (const id of TOY_FINDS) for (const origin of ['boot', 'demo', 'replay'] as const)
+      expect(toyFind(toyCommand(id), origin, true)).toBeNull();
+    expect(toyFind(toyCommand('numbers'))).toBeNull();
+    expect(finaleDue(15, 6)).toBe(false);
+    expect(finaleDue(16, 15)).toBe(false);
+    expect(finaleDue(17, 15)).toBe(true);
+    expect(finaleDue(17, 17)).toBe(false);
+    expect(finaleDue(17, 18)).toBe(false);
+  });
+  it('keeps station controls out of idle lines and secrets out of both programs', () => {
+    for (const asked of [false, true]) {
+      const lines = Array.from({ length: 350 }, (_, i) => toyDemoLine(i, asked));
+      expect(lines.includes('log')).toBe(asked);
+      expect(lines.includes('hint')).toBe(asked);
+      for (const name of TOY_FINDS.slice(4)) expect(lines).not.toContain(name);
+    }
+    for (const line of ['nerfbebop', 'door-stuck', ...TOY_FINDS.slice(3)]) expect([...line].map(phraseListener()).filter(Boolean)).toEqual([]);
+  });
+  it('resolves names, commands and questions in that order of specificity', () => {
+    for (const line of ['door-stuck', 'doorstuck']) expect(toyCommand(line)).toEqual(toyCommand('door stuck'));
+    expect(toyCommand('sv-cheats-1')).toEqual({ kind: 'frog' });
+    expect(toyCommand('mid-boss')).toEqual({ kind: 'midboss' });
+    expect(toyCommand('mo and krill')).toMatchObject({ hero: 'Mo & Krill' });
+    expect(toyCommand('paradox')).toEqual({ kind: 'hero', hero: 'Paradox', storm: false });
+    expect(toyCommand('swap')).toEqual({ kind: 'rewind' });
+    expect(tune([], { index: 14, tier: 1, lines: [] }).lines).toEqual(['paradox.', 'tap the', 'glass.']);
+    expect(toyCommand(' ? ')).toEqual({ kind: 'hint' });
+    expect(toyCommand('book?')).toMatchObject({ kind: 'book' });
+    expect(toyCommand('bebop?')).toMatchObject({ kind: 'hero' });
+    for (const line of ['ask bebop?', 'nerf bebop?', 'really?']) expect(toyCommand(line)).toEqual({ kind: 'seance', question: line });
+    for (const line of ['notes', 'finds', 'list']) expect(toyCommand(line)).toEqual({ kind: 'log' });
+  });
+});
+
+describe('the desk games', () => {
+  it('hexes mistakes and accepts the matching caps or Enter', () => {
+    let hex = '';
+    for (let i = 0; i < 6; i++) hex = frogKey(-1, 's', hex).hex;
+    expect(hex).toBe('ribbit');
+    FROG_KEYS.forEach((char, i) => {
+      expect(CAP_CHARS[toyCap('Key' + char.toUpperCase())!]).toBe(char);
+      expect(frogKey(i, 'x', '')).toEqual({ caught: i, hex: 'r' });
+      expect(frogKey(i, char, '').caught).toBe(i + 1);
+      expect(frogKey(i, 'enter', '').caught).toBe(i + 1);
+    });
+  });
+  it('scores both edges of the sweet spot and gives the fourth punch away', () => {
+    expect([739, 740, 1270, 1271].map((ms) => punch(ms, 2))).toEqual(['whiff', 'stolen', 'stolen', 'late']);
+    expect([0, 2300].map((ms) => punch(ms, 3))).toEqual(['stolen', 'stolen']);
+  });
+  it('takes the fuse steps in order or three knocks, never modifying the next fuse', () => {
+    expect(restore(FUSE, 'fan').power).toEqual(FUSE);
+    expect(restore(FUSE, 'radio').power).toEqual(FUSE);
+    for (const route of [['candle', 'radio', 'fan', 'fan', 'fan'], ['glass', 'glass', 'glass'], ['enter']] as const) {
+      let power = FUSE;
+      route.forEach((part, index) => {
+        const next = restore(power, part);
+        expect(next.on).toBe(index === route.length - 1);
+        power = next.power;
+      });
+    }
+    expect(FUSE.cranks).toBe(0);
+  });
+  it('uses five distinct visible caps, allows retry and both endings', () => {
+    for (const c of NOTES + PHANTOM) expect(CAP_CHARS[toyCap('Key' + c.toUpperCase())!]).toBe(c);
+    const pattern = stationPattern(495);
+    expect(pattern).toMatch(/^[qpzm]{5}$/);
+    expect(repeatNote(pattern, '', 'a')).toBe('retry');
+    expect(repeatNote(pattern, '', pattern[0])).toBe('more');
+    for (const round of [3, 4, 5]) expect(repeatNote(pattern.slice(0, round), pattern.slice(0, round - 1), pattern[round - 1])).toBe(round === 5 ? 'duck' : 'next');
+    expect(repeatNote(pattern, pattern, PHANTOM)).toBe('hello');
+  });
+  it('has an answer for each subject and remembers a stranger within a session', () => {
+    for (const name of ['hello', 'who', 'where', 'proof', 'coffee', 'mug', 'book', 'fan', 'radio', 'door', 'bebop', 'goodbye']) {
+      expect(['yes.', 'no.']).not.toContain(oracle(name, 1).lines[0]);
+    }
+    expect(oracle('ask nerf bebop?', 22).yes).toBe(true);
+    expect(oracle('what now?', 123)).toEqual(oracle('Ask what now?', 123));
+    expect(oracle('where are you?', 123).lines).toEqual(['under', 'the keys']);
+  });
+  it('previews both sides of each conflict and wraps', () => {
+    expect(modChoice(0, -1).name).toBe('missing');
+    expect(modChoice(7, 1).name).toBe('quiet pc');
+    expect(MODS.flat().map((_, i) => modChoice(i, 0).name)).toEqual(MODS.flat());
+  });
+  it('rolls over at five seconds and interpolates between exact samples in both directions', () => {
+    const tape = recorder();
+    for (let t = 0; t <= 8000; t += 50) tape.sample(t, [t, -t]);
+    tape.record(2000, { kind: 'fan' });
+    tape.record(5000, { kind: 'glass' });
+    const { points, events } = tape.read(8000);
+    expect(points).toHaveLength(101);
+    expect(events).toEqual([{ at: 2000, action: { kind: 'glass' } }]);
+    for (const t of [5000, 25, 0, 90]) expect(tapePoint(points, t)).toEqual([3000 + t, -3000 - t]);
   });
 });
