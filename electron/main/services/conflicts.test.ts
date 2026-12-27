@@ -9,7 +9,7 @@
 import { beforeEach, describe, it, expect } from 'vitest';
 import { vi } from 'vitest';
 import type { AppSettings, Mod } from '../../../src/types/mod';
-import { scanMods } from './mods';
+import { getModStatSnapshot, scanMods } from './mods';
 import { parseVpkDirectoriesAsync } from './vpk';
 import { loadSettings } from './settings';
 
@@ -21,7 +21,7 @@ const h = vi.hoisted(() => ({
 }));
 
 vi.mock('./metadata', () => ({ getModMetadata: (k: string) => h.metaMap[k] }));
-vi.mock('./mods', () => ({ scanMods: vi.fn() }));
+vi.mock('./mods', () => ({ scanMods: vi.fn(), getModStatSnapshot: vi.fn() }));
 vi.mock('./vpk', () => ({ parseVpkDirectoriesAsync: vi.fn() }));
 vi.mock('./settings', async importOriginal => ({
     ...(await importOriginal<typeof import('./settings')>()), loadSettings: vi.fn(() => ({})),
@@ -145,6 +145,7 @@ describe('migrateIgnoredConflictKeysForMods', () => {
 describe('indexed conflict scans', () => {
   beforeEach(() => {
     h.metaMap = {};
+    vi.mocked(getModStatSnapshot).mockReset();
     vi.mocked(loadSettings).mockReturnValue({} as AppSettings);
   });
 
@@ -261,6 +262,46 @@ describe('indexed conflict scans', () => {
     ]));
     expect(await detectConflicts('/deadlock')).toEqual([]);
     vi.mocked(parseVpkDirectoriesAsync).mockResolvedValue(new Map([[mods[1].path, filesB]]));
+    expect(await detectConflicts('/deadlock')).toEqual([]);
+  });
+
+  it('matches modConflictIdentity for local mods with fractional mtimeMs so ignores apply', async () => {
+    // Node's fs.Stats.mtime rounds fractional mtimeMs when creating the Date
+    // used for installedAt. Using Math.trunc(mtimeMs) instead of mtime.getTime()
+    // shifts the timestamp by 1ms and breaks local-mod conflict ignores.
+    const mtimeMsA = 1700000000123.8;
+    const mtimeDateMsA = Math.round(mtimeMsA);
+    expect(Math.trunc(mtimeMsA)).not.toBe(mtimeDateMsA);
+
+    const mtimeMsB = 1700000000999.9;
+    const mtimeDateMsB = Math.round(mtimeMsB);
+    expect(Math.trunc(mtimeMsB)).not.toBe(mtimeDateMsB);
+
+    const mods = installed(
+      [['models/heroes/abrams/body.vmdl_c'], ['models/heroes/abrams/body.vmdl_c']],
+      [
+        { size: 4096, installedAt: new Date(mtimeDateMsA).toISOString() },
+        { size: 8192, installedAt: new Date(mtimeDateMsB).toISOString() },
+      ]
+    );
+    const snapshots = new Map([
+      [mods[0], { mtimeMs: mtimeMsA, mtimeDateMs: mtimeDateMsA, size: mods[0].size }],
+      [mods[1], { mtimeMs: mtimeMsB, mtimeDateMs: mtimeDateMsB, size: mods[1].size }],
+    ]);
+    vi.mocked(getModStatSnapshot).mockImplementation((m) => snapshots.get(m));
+
+    const [conflict] = await detectConflicts('/deadlock');
+    const expectedA = modConflictIdentity(mods[0]);
+    const expectedB = modConflictIdentity(mods[1]);
+    const expectedIgnoreKey = conflictPairKey(expectedA, expectedB);
+
+    expect(conflict.modAIdentity).toBe(expectedA);
+    expect(conflict.modBIdentity).toBe(expectedB);
+    expect(conflict.ignoreKey).toBe(expectedIgnoreKey);
+
+    vi.mocked(loadSettings).mockReturnValue({
+      ignoredConflicts: [expectedIgnoreKey],
+    } as AppSettings);
     expect(await detectConflicts('/deadlock')).toEqual([]);
   });
 

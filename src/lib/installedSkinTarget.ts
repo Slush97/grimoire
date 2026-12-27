@@ -4,13 +4,21 @@ import type { Mod } from '../types/mod';
 import type { SkinEditSource } from '../types/skinEditor';
 import type { MovementFxLink } from './movementFx';
 
-export function installedDoorStuckTarget(mod: Mod, context: InstalledTaxonomyContext = {}): SkinEditSource | MovementFxLink | null {
-  return mod.movementFx ? { kind: 'movement', choice: mod.movementFx } : installedSkinTarget(mod, context);
+export function installedDoorStuckTarget(
+  mod: Mod,
+  context: InstalledTaxonomyContext = {},
+  precomputedHeroes?: readonly string[],
+): SkinEditSource | MovementFxLink | null {
+  return mod.movementFx ? { kind: 'movement', choice: mod.movementFx } : installedSkinTarget(mod, context, precomputedHeroes);
 }
 
-export function installedSkinTarget(mod: Mod, context: InstalledTaxonomyContext = {}): SkinEditSource | null {
+export function installedSkinTarget(
+  mod: Mod,
+  context: InstalledTaxonomyContext = {},
+  precomputedHeroes?: readonly string[],
+): SkinEditSource | null {
   if (!isLockerManagedMod(mod)) return null;
-  const heroes = getInstalledCardTaxonomy(mod, context).heroNames;
+  const heroes = precomputedHeroes ?? getInstalledCardTaxonomy(mod, context).heroNames;
   if (!mod.skinEdit?.hero && heroes.length > 1) return null;
   const heroName = canonicalHeroName(mod.skinEdit?.hero ?? heroes[0]
     ?? inferHeroFromTitle(mod.name) ?? '');
@@ -20,8 +28,12 @@ export function installedSkinTarget(mod: Mod, context: InstalledTaxonomyContext 
 
 /** The preview shows the hero's body, so the file itself must change it. Hero tags alone also
  *  cover HUD, sound and effect files. A saved overlay is previewed through its source skins. */
-export function installedHeroPreviewTarget(mod: Mod, context: InstalledTaxonomyContext = {}): SkinEditSource | null {
-  const target = installedSkinTarget(mod, context);
+export function installedHeroPreviewTarget(
+  mod: Mod,
+  context: InstalledTaxonomyContext = {},
+  precomputedHeroes?: readonly string[],
+): SkinEditSource | null {
+  const target = installedSkinTarget(mod, context, precomputedHeroes);
   return target && (mod.skinEdit || mod.bodyModelHeroes?.includes(target.heroName)) ? target : null;
 }
 

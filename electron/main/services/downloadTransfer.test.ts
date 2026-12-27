@@ -1061,4 +1061,253 @@ describe('downloadTransfer', () => {
         })).rejects.toThrow('Download route returned an untrusted server');
         await expect(fs.stat(path)).rejects.toMatchObject({ code: 'ENOENT' });
     });
+
+    it('retries the same mirror with Range after repeated mid-body drops without resetting progress', async () => {
+        const body = Buffer.from('0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ');
+        const ranges: Array<string | undefined> = [];
+        const ifRanges: Array<string | string[] | undefined> = [];
+        const url = await listen((request, response) => {
+            ranges.push(request.headers.range);
+            ifRanges.push(request.headers['if-range']);
+            const offset = Number(/^bytes=(\d+)-$/.exec(request.headers.range ?? '')?.[1] ?? 0);
+            response.writeHead(offset ? 206 : 200, {
+                'Content-Length': body.length - offset,
+                ...(offset ? { 'Content-Range': `bytes ${offset}-${body.length - 1}/${body.length}` } : {}),
+                ETag: '"flaky-v1"',
+            });
+            if (ranges.length <= 2) {
+                response.write(body.subarray(offset, offset + 12));
+                setTimeout(() => response.destroy(), 5);
+            } else {
+                response.end(body.subarray(offset));
+            }
+        });
+        const path = destination('same-mirror-resume.zip');
+        const progress: Array<[number, number]> = [];
+        const statuses: Array<{ phase: string; server: string }> = [];
+
+        await downloadTransfer({
+            candidateUrls: [url],
+            destinationPath: path,
+            onProgress: (downloaded, total) => progress.push([downloaded, total]),
+            onServerStatus: (status) => statuses.push(status),
+        });
+
+        expect(await fs.readFile(path)).toEqual(body);
+        expect(ranges).toEqual([undefined, 'bytes=12-', 'bytes=24-']);
+        expect(ifRanges).toEqual([undefined, '"flaky-v1"', '"flaky-v1"']);
+        expect(statuses).toEqual([{ phase: 'selected', server: '127.0.0.1' }]);
+        expect(progress.every(([downloaded], index) => index === 0 || downloaded >= progress[index - 1][0])).toBe(true);
+        expect(progress.at(-1)).toEqual([body.length, body.length]);
+    });
+
+    it('stops retrying the same mirror when a Range retry drops with zero new bytes', async () => {
+        const body = Buffer.from('moves on after zero-progress retry');
+        let firstHits = 0;
+        const first = await listen((request, response) => {
+            firstHits += 1;
+            const offset = Number(/^bytes=(\d+)-$/.exec(request.headers.range ?? '')?.[1] ?? 0);
+            response.writeHead(offset ? 206 : 200, {
+                'Content-Length': body.length - offset,
+                ...(offset ? { 'Content-Range': `bytes ${offset}-${body.length - 1}/${body.length}` } : {}),
+                ETag: '"zero-progress-v1"',
+            });
+            if (firstHits === 1) response.write(body.subarray(0, 8));
+            setTimeout(() => response.destroy(), 5);
+        });
+        let secondRange: string | undefined;
+        const second = await listen((request, response) => {
+            secondRange = request.headers.range;
+            response.writeHead(206, {
+                'Content-Length': body.length - 8,
+                'Content-Range': `bytes 8-${body.length - 1}/${body.length}`,
+                ETag: '"zero-progress-v1"',
+            });
+            response.end(body.subarray(8));
+        });
+        const path = destination('zero-progress-retry.zip');
+
+        await downloadTransfer({
+            candidateUrls: [first, second],
+            destinationPath: path,
+            onProgress: () => undefined,
+        });
+
+        expect(firstHits).toBe(2);
+        expect(secondRange).toBe('bytes=8-');
+        expect(await fs.readFile(path)).toEqual(body);
+    });
+
+    it('preserves the partial file when a fallback mirror returns 200 so a later mirror can 206 resume', async () => {
+        const body = Buffer.from('do not wipe partial progress while another mirror can resume');
+        const split = 15;
+        let firstHits = 0;
+        const first = await listen((_request, response) => {
+            firstHits += 1;
+            if (firstHits > 1) {
+                response.writeHead(503);
+                response.end();
+                return;
+            }
+            response.writeHead(200, { 'Content-Length': body.length, ETag: '"shared-v1"' });
+            response.write(body.subarray(0, split));
+            setTimeout(() => response.destroy(), 5);
+        });
+        let secondHits = 0;
+        const second = await listen((_request, response) => {
+            secondHits += 1;
+            response.writeHead(200, { 'Content-Length': body.length, ETag: '"other-etag"' });
+            response.end(body);
+        });
+        let thirdRange: string | undefined;
+        const third = await listen((request, response) => {
+            thirdRange = request.headers.range;
+            response.writeHead(206, {
+                'Content-Length': body.length - split,
+                'Content-Range': `bytes ${split}-${body.length - 1}/${body.length}`,
+                ETag: '"shared-v1"',
+            });
+            response.end(body.subarray(split));
+        });
+        const path = destination('defer-200-resume.zip');
+        const progress: Array<[number, number]> = [];
+
+        await downloadTransfer({
+            candidateUrls: [first, second, third],
+            destinationPath: path,
+            onProgress: (downloaded, total) => progress.push([downloaded, total]),
+        });
+
+        expect(secondHits).toBe(1);
+        expect(thirdRange).toBe(`bytes=${split}-`);
+        expect(progress.every(([downloaded]) => downloaded > 0)).toBe(true);
+        expect(await fs.readFile(path)).toEqual(body);
+    });
+
+    it('falls back cleanly to a deferred 200 mirror when all remaining mirrors fail', async () => {
+        const body = Buffer.from('fallback to deferred 200 mirror after later mirror 404s');
+        const split = 11;
+        let firstHits = 0;
+        const first = await listen((_request, response) => {
+            firstHits += 1;
+            if (firstHits > 1) {
+                response.writeHead(503);
+                response.end();
+                return;
+            }
+            response.writeHead(200, { 'Content-Length': body.length, ETag: '"shared-v1"' });
+            response.write(body.subarray(0, split));
+            setTimeout(() => response.destroy(), 5);
+        });
+        const secondRanges: Array<string | undefined> = [];
+        const second = await listen((request, response) => {
+            secondRanges.push(request.headers.range);
+            response.writeHead(200, { 'Content-Length': body.length, ETag: '"other-etag"' });
+            response.end(body);
+        });
+        const third = await listen((_request, response) => {
+            response.writeHead(404);
+            response.end('Not Found');
+        });
+        const path = destination('deferred-200-fallback.zip');
+        const progress: Array<[number, number]> = [];
+
+        await downloadTransfer({
+            candidateUrls: [first, second, third],
+            destinationPath: path,
+            onProgress: (downloaded, total) => progress.push([downloaded, total]),
+        });
+
+        expect(secondRanges).toEqual([`bytes=${split}-`, undefined]);
+        expect(progress).toContainEqual([0, 0]);
+        expect(progress.at(-1)).toEqual([body.length, body.length]);
+        expect(await fs.readFile(path)).toEqual(body);
+    });
+
+    it('resolves per-hop proxy agents across redirects via resolveAgent', async () => {
+        const body = Buffer.from('split-tunnel pac payload');
+        const finalUrl = await listen((_request, response) => {
+            response.writeHead(200, { 'Content-Length': body.length });
+            response.end(body);
+        });
+        const routerUrl = await listen((_request, response) => {
+            response.writeHead(302, { Location: finalUrl });
+            response.end();
+        });
+        const finalAgent = new Agent();
+        const createConnection = vi.spyOn(finalAgent, 'createConnection');
+        const resolveAgent = vi.fn(async (url: string) => (url === finalUrl ? finalAgent : undefined));
+        const path = destination('per-hop-agent.zip');
+
+        await downloadTransfer({
+            candidateUrls: [routerUrl],
+            destinationPath: path,
+            onProgress: () => undefined,
+            resolveAgent,
+        });
+        finalAgent.destroy();
+
+        expect(resolveAgent).toHaveBeenCalledWith(routerUrl);
+        expect(resolveAgent).toHaveBeenCalledWith(finalUrl);
+        expect(createConnection).toHaveBeenCalledTimes(1);
+        expect(await fs.readFile(path)).toEqual(body);
+    });
+
+    it('recovers a single mirror that drops mid-body and then returns 200 with the full archive', async () => {
+        const body = Buffer.from('complete archive served as 200 after a mid-body drop');
+        const split = 14;
+        const ranges: Array<string | undefined> = [];
+        const url = await listen((request, response) => {
+            ranges.push(request.headers.range);
+            response.writeHead(200, {
+                'Content-Length': body.length,
+                ETag: ranges.length === 1 ? '"v1"' : '"v2"',
+            });
+            if (ranges.length === 1) {
+                response.write(body.subarray(0, split));
+                setTimeout(() => response.destroy(), 5);
+            } else {
+                response.end(body);
+            }
+        });
+        const path = destination('single-mirror-200-recovery.zip');
+
+        await downloadTransfer({
+            candidateUrls: [url],
+            destinationPath: path,
+            onProgress: () => undefined,
+        });
+
+        expect(ranges).toEqual([undefined, `bytes=${split}-`, undefined]);
+        expect(await fs.readFile(path)).toEqual(body);
+    });
+
+    it('bounds slow resolveAgent calls by cancellation and connectionTimeoutMs', async () => {
+        const body = Buffer.from('direct fallback when PAC hangs');
+        const url = await listen((_request, response) => {
+            response.writeHead(200, { 'Content-Length': body.length });
+            response.end(body);
+        });
+        const hangingResolve = () => new Promise<Agent | undefined>(() => undefined);
+
+        const cancel = new AbortController();
+        setTimeout(() => cancel.abort(), 30);
+        await expect(downloadTransfer({
+            candidateUrls: [url],
+            destinationPath: destination('pac-cancel.zip'),
+            signal: cancel.signal,
+            resolveAgent: hangingResolve,
+            onProgress: () => undefined,
+        })).rejects.toThrow('CANCELLED_BY_USER');
+
+        const path = destination('pac-timeout.zip');
+        await downloadTransfer({
+            candidateUrls: [url],
+            destinationPath: path,
+            connectionTimeoutMs: 120,
+            resolveAgent: hangingResolve,
+            onProgress: () => undefined,
+        });
+        expect(await fs.readFile(path)).toEqual(body);
+    });
 });

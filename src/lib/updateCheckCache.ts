@@ -64,6 +64,12 @@ export class UpdateCheckCache {
     if (changed) this.notify();
   }
 
+  /** True when a non-expired response is already cached and no refetch is in flight. */
+  isFresh(modId: number): boolean {
+    const cached = this.entries.get(modId);
+    return Boolean(cached && !cached.request && cached.expiresAt > Date.now());
+  }
+
   load(modId: number, fetchList: () => Promise<UpdateCheckList>): Promise<void> {
     const cached = this.entries.get(modId);
     if (cached?.request) return cached.request;

@@ -1,7 +1,7 @@
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import './index.css'
-import { hydrateDownloadedLocales } from './i18n'
+import { ensureInitialLocaleReady, hydrateDownloadedLocales, needsInitialLocaleLoad } from './i18n'
 import App from './App.tsx'
 import { initAutoHideScrollbars } from './lib/autoHideScrollbars'
 import { applyTheme } from './lib/applyTheme'
@@ -19,11 +19,19 @@ applyTheme(window.electronAPI.initialTheme)
 // slow we render in the bundled/cached language anyway.
 void hydrateDownloadedLocales()
 
-createRoot(document.getElementById('root')!).render(
-  <StrictMode>
-    <App />
-  </StrictMode>,
-)
+function mountApp() {
+  createRoot(document.getElementById('root')!).render(
+    <StrictMode>
+      <App />
+    </StrictMode>,
+  )
+}
+
+if (needsInitialLocaleLoad()) {
+  void ensureInitialLocaleReady(150).finally(mountApp)
+} else {
+  mountApp()
+}
 
 // The 3D previews' loader is fetched and decoded once the app has drawn, so it is on hand before
 // the first preview asks for it.

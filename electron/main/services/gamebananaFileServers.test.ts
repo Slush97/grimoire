@@ -951,6 +951,50 @@ describe('gameBananaFileServerSelector', () => {
         expect(fetchImpl).toHaveBeenCalledTimes(2);
         expect(acquire).toHaveBeenCalledTimes(1);
     });
+
+    it('does not cache an empty mirror order for 12 minutes when every probe fails', async () => {
+        let now = 1_000;
+        let online = false;
+        const fetchImpl = vi.fn(async () =>
+            directoryResponse([
+                server('filecache45', 500),
+                server('filecache44', 400),
+                server('filecache43', 300),
+            ]),
+        );
+        const probeCandidate = vi.fn(async (url: string) => {
+            if (!online) return null;
+            return url.includes('filecache44') ? 900 : 100;
+        });
+        const selector = createGameBananaFileServerSelector({
+            fetchImpl,
+            now: () => now,
+            probeCandidate,
+        });
+
+        await expect(selector.getCandidates(canonicalUrl)).resolves.toEqual([
+            'https://files.gamebanana.com/mods/uhd_08_07_2.zip?token=public',
+        ]);
+        await expect(selector.getDiagnostics()).resolves.toMatchObject({
+            needsProbe: true,
+            testedServers: [
+                { server: 'filecache45', available: false },
+                { server: 'filecache44', available: false },
+                { server: 'filecache43', available: false },
+            ],
+        });
+
+        now += 5_000;
+        online = true;
+        await expect(selector.getCandidates(canonicalUrl)).resolves.toEqual([
+            'https://filecache44.gamebanana.com/mods/uhd_08_07_2.zip?token=public',
+            'https://filecache45.gamebanana.com/mods/uhd_08_07_2.zip?token=public',
+            'https://filecache43.gamebanana.com/mods/uhd_08_07_2.zip?token=public',
+            'https://files.gamebanana.com/mods/uhd_08_07_2.zip?token=public',
+        ]);
+        expect(probeCandidate).toHaveBeenCalledTimes(6);
+        expect(fetchImpl).toHaveBeenCalledTimes(1);
+    });
 });
 
 describe('isCanonicalGameBananaFilesUrl', () => {

@@ -28,7 +28,6 @@ import {
   VolumeX,
 } from 'lucide-react';
 import {
-  getConflicts,
   getGameRunningStatus,
   getVanillaStashStatus,
   launchModded,
@@ -40,6 +39,7 @@ import {
   type VanillaStashStatus,
   type VanillaRestoreResult,
 } from '../lib/api';
+import { useConflictsStore } from '../stores/conflictsStore';
 
 import { shouldBlurNsfw } from '../lib/appSettings';
 import { getAssetPath } from '../lib/assetPath';
@@ -110,7 +110,7 @@ function GrimoireTitleIcon() {
 
 export default function Sidebar() {
   const { t } = useTranslation();
-  const [conflictCount, setConflictCount] = useState(0);
+  const conflictCount = useConflictsStore((state) => state.conflictCount);
   const [discoverNotificationCount, setDiscoverNotificationCount] = useState(0);
   const [appVersion, setAppVersion] = useState('');
   const [updateAvailable, setUpdateAvailable] = useState(false);
@@ -329,12 +329,7 @@ export default function Sidebar() {
   // page after ignore/unignore). Those actions don't touch the mods list, so
   // without this the badge stayed stuck at the pre-ignore count until restart.
   const refreshConflictCount = useCallback(async () => {
-    try {
-      const conflicts = await getConflicts();
-      setConflictCount(conflicts.length);
-    } catch {
-      setConflictCount(0);
-    }
+    await useConflictsStore.getState().refresh(useAppStore.getState().mods);
   }, []);
 
   // Hoisted out of the callback below so its dep array can stay narrow: reading
@@ -390,9 +385,10 @@ export default function Sidebar() {
     }
   }, [settings?.experimentalSocial, blurNsfw]);
 
+  const ignoreConflictsByDefault = settings?.ignoreConflictsByDefault ?? false;
   useEffect(() => {
-    void refreshConflictCount();
-  }, [mods, refreshConflictCount]);
+    void useConflictsStore.getState().ensureForMods(mods, { ignoreByDefault: ignoreConflictsByDefault });
+  }, [mods, ignoreConflictsByDefault]);
 
   useEffect(() => {
     const handler = () => void refreshConflictCount();
@@ -554,35 +550,20 @@ export default function Sidebar() {
   );
   const activeNavTone = activeNavIndex >= 0 ? navItems[activeNavIndex]?.tone : undefined;
 
-  // The active target is either the highlighted nav tab or, when on /settings,
-  // the footer Settings button. We measure it against the <aside> so one indicator
-  // can slide across both regions (offsetTop won't work: they have different
-  // offset parents). getBoundingClientRect deltas give aside-relative box coords.
-  const activeTargetEl = (): HTMLElement | null =>
-    settingsActive
-      ? settingsItemRef.current
-      : activeNavIndex >= 0
-        ? navItemRefs.current[activeNavIndex]
-        : null;
+  // Cache every nav target's aside-relative coordinates on resize/scroll/layout
+  // changes so route switches read cached rects with zero synchronous
+  // getBoundingClientRect() layout thrash.
+  type NavRect = { top: number; left: number; width: number; height: number };
+  const cachedNavMetricsRef = useRef<{ items: Map<number, NavRect>; settings: NavRect | null }>({
+    items: new Map(),
+    settings: null,
+  });
 
-  const measureActiveTarget = useCallback(() => {
-    const aside = asideRef.current;
-    const el = activeTargetEl();
-
-    if (!aside || !el) {
+  const applyActiveNavMetrics = useCallback((next: NavRect | null) => {
+    if (!next) {
       setActiveNavMetrics(null);
       return;
     }
-
-    const asideRect = aside.getBoundingClientRect();
-    const elRect = el.getBoundingClientRect();
-    const next = {
-      top: elRect.top - asideRect.top,
-      left: elRect.left - asideRect.left,
-      width: elRect.width,
-      height: elRect.height,
-    };
-
     setActiveNavMetrics((prev) =>
       prev &&
       prev.top === next.top &&
@@ -592,13 +573,72 @@ export default function Sidebar() {
         ? prev
         : next
     );
-    // activeTargetEl is read fresh each call; deps cover what selects it.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeNavIndex, settingsActive]);
+  }, []);
 
+  const refreshCachedNavMetrics = useCallback(() => {
+    const aside = asideRef.current;
+    if (!aside) {
+      cachedNavMetricsRef.current = { items: new Map(), settings: null };
+      setActiveNavMetrics(null);
+      return;
+    }
+    const asideRect = aside.getBoundingClientRect();
+    const items = new Map<number, NavRect>();
+    for (let i = 0; i < navItemRefs.current.length; i++) {
+      const el = navItemRefs.current[i];
+      if (!el) continue;
+      const r = el.getBoundingClientRect();
+      items.set(i, {
+        top: r.top - asideRect.top,
+        left: r.left - asideRect.left,
+        width: r.width,
+        height: r.height,
+      });
+    }
+    const settingsEl = settingsItemRef.current;
+    const settingsRect = settingsEl
+      ? (() => {
+          const r = settingsEl.getBoundingClientRect();
+          return {
+            top: r.top - asideRect.top,
+            left: r.left - asideRect.left,
+            width: r.width,
+            height: r.height,
+          };
+        })()
+      : null;
+    cachedNavMetricsRef.current = { items, settings: settingsRect };
+    const active = settingsActive
+      ? settingsRect
+      : activeNavIndex >= 0
+        ? items.get(activeNavIndex) ?? null
+        : null;
+    applyActiveNavMetrics(active);
+  }, [activeNavIndex, settingsActive, applyActiveNavMetrics]);
+
+  // Keep latest refreshCachedNavMetrics in a ref so resize/scroll listeners stay
+  // stable across route switches instead of detaching and re-observing on every tab change.
+  const refreshCachedNavMetricsRef = useRef(refreshCachedNavMetrics);
+  refreshCachedNavMetricsRef.current = refreshCachedNavMetrics;
+
+  // Measure all nav targets only when structural layout changes (item count or collapse).
   useLayoutEffect(() => {
-    measureActiveTarget();
-  }, [measureActiveTarget, navItems.length, collapsed]);
+    refreshCachedNavMetricsRef.current();
+  }, [navItems.length, collapsed]);
+
+  // On route switches, look up the pre-measured rect without triggering layout.
+  useLayoutEffect(() => {
+    const cached = settingsActive
+      ? cachedNavMetricsRef.current.settings
+      : activeNavIndex >= 0
+        ? cachedNavMetricsRef.current.items.get(activeNavIndex) ?? null
+        : null;
+    if (cached) {
+      applyActiveNavMetrics(cached);
+    } else {
+      refreshCachedNavMetricsRef.current();
+    }
+  }, [activeNavIndex, settingsActive, applyActiveNavMetrics]);
 
   // Enable the glide transition only briefly around an active-target change, so
   // selecting a tab/settings animates the highlight, while nav-list scrolling
@@ -619,25 +659,22 @@ export default function Sidebar() {
 
   useEffect(() => {
     const aside = asideRef.current;
-    const el = activeTargetEl();
-    if (!aside || !el || typeof ResizeObserver === 'undefined') return;
+    if (!aside || typeof ResizeObserver === 'undefined') return;
 
-    const observer = new ResizeObserver(measureActiveTarget);
+    const onLayoutChange = () => refreshCachedNavMetricsRef.current();
+    const observer = new ResizeObserver(onLayoutChange);
     observer.observe(aside);
-    observer.observe(el);
-    // Re-measure when the nav list scrolls: nav-tab targets shift relative to the
-    // aside (the Settings target is in the fixed footer and is unaffected).
     const nav = navScrollRef.current;
-    nav?.addEventListener('scroll', measureActiveTarget, { passive: true });
-    window.addEventListener('resize', measureActiveTarget);
+    if (nav) observer.observe(nav);
+    nav?.addEventListener('scroll', onLayoutChange, { passive: true });
+    window.addEventListener('resize', onLayoutChange);
 
     return () => {
       observer.disconnect();
-      nav?.removeEventListener('scroll', measureActiveTarget);
-      window.removeEventListener('resize', measureActiveTarget);
+      nav?.removeEventListener('scroll', onLayoutChange);
+      window.removeEventListener('resize', onLayoutChange);
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeNavIndex, settingsActive, measureActiveTarget]);
+  }, [collapsed, navItems.length]);
 
   const handleLaunchModded = async () => {
     if (launchPending || stopPending) return;

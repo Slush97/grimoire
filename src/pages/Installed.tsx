@@ -1,7 +1,8 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type RefCallback } from 'react';
+import { lazy, memo, Suspense, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type RefCallback } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { isModLoadedInGame, isReorderBlocked } from '../lib/modLocks';
 import { Trans, useTranslation } from 'react-i18next';
+import type { TFunction } from 'i18next';
 import { createPortal } from 'react-dom';
 import InstalledSkinPreview from '../components/installed/InstalledSkinPreview';
 import { FloatingPanelArea } from '../components/common/FloatingPanelArea';
@@ -43,7 +44,7 @@ import {
   Beaker,
   ArrowDownAZ,
 } from 'lucide-react';
-import { useNavigate, useLocation } from 'react-router-dom';
+import { useNavigate, useLocation, type NavigateFunction } from 'react-router-dom';
 import { showToast } from '../stores/toastStore';
 import { useAppStore, type BrowseArtistRef } from '../stores/appStore';
 import { useModUpdatesStore } from '../stores/modUpdatesStore';
@@ -52,8 +53,7 @@ import { useCategoryStore } from '../stores/categoryStore';
 import { categoryModelForSection } from '../lib/categoryPaths';
 import { defaultInstalledTagOrder, installedTagChangesForVariants, type InstalledTaxonomyContext } from '../lib/installedCardTaxonomy';
 import { getActiveDeadlockPath, getInstallationScope, shouldBlurNsfw } from '../lib/appSettings';
-import { isImprintPending } from '../lib/imprintPending';
-import { getConflicts, openModsFolder, getModDetails, downloadMod, createSnapshot, detectUnknownModFilters, detectUnknownModCacheBulk, cancelUnknownModDetection, onUnknownModDetectionProgress, applyUnknownModMatch, applyUnknownCustomMod, associateUnknownMod, mergeMods, unmergeMod, extractMergeSource, addMergeSources, replaceMergeSources, setModIgnoreUpdates, getLockerOverview, imprintAllInstalled, onImprintAllInstalledProgress, imprintPreflight, launchModded } from '../lib/api';
+import { openModsFolder, getModDetails, downloadMod, createSnapshot, detectUnknownModFilters, detectUnknownModCacheBulk, cancelUnknownModDetection, onUnknownModDetectionProgress, applyUnknownModMatch, applyUnknownCustomMod, associateUnknownMod, mergeMods, unmergeMod, extractMergeSource, addMergeSources, replaceMergeSources, setModIgnoreUpdates, imprintAllInstalled, onImprintAllInstalledProgress, imprintPreflight, launchModded } from '../lib/api';
 import type { UnmergeModResult, ImportCustomModArgs, ImportCustomModResult } from '../lib/api';
 import type { ModConflict } from '../lib/api';
 import type { Mod, UnknownModDetectionProgress, UnknownModFilterGuess, MergedModSource, MergeSourceReplacement, AssociateUnknownModArgs } from '../types/mod';
@@ -64,19 +64,41 @@ import {
   type MergeSourceUpdateOutcome,
   type MergeSourceUpdateSkip,
 } from '../lib/mergeSourceUpdate';
-import ModDetailsModal from '../components/ModDetailsModal';
 import { useInstalledRequirements } from '../components/requirements/useInstalledRequirements';
 import ImportSourceMenu from '../components/interchange/ImportSourceMenu';
-import ExportModal from '../components/interchange/ExportModal';
-import VariantPickerModal from '../components/VariantPickerModal';
-import ModUpdatesModal from '../components/installed/ModUpdatesModal';
-import ImportCustomModsModal from '../components/ImportCustomModsModal';
-import MergeModsModal from '../components/MergeModsModal';
-import MergedContentsModal from '../components/MergedContentsModal';
+
+// Closed modals are lazy-loaded so the initial Installed route bundle stays lean.
+const ModDetailsModal = lazy(() => import('../components/ModDetailsModal'));
+const ExportModal = lazy(() => import('../components/interchange/ExportModal'));
+const VariantPickerModal = lazy(() => import('../components/VariantPickerModal'));
+const ModUpdatesModal = lazy(() => import('../components/installed/ModUpdatesModal'));
+const ImportCustomModsModal = lazy(() => import('../components/ImportCustomModsModal'));
+const MergeModsModal = lazy(() => import('../components/MergeModsModal'));
+const MergedContentsModal = lazy(() => import('../components/MergedContentsModal'));
+const ManageModListsModal = lazy(() =>
+  import('../components/installed/ManageModListsModal').then((m) => ({ default: m.ManageModListsModal }))
+);
+const LockerOverridesModal = lazy(() =>
+  import('../components/LockerOverridesModal').then((m) => ({ default: m.LockerOverridesModal }))
+);
+const MakeCustomModModal = lazy(() =>
+  import('../components/installed/MakeCustomModModal').then((m) => ({ default: m.MakeCustomModModal }))
+);
+const UnknownFilterGuessModal = lazy(() =>
+  import('../components/installed/unknown/UnknownFixModals').then((m) => ({ default: m.UnknownFilterGuessModal }))
+);
+const BulkUnknownFixModal = lazy(() =>
+  import('../components/installed/unknown/UnknownFixModals').then((m) => ({ default: m.BulkUnknownFixModal }))
+);
+const ImprintModal = lazy(() =>
+  import('../components/installed/imprint/ImprintModal').then((m) => ({ default: m.ImprintModal }))
+);
+const ImprintDetailsModal = lazy(() =>
+  import('../components/installed/imprint/ImprintDetailsModal').then((m) => ({ default: m.ImprintDetailsModal }))
+);
 import { deriveModNameFromPath } from '../lib/customModImport';
 import { useBackdropDismiss } from '../components/common/useBackdropDismiss';
 import { modLoadOrder } from '../lib/lockerUtils';
-import { gameBananaCategoryLabel } from '../lib/gameBananaCategories';
 import {
   canJoinLocalVariantGroup,
   canGroupMod,
@@ -92,7 +114,19 @@ import { classifyModFiles } from '../lib/updateFileMatch';
 import { decideFileDownload, groupModUpdates, modUpdateGroup, replaceableFilesFor, summarizeUpdateScope } from '../lib/updateActions';
 import { installsOutsideMerge, mergeSourceInstalls } from '../lib/updateCheck';
 import { updateCheckCache } from '../lib/updateCheckCache';
-import { visibleInstalledMods } from '../lib/visibleMods';
+import { useConflictsStore } from '../stores/conflictsStore';
+import { countLockerOverrides, useLockerOverviewStore } from '../stores/lockerOverviewStore';
+import {
+  getCachedEntryKeys,
+  getCachedInstalledTagOrder,
+  getCachedUnfilteredVisibleEntries,
+  getInstalledLibraryIndex,
+  isPriorityMod,
+  matchesInstalledSourceFilter,
+  type PrecomputedCardTaxonomy,
+  type PrecomputedDoorStuckTarget,
+} from '../components/installed/installedLibraryIndex';
+import { shouldHideQuickDelete } from '../components/installed/installedWindowing';
 import { sameEntryCardProps } from '../components/installed/sameEntryCardProps';
 import { entryCardShell } from '../components/installed/entryCardShell';
 import { isModCardDragTarget } from '../components/installed/cardDragSurface';
@@ -128,10 +162,8 @@ import {
   writeStoredModLists,
 } from '../lib/modLists';
 import { CreateModListModal } from '../components/installed/ModListMenu';
-import { ManageModListsModal } from '../components/installed/ManageModListsModal';
 import { InstalledProfilesMenu } from '../components/installed/InstalledProfilesMenu';
 import { Button } from '../components/common/ui';
-import { LockerOverridesModal } from '../components/LockerOverridesModal';
 import type { InstalledWindowView as ViewMode } from '../components/installed/installedWindowing';
 import { EmptyState, ConfirmModal } from '../components/common/PageComponents';
 import { InstalledSection } from '../components/installed/InstalledSection';
@@ -143,7 +175,7 @@ import { entrySelectionIds, visibleSelectionEntries } from '../components/instal
 import { useShiftKey } from '../components/installed/useShiftKey';
 import { InstalledFilterMenu } from '../components/installed/InstalledFilterMenu';
 import { sortInstalledEntries, type InstalledSortMode } from '../lib/installedSort';
-import { EMPTY_CUSTOM_TAGS, EMPTY_TAG_ORDER, customTagsForMods, useInstalledTagsStore } from '../stores/installedTagsStore';
+import { EMPTY_CUSTOM_TAGS, EMPTY_TAG_ORDER, useInstalledTagsStore } from '../stores/installedTagsStore';
 import { InstalledOptionsMenu } from '../components/installed/InstalledOptionsMenu';
 import { InstalledIssuesButton, InstalledIssuesModal } from '../components/installed/InstalledIssuesModal';
 import { useInstalledIssuesStore } from '../stores/installedIssuesStore';
@@ -151,13 +183,10 @@ import { ModCard } from '../components/installed/ModCard';
 import { EMPTY_LIST_IDS } from '../components/installed/emptyIds';
 import { DeleteModsModal, type DeleteModsTarget } from '../components/installed/DeleteModsModal';
 import { ModBackupDeletePrompt } from '../components/installed/ModBackupsSubmenu';
-import { MakeCustomModModal } from '../components/installed/MakeCustomModModal';
 import type { FoundUnknownMatch } from '../components/installed/unknown/foundMatch';
-import { UnknownFilterGuessModal, BulkUnknownFixModal } from '../components/installed/unknown/UnknownFixModals';
-import { type ImprintModalState, ImprintModal } from '../components/installed/imprint/ImprintModal';
-import { ImprintDetailsModal } from '../components/installed/imprint/ImprintDetailsModal';
+import type { ImprintModalState } from '../components/installed/imprint/ImprintModal';
 import { InstalledSkeleton } from '../components/installed/InstalledSkeleton';
-import { type ModEntry, type InstalledTag, type EntrySwapTarget, buildModEntries, isEntryEnabled, isEntryPriority, clampPriorityBandIndex, spliceDraggedGroupOrder, entrySortPriority, entryName, entrySearchText, entryPrimaryMod, entryDetailsAnchor, entryIsLocal, entryRemoval, entryHeroNames, entryTags, flattenEntries, entryRepresentativeId, entryDisabledPreferenceKey, buildCompactPriorityOrder } from '../lib/modEntries';
+import { type ModEntry, type EntrySwapTarget, isEntryEnabled, isEntryPriority, clampPriorityBandIndex, spliceDraggedGroupOrder, entryName, entryPrimaryMod, entryDetailsAnchor, entryIsLocal, entryRemoval, entryHeroNames, entryTags, flattenEntries, entryRepresentativeId, entryDisabledPreferenceKey } from '../lib/modEntries';
 
 const installedToolbarIconClass = 'inline-flex h-[38px] w-[38px] shrink-0 cursor-pointer items-center justify-center rounded-lg border border-border bg-bg-secondary text-text-primary transition-colors hover:bg-bg-tertiary focus:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-50';
 
@@ -325,6 +354,16 @@ interface InstalledEntryCardProps {
   listIds: readonly string[];
   onToggleList: (entry: ModEntry, listId: string) => void;
   onCreateList: (entry: ModEntry) => void;
+  /** Optional page-level precomputed values to eliminate per-card hook & taxonomy work. */
+  t?: TFunction;
+  navigate?: NavigateFunction;
+  doorStuckEnabled?: boolean;
+  tagScope?: string | null;
+  revealNsfwOnHover?: boolean;
+  cardTaxonomy?: PrecomputedCardTaxonomy;
+  doorStuckTarget?: PrecomputedDoorStuckTarget;
+  previewKeys?: readonly string[];
+  hideQuickDelete?: boolean;
 }
 
 /**
@@ -336,7 +375,18 @@ interface InstalledEntryCardProps {
  * The thin per-card closures ModCard wants are rebuilt here, inside the memo
  * boundary, where they are cheap.
  */
-export const InstalledEntryCard = memo(function InstalledEntryCard({
+interface InstalledEntryCardCoreProps extends InstalledEntryCardProps {
+  t: TFunction;
+  navigate: NavigateFunction;
+  doorStuckEnabled: boolean;
+  tagScope: string | null;
+  revealNsfwOnHover: boolean;
+  cardTaxonomy?: PrecomputedCardTaxonomy;
+  doorStuckTarget: PrecomputedDoorStuckTarget;
+  previewKeys: readonly string[];
+}
+
+function InstalledEntryCardCore({
   entry,
   viewMode,
   hideNsfwPreviews,
@@ -379,21 +429,19 @@ export const InstalledEntryCard = memo(function InstalledEntryCard({
   listIds,
   onToggleList,
   onCreateList,
-}: InstalledEntryCardProps) {
-  const navigate = useNavigate();
-  const { t } = useTranslation();
-  const doorStuckEnabled = useAppStore(state => state.settings?.experimentalFoundry);
-  const taxonomyContext = useCategoryStore(useShallow(state => ({
-    heroByCategoryId: state.heroByCategoryId, heroNames: state.heroNames, pathsByModel: state.pathsByModel,
-  })));
+  t,
+  navigate,
+  doorStuckEnabled,
+  tagScope,
+  revealNsfwOnHover,
+  cardTaxonomy,
+  doorStuckTarget: target,
+  previewKeys,
+  hideQuickDelete,
+}: InstalledEntryCardCoreProps) {
   const previewMod = entry.kind === 'single' ? entry.mod : entry.enabledVariants[0] ?? entry.primary;
-  const target = installedDoorStuckTarget(previewMod, taxonomyContext);
-  // Every file the Alt preview can show, in picker order. Alt+wheel steps through them.
-  const previewKeys = useMemo(() => (entry.kind === 'single' ? [entry.mod] : entry.variants)
-    .filter(variant => installedMotionTarget(variant) || installedHeroPreviewTarget(variant, taxonomyContext) || installedPropTarget(variant))
-    .map(variant => variant.metaKey), [entry, taxonomyContext]);
   const previewKey = previewKeys.includes(previewMod.metaKey) ? previewMod.metaKey : previewKeys[0] ?? previewMod.metaKey;
-  const pinPreview = previewKeys.length ? () => pinInstalledPreview(previewKeys, previewKey) : undefined;
+  const pinPreview = previewKeys.length ? () => pinInstalledPreview([...previewKeys], previewKey) : undefined;
   const openDoorStuck = doorStuckEnabled && target ? () => {
     if ('kind' in target && target.kind === 'movement') {
       const settings = useAppStore.getState().settings;
@@ -410,6 +458,11 @@ export const InstalledEntryCard = memo(function InstalledEntryCard({
     return (
       <ModCard
         mod={mod}
+        t={t}
+        cardTaxonomy={cardTaxonomy}
+        tagScope={tagScope}
+        revealNsfwOnHover={revealNsfwOnHover}
+        hideQuickDelete={hideQuickDelete}
         onOpenDoorStuck={openDoorStuck}
         previewKeys={previewKeys}
         onPinPreview={pinPreview}
@@ -483,6 +536,11 @@ export const InstalledEntryCard = memo(function InstalledEntryCard({
   const outdatedVariant = entry.enabledVariants.find(v => v.outdatedVdata) ?? entry.variants.find(v => v.outdatedVdata);
   return (
     <ModCard
+      t={t}
+      cardTaxonomy={cardTaxonomy}
+      tagScope={tagScope}
+      revealNsfwOnHover={revealNsfwOnHover}
+      hideQuickDelete={hideQuickDelete}
       onOpenDoorStuck={openDoorStuck}
       previewMetaKey={previewKey}
       previewKeys={previewKeys}
@@ -564,6 +622,62 @@ export const InstalledEntryCard = memo(function InstalledEntryCard({
       }}
     />
   );
+}
+
+function InstalledEntryCardStandalone(props: InstalledEntryCardProps) {
+  const navigate = useNavigate();
+  const { t } = useTranslation();
+  const doorStuckEnabled = useAppStore(state => !!state.settings?.experimentalFoundry);
+  const tagScope = useAppStore(state => getInstallationScope(state.settings));
+  const revealNsfwOnHover = useAppStore(state => state.settings?.revealNsfwOnHover ?? false);
+  const taxonomyContext = useCategoryStore(useShallow(state => ({
+    heroByCategoryId: state.heroByCategoryId, heroNames: state.heroNames, pathsByModel: state.pathsByModel,
+  })));
+  const previewMod = props.entry.kind === 'single' ? props.entry.mod : props.entry.enabledVariants[0] ?? props.entry.primary;
+  const target = installedDoorStuckTarget(previewMod, taxonomyContext);
+  const previewKeys = useMemo(() => (props.entry.kind === 'single' ? [props.entry.mod] : props.entry.variants)
+    .filter(variant => installedMotionTarget(variant) || installedHeroPreviewTarget(variant, taxonomyContext) || installedPropTarget(variant))
+    .map(variant => variant.metaKey), [props.entry, taxonomyContext]);
+  return (
+    <InstalledEntryCardCore
+      {...props}
+      t={props.t ?? t}
+      navigate={props.navigate ?? navigate}
+      doorStuckEnabled={props.doorStuckEnabled ?? doorStuckEnabled}
+      tagScope={props.tagScope !== undefined ? props.tagScope : tagScope}
+      revealNsfwOnHover={props.revealNsfwOnHover ?? revealNsfwOnHover}
+      doorStuckTarget={props.doorStuckTarget !== undefined ? props.doorStuckTarget : target}
+      previewKeys={props.previewKeys ?? previewKeys}
+    />
+  );
+}
+
+export const InstalledEntryCard = memo(function InstalledEntryCard(props: InstalledEntryCardProps) {
+  if (
+    props.t &&
+    props.navigate &&
+    props.doorStuckEnabled !== undefined &&
+    props.tagScope !== undefined &&
+    props.revealNsfwOnHover !== undefined &&
+    props.cardTaxonomy &&
+    props.doorStuckTarget !== undefined &&
+    props.previewKeys !== undefined
+  ) {
+    return (
+      <InstalledEntryCardCore
+        {...props}
+        t={props.t}
+        navigate={props.navigate}
+        doorStuckEnabled={props.doorStuckEnabled}
+        tagScope={props.tagScope}
+        revealNsfwOnHover={props.revealNsfwOnHover}
+        cardTaxonomy={props.cardTaxonomy}
+        doorStuckTarget={props.doorStuckTarget}
+        previewKeys={props.previewKeys}
+      />
+    );
+  }
+  return <InstalledEntryCardStandalone {...props} />;
 }, sameEntryCardProps);
 
 function previewEntriesForDrag(
@@ -627,15 +741,21 @@ function getCardSizeGridStyle(multiplier: number): CSSProperties {
   } as CSSProperties;
 }
 
+const EMPTY_LIST_GROUPS: ReturnType<typeof buildInstalledListGroups> = [];
+const EMPTY_ENTRY_LIST_IDS_MAP = new Map<string, string[]>();
+const EMPTY_LIST_COUNTS_MAP = new Map<string, number>();
+const EMPTY_ENTRY_CONFLICTS_MAP = new Map<string, ModConflict[]>();
+
 export default function Installed() {
   const [viewport, setViewport] = useState<HTMLDivElement | null>(null);
   const [toolbar, setToolbar] = useState<HTMLDivElement | null>(null);
   return <FloatingPanelArea viewport={viewport} topBoundary={toolbar}>
-    <InstalledPage viewportRef={setViewport} toolbarRef={setToolbar} />
+    <InstalledPage viewport={viewport} viewportRef={setViewport} toolbarRef={setToolbar} />
   </FloatingPanelArea>;
 }
 
-function InstalledPage({ viewportRef, toolbarRef }: {
+const InstalledPage = memo(function InstalledPage({ viewport, viewportRef, toolbarRef }: {
+  viewport: HTMLDivElement | null;
   viewportRef: RefCallback<HTMLDivElement>;
   toolbarRef: RefCallback<HTMLDivElement>;
 }) {
@@ -739,33 +859,44 @@ function InstalledPage({ viewportRef, toolbarRef }: {
   // guard otherwise, and settings carry the active-profile marker.
   const handleProfileApplied = useCallback(() => {
     void loadMods({ force: true });
-    void loadSettings();
+    void loadSettings({ force: true });
   }, [loadMods, loadSettings]);
 
-  // Source mods absorbed into a merged VPK still live on disk (disabled) so
-  // unmerge can restore them, but the merged mod is now the source of truth,
-  // and Locker artifacts are managed from the Locker (see visibleInstalledMods).
-  // Downstream rendering, reorder, and update checks all run off `visibleMods`.
-  // Memoized so the array identity (and the entry identities derived from it)
-  // only changes when `mods` does; the memoized card grid depends on that.
-  const visibleMods = useMemo(() => visibleInstalledMods(mods), [mods]);
-  const unknownMods = useMemo(() => mods.filter(mod => mod.isUnknown).sort((a, b) => a.priority - b.priority), [mods]);
+  const heroByCategoryId = useCategoryStore((state) => state.heroByCategoryId);
+  const heroNames = useCategoryStore((state) => state.heroNames);
+  const pathsByModel = useCategoryStore((state) => state.pathsByModel);
+  const loadCategoryTree = useCategoryStore((state) => state.load);
+  const taxonomyContext = useMemo<InstalledTaxonomyContext>(
+    () => ({ heroByCategoryId, heroNames, pathsByModel }),
+    [heroByCategoryId, heroNames, pathsByModel],
+  );
+  const libraryIndex = useMemo(
+    () => getInstalledLibraryIndex(mods, taxonomyContext, customTags, savedTagOrder),
+    [mods, taxonomyContext, customTags, savedTagOrder],
+  );
+  const {
+    visibleMods,
+    unknownMods,
+    pendingImprintCount,
+    allEntries,
+    enabledEntries,
+    disabledEntries,
+    entryFacetMeta,
+    swapTargets: indexedSwapTargets,
+    compactOrder,
+    localCount,
+    gbCount,
+    heroOptions,
+    rawTagOptions,
+    enabledByLoadOrder,
+    priorityByLoadOrder,
+    numberedByLoadOrder,
+    priorityPositionById,
+    loadPositionById,
+  } = libraryIndex;
   useInstalledRequirements(visibleMods);
   const issuesOpen = useInstalledIssuesStore(state => state.open);
   const setIssuesOpen = useInstalledIssuesStore(state => state.setOpen);
-  // Mods the bulk imprint could plausibly act on: visible (locker artifacts and
-  // absorbed sources already excluded above) that are not yet imprinted OR
-  // carry a stale embed (legacy format / sidecar drift, pending re-imprint).
-  // Merged mods count under the same uniform rule (see isImprintPending: a
-  // pre-feature merge has no embed and no flags, and IS pending work). Drives
-  // the toolbar button's hide-when-done visibility. Deliberately optimistic:
-  // files the backend would classify as loaded or anomalous still count (they
-  // need attention, so the entry point stays up); the preflight modal is the
-  // source of truth for what actually happens.
-  const pendingImprintCount = useMemo(
-    () => visibleMods.filter(isImprintPending).length,
-    [visibleMods]
-  );
   const [cardSizeMultiplier, setCardSizeMultiplierState] = useState(readInstalledCardSizeMultiplier);
   const setCardSizeMultiplier = useCallback((nextMultiplier: number) => {
     const clampedMultiplier = clampCardSizeMultiplier(nextMultiplier);
@@ -778,23 +909,16 @@ function InstalledPage({ viewportRef, toolbarRef }: {
   );
   const viewMode: ViewMode = cardSizeMultiplier < CARD_SIZE_COMPACT_MULTIPLIER ? 'compact' : 'grid';
   // Locker overrides (hero cards + ability sounds) live off the mod list in
-  // citadel/grimoire. The toolbar icon opens the manage popup; the badge shows
-  // how many are applied. Count is fetched on mount (covers changes made over
-  // in the Locker) and refreshed from the popup's onChanged.
+  // citadel/grimoire. Read from the shared cached store so switching back from
+  // Locker or Browse paints the badge synchronously with zero IPC churn.
   const [lockerOverridesOpen, setLockerOverridesOpen] = useState(false);
-  const [lockerOverrideCount, setLockerOverrideCount] = useState(0);
-  const refreshLockerOverrideCount = useCallback(async () => {
-    try {
-      const ov = await getLockerOverview();
-      setLockerOverrideCount(
-        ov.cards.length + ov.sounds.length + ov.colors.length + ov.trippySkins.length,
-      );
-    } catch {
-      setLockerOverrideCount(0);
-    }
+  const lockerOverview = useLockerOverviewStore((state) => state.overview);
+  const lockerOverrideCount = countLockerOverrides(lockerOverview);
+  const refreshLockerOverrideCount = useCallback(async (force = false) => {
+    await useLockerOverviewStore.getState().load({ force });
   }, []);
   useEffect(() => {
-    void refreshLockerOverrideCount();
+    void refreshLockerOverrideCount(false);
   }, [refreshLockerOverrideCount]);
   const [search, setSearch] = useState('');
   // Non-default sorting or filtering makes the library a read-only view of
@@ -887,11 +1011,8 @@ function InstalledPage({ viewportRef, toolbarRef }: {
   useEffect(() => {
     localStorage.setItem('installedSourceSel', JSON.stringify(sourceSel));
   }, [sourceSel]);
-  const [conflictMap, setConflictMap] = useState<Map<string, ModConflict[]>>(new Map());
-  // Raw pair count from detectConflicts. conflictMap.size / 2 only works when
-  // every mod is in exactly one pair — when one mod conflicts with multiple
-  // peers, that math produces fractional or wrong totals.
-  const [conflictPairCount, setConflictPairCount] = useState(0);
+  const conflictMap = useConflictsStore((state) => state.conflictMap);
+  const conflictPairCount = useConflictsStore((state) => state.conflictCount);
   const [modToDelete, setModToDelete] = useState<DeleteModsTarget | null>(null);
   const [customUnknownMod, setCustomUnknownMod] = useState<Mod | null>(null);
   // Sources for the in-progress merge. Non-null means the modal is open.
@@ -930,7 +1051,8 @@ function InstalledPage({ viewportRef, toolbarRef }: {
   const shiftHeld = useShiftKey();
   const [enabledCollapsed, setEnabledCollapsed] = useState(false);
   const [disabledCollapsed, setDisabledCollapsed] = useState(false);
-  const getVisibleSelection = useStableCallback(() => visibleSelection);
+  const getVisibleSelectionRef = useRef<() => ReturnType<typeof visibleSelectionEntries>>(() => []);
+  const getVisibleSelection = useCallback(() => getVisibleSelectionRef.current(), []);
   const { selectedIds, setSelectedIds, toggleSelection } = useInstalledSelection(mods, getVisibleSelection);
   // Per-item progress for the in-flight bulk enable/disable. While set, the
   // action bar swaps its buttons for a "Enabling 2/5…" line so users see
@@ -1105,19 +1227,13 @@ function InstalledPage({ viewportRef, toolbarRef }: {
   const updatableMergeSources = useModUpdateCheckStore(state => state.updatableMergeSources);
   const updatingModIds = useModUpdatesStore(state => state.state.updatingModIds);
   const submittingModIds = useModUpdatesStore(state => state.submittingModIds);
-  const heroByCategoryId = useCategoryStore((state) => state.heroByCategoryId);
-  const heroNames = useCategoryStore((state) => state.heroNames);
-  const pathsByModel = useCategoryStore((state) => state.pathsByModel);
-  const loadCategoryTree = useCategoryStore((state) => state.load);
-  const taxonomyContext = useMemo<InstalledTaxonomyContext>(
-    () => ({ heroByCategoryId, heroNames, pathsByModel }),
-    [heroByCategoryId, heroNames, pathsByModel],
-  );
   const categoryModelStamp = useMemo(() => [...new Set([
     'ModCategory', ...visibleMods.map(mod => categoryModelForSection(mod.sourceSection)),
   ])].sort().join(','), [visibleMods]);
   useEffect(() => {
+    const trees = useCategoryStore.getState().treesByModel;
     for (const model of categoryModelStamp.split(',')) {
+      if (trees[model] !== undefined) continue;
       // Offline with no cached tree: supplied category names remain usable.
       void loadCategoryTree(model).catch(() => {});
     }
@@ -1860,12 +1976,16 @@ function InstalledPage({ viewportRef, toolbarRef }: {
     return entry.variants.length > 0 && entry.variants.every((v) => selectedIds.has(v.id));
   };
 
-  // Recomputed each render — cheap, and ensures action-bar counts/labels
-  // track the live `mods` state after each bulk toggle.
-  const selectedMods = mods.filter((m) => selectedIds.has(m.id));
+  const selectedMods = useMemo(
+    () => (selectedIds.size === 0 ? [] : mods.filter((m) => selectedIds.has(m.id))),
+    [mods, selectedIds],
+  );
   // Grouping as variants is local-only. Merged outputs also stay standalone:
   // their card is the only route to contents, unmerge, and share-code recovery.
-  const groupSelectionEligibility = localVariantSelectionEligibility(selectedMods);
+  const groupSelectionEligibility = useMemo(
+    () => localVariantSelectionEligibility(selectedMods),
+    [selectedMods],
+  );
   const canGroupSelectionAsVariants = groupSelectionEligibility.eligible;
 
   // Make the selection one mod with N variants. Every member adopts the first
@@ -2322,85 +2442,13 @@ function InstalledPage({ viewportRef, toolbarRef }: {
     return () => window.removeEventListener('keydown', handler);
   }, [selectionBusy, bulkProgress]);
 
-  // Refresh the mod list whenever any download completes — covers 1-Click
-  // protocol installs (no UI navigation triggers loadMods) and the regular
-  // Browse → Download flow when the user is already on this page.
+  // Completed downloads refresh mods persistently via listenForDownloadLibraryChanges in App.
+  const ignoreConflictsByDefault = settings?.ignoreConflictsByDefault ?? false;
   useEffect(() => {
-    if (!activeDeadlockPath) return;
-    const unsubscribe = window.electronAPI.onDownloadComplete(() => {
-      loadMods();
-    });
-    return unsubscribe;
-  }, [activeDeadlockPath, loadMods]);
+    void useConflictsStore.getState().ensureForMods(mods, { ignoreByDefault: ignoreConflictsByDefault });
+  }, [mods, ignoreConflictsByDefault]);
 
-  useEffect(() => {
-    const loadConflictData = async () => {
-      try {
-        const conflicts = await getConflicts();
-        const map = new Map<string, ModConflict[]>();
-        for (const conflict of conflicts) {
-          const existingA = map.get(conflict.modA) || [];
-          existingA.push(conflict);
-          map.set(conflict.modA, existingA);
-          const existingB = map.get(conflict.modB) || [];
-          existingB.push(conflict);
-          map.set(conflict.modB, existingB);
-        }
-        setConflictMap(map);
-        setConflictPairCount(conflicts.length);
-      } catch {
-        setConflictMap(new Map());
-        setConflictPairCount(0);
-      }
-    };
-    if (mods.length > 0) {
-      loadConflictData();
-    }
-  }, [mods]);
-
-  // Group variants sharing a GB mod id under a single card. Singletons and
-  // custom imports (no GB id) keep their old card behavior. Absorbed merge
-  // sources are excluded: they're represented by the merged mod card.
-  // Memoized (and placed above the early returns, where hooks must live) so
-  // entry object identities survive unrelated state changes (conflict map,
-  // update flags, select mode). The memoized card wrapper depends on this:
-  // rebuilding entries every render would re-render every card on each
-  // page-level setState.
-  const allEntries = useMemo(() => buildModEntries(visibleMods), [visibleMods]);
-  const { pickerGroupId, pickerEntry, setPickerGroupId, renamePickerMod, swapTargets, beginSwap, toggleVariant } = useInstalledModSwap(allEntries, taxonomyContext);
-  const enabledEntries = useMemo(
-    () =>
-      allEntries
-        .filter(isEntryEnabled)
-        .sort((a, b) => entrySortPriority(a) - entrySortPriority(b)),
-    [allEntries]
-  );
-  const disabledEntries = useMemo(
-    () =>
-      allEntries
-        .filter((e) => !isEntryEnabled(e))
-        .sort((a, b) => entrySortPriority(a) - entrySortPriority(b)),
-    [allEntries]
-  );
-
-  // Per-entry hero/tag metadata, keyed by entry.key. entryHeroNames/entryTags
-  // do real work per mod (category ancestry, canonical hero names,
-  // inferHeroFromTitle for sounds), and the option-bucket + filter passes below
-  // hit them for every entry on every render - including drag-start renders that
-  // only flip draggingKey. Rebuilding only for library or taxonomy changes
-  // keeps those passes to cheap Map lookups, so a drag pickup paints the
-  // overlay without rescanning the whole library. Mirrors entryConflicts.
-  const entryFacetMeta = useMemo(() => {
-    const byKey = new Map<string, { heroNames: string[]; tags: InstalledTag[] }>();
-    for (const entry of allEntries) {
-      const members = entry.kind === 'single' ? [entry.mod] : entry.variants;
-      byKey.set(entry.key, { heroNames: entryHeroNames(entry, taxonomyContext), tags: [
-        ...entryTags(entry, taxonomyContext),
-        ...customTagsForMods(customTags, members).map(tag => ({ key: `custom:${tag.id}`, label: tag.name })),
-      ] });
-    }
-    return byKey;
-  }, [allEntries, taxonomyContext, customTags]);
+  const { pickerGroupId, pickerEntry, setPickerGroupId, renamePickerMod, swapTargets, beginSwap, toggleVariant } = useInstalledModSwap(allEntries, taxonomyContext, indexedSwapTargets);
 
   // List membership, deliberately kept OUT of entryFacetMeta: that cache is
   // independent of list assignments, so folding list ids into it would
@@ -2411,6 +2459,7 @@ function InstalledPage({ viewportRef, toolbarRef }: {
   // Per-entry list ids with identities that persist across renders (plus the
   // module-level EMPTY_LIST_IDS fallback), same contract as entryConflicts.
   const entryListIds = useMemo(() => {
+    if (listMembership.size === 0) return EMPTY_ENTRY_LIST_IDS_MAP;
     const byKey = new Map<string, string[]>();
     for (const entry of allEntries) {
       const ids = listMembership.get(entryDisabledPreferenceKey(entry));
@@ -2421,7 +2470,7 @@ function InstalledPage({ viewportRef, toolbarRef }: {
   // Counts shown in the filter popover and the manage dialog. Live entries only,
   // so an orphaned key (uninstalled mod) never inflates a list's count.
   const listCounts = useMemo(
-    () => countLiveMembers(modLists, new Set(allEntries.map(entryDisabledPreferenceKey))),
+    () => (modLists.length === 0 ? EMPTY_LIST_COUNTS_MAP : countLiveMembers(modLists, new Set(allEntries.map(entryDisabledPreferenceKey)))),
     [modLists, allEntries]
   );
   // Shaped for FilterCheckList, which the TAGS block uses too.
@@ -2434,6 +2483,7 @@ function InstalledPage({ viewportRef, toolbarRef }: {
   // renders (plus the module-level EMPTY_CONFLICTS fallback) so memoized
   // cards only re-render when their own conflicts change.
   const entryConflicts = useMemo(() => {
+    if (conflictMap.size === 0) return EMPTY_ENTRY_CONFLICTS_MAP;
     const byKey = new Map<string, ModConflict[]>();
     for (const entry of allEntries) {
       if (entry.kind === 'single') {
@@ -2761,15 +2811,15 @@ function InstalledPage({ viewportRef, toolbarRef }: {
     toggleSelection({ key: occurrenceKey, ids: entrySelectionIds(entry) }, shiftKey);
   });
 
-  const compactOrder = buildCompactPriorityOrder(allEntries);
   const conflictCount = conflictPairCount;
-  const unknownFilterCacheById: Record<string, UnknownModFilterGuess> = {};
-  for (const mod of unknownMods) {
-    const cached = getUnknownCache(mod);
-    if (cached) {
-      unknownFilterCacheById[mod.id] = cached;
+  const unknownFilterCacheById = useMemo(() => {
+    const map: Record<string, UnknownModFilterGuess> = {};
+    for (const mod of unknownMods) {
+      const cached = unknownFilterCache[unknownModCacheKey(mod)] ?? unknownFilterCache[mod.id];
+      if (cached) map[mod.id] = cached;
     }
-  }
+    return map;
+  }, [unknownMods, unknownFilterCache]);
   // Auto-matching against GameBanana (CRC + filter search) is the rate-
   // limited path. Gated behind an experimental toggle while it's being
   // reworked; when off, only the manual "Make Custom Mod" path is offered.
@@ -2786,35 +2836,11 @@ function InstalledPage({ viewportRef, toolbarRef }: {
         progress: unknownDetectionProgress[unknownFilterGuess.mod.id],
       }
     : null;
-  // Cached per-entry hero/tag lookups (see entryFacetMeta); fall back to a live
-  // compute if an entry somehow isn't in the cache.
-  const heroNamesOf = (entry: ModEntry): string[] =>
-    entryFacetMeta.get(entry.key)?.heroNames ?? entryHeroNames(entry, taxonomyContext);
-  const tagsOf = (entry: ModEntry): InstalledTag[] =>
-    entryFacetMeta.get(entry.key)?.tags ?? entryTags(entry, taxonomyContext);
 
-  // Hero and tag buckets are built from allEntries (not the filtered view) so
-  // the option lists stay stable as selections change.
-  const heroOptionMap = new Map<string, number>();
-  const tagOptionMap = new Map<string, { label: string; count: number; custom?: boolean }>(customTags.map(tag => [
-    `custom:${tag.id}`, { label: tag.name, count: 0, custom: true },
-  ]));
-  for (const entry of allEntries) {
-    for (const heroName of heroNamesOf(entry)) {
-      heroOptionMap.set(heroName, (heroOptionMap.get(heroName) ?? 0) + 1);
-    }
-    for (const tag of tagsOf(entry)) {
-      const previous = tagOptionMap.get(tag.key);
-      tagOptionMap.set(tag.key, { label: previous?.label ?? tag.label, count: (previous?.count ?? 0) + 1, custom: previous?.custom });
-    }
-  }
-  const heroOptions = Array.from(heroOptionMap, ([name, count]) => ({ name, count }))
-    .sort((a, b) => a.name.localeCompare(b.name));
-  const tagOptions = Array.from(tagOptionMap.entries())
-    .map(([key, { label, count, custom }]) => ({ key, label: custom ? label : gameBananaCategoryLabel(label, t), count, custom }))
-    .sort((a, b) => a.label.localeCompare(b.label));
-  const defaultTagOrder = defaultInstalledTagOrder(tagOptions, pathsByModel);
-  const tagOrder = [...savedTagOrder, ...defaultTagOrder.filter(key => !savedTagOrder.includes(key))];
+  const { tagOptions, tagOrder } = useMemo(
+    () => getCachedInstalledTagOrder(rawTagOptions, t, pathsByModel, savedTagOrder),
+    [rawTagOptions, t, pathsByModel, savedTagOrder],
+  );
   const createCustomTag = (name: string) => {
     if (!tagScope || tagOptions.some(tag => tag.label.toLocaleLowerCase() === name.trim().slice(0, 80).toLocaleLowerCase())) return false;
     return useInstalledTagsStore.getState().create(tagScope, name);
@@ -2829,31 +2855,14 @@ function InstalledPage({ viewportRef, toolbarRef }: {
     setTagFilter(previous => previous.filter(tag => tag !== key));
     setExcludedTagFilter(previous => previous.filter(tag => tag !== key));
   };
-  const removedCount = removedMods.size === 0 ? 0 : allEntries.filter(entry => entryRemoval(entry, removedMods)).length;
-  const localCount = allEntries.filter(entryIsLocal).length;
-  const gbCount = allEntries.length - localCount;
+  const removedCount = useMemo(
+    () => (removedMods.size === 0 ? 0 : allEntries.filter(entry => entryRemoval(entry, removedMods)).length),
+    [removedMods, allEntries],
+  );
   const enabledCount = enabledEntries.length;
   const disabledCount = disabledEntries.length;
-
-  // Global load-order position (1..N) of each enabled mod, in true load order
-  // (modLoadOrder folds in the addon-folder index, so overflow-folder mods rank
-  // after base ones instead of restarting their pakNN at 1). Drives the
-  // load-order badge so the displayed number never repeats across folders, and
-  // commitLoadPosition repositions within this same ordering.
-  const enabledByLoadOrder = visibleMods
-    .filter((m) => m.enabled)
-    .sort((a, b) => modLoadOrder(a) - modLoadOrder(b));
-  // Priority-root (Global) mods form their own precedence band ahead of normal
-  // addons: they load in pak05..pak99 inside citadel/grimoire, while normal
-  // mods number 1..N across citadel/addons*. Keeping the two bands numbered
-  // independently lets both Global and normal cards edit their load order.
-  const isPriorityMod = (m: Mod) => !!m.priorityMod || m.metaKey.startsWith('grimoire/');
-  const priorityByLoadOrder = enabledByLoadOrder.filter(isPriorityMod);
-  const numberedByLoadOrder = enabledByLoadOrder.filter((m) => !isPriorityMod(m));
   const priorityModCount = priorityByLoadOrder.length;
   const enabledModCount = numberedByLoadOrder.length;
-  const priorityPositionById = new Map(priorityByLoadOrder.map((m, i) => [m.id, i + 1] as const));
-  const loadPositionById = new Map(numberedByLoadOrder.map((m, i) => [m.id, i + 1] as const));
 
   const handleCopyEnabledMods = async () => {
     // Use the same enabled list the UI shows (visibleMods / load order), not the
@@ -2882,7 +2891,8 @@ function InstalledPage({ viewportRef, toolbarRef }: {
   // disabled whenever any of these is active (see viewIsReorderable) because the
   // displayed order no longer maps to load-order priority; the canonical
   // priority order lives on enabledEntries/compactOrder and is untouched.
-  const searchNeedle = search.trim().toLowerCase();
+  const deferredSearch = useDeferredValue(search);
+  const searchNeedle = deferredSearch.trim().toLowerCase();
   const toggleList = (key: string) => {
     if (searchNeedle) {
       const next = new Set(searchListState.query === searchNeedle ? searchListState.collapsed : []);
@@ -2904,43 +2914,66 @@ function InstalledPage({ viewportRef, toolbarRef }: {
   const viewIsReorderable = !listsView && !searchNeedle && !filtersActive && !sortActive;
   const disabledAlphabetical = disabledSortMode === 'name';
   const { visibleEnabled, visibleDisabled } = useMemo(() => {
-    const matchesSearchEntry = (entry: ModEntry) =>
-      !searchNeedle || entrySearchText(entry).toLowerCase().includes(searchNeedle);
-    const matchesSourceEntry = (entry: ModEntry) =>
-      entryIsLocal(entry) ? sourceSel.includes('local') : sourceSel.includes('gamebanana');
-    const matchesHeroEntry = (entry: ModEntry) =>
-      heroFilter.length === 0 || (entryFacetMeta.get(entry.key)?.heroNames ?? entryHeroNames(entry, taxonomyContext)).some(hero => heroFilter.includes(hero));
-    const matchesTagEntry = (entry: ModEntry) => {
-      const tags = entryFacetMeta.get(entry.key)?.tags ?? entryTags(entry, taxonomyContext);
-      return (tagFilter.length === 0 || tags.some(tag => tagFilter.includes(tag.key)))
-        && !tags.some(tag => excludedTagFilter.includes(tag.key));
+    const unfiltered = !searchNeedle && !sourceActive && !removedOnly && !heroActive && tagFilter.length === 0 && excludedTagFilter.length === 0 && listFilter.length === 0;
+    if (unfiltered) {
+      return getCachedUnfilteredVisibleEntries({
+        enabledEntries,
+        disabledEntries,
+        entryFacetMeta,
+        taxonomyContext,
+        sortMode,
+        includeEnabled: statusSel.includes('enabled'),
+        includeDisabled: statusSel.includes('disabled'),
+        disabledAlphabetical,
+        disabledOrder,
+        disabledFavorites,
+      });
+    }
+
+    const heroFilterSet = heroFilter.length > 0 ? new Set(heroFilter) : null;
+    const tagFilterSet = tagFilter.length > 0 ? new Set(tagFilter) : null;
+    const excludedTagSet = excludedTagFilter.length > 0 ? new Set(excludedTagFilter) : null;
+    const listFilterSet = listFilter.length > 0 ? new Set(listFilter) : null;
+    const allowLocal = sourceSel.includes('local');
+    const allowGb = sourceSel.includes('gamebanana');
+    const sourceFilterActive = allowLocal !== allowGb;
+
+    const matchesAllFilters = (entry: ModEntry) => {
+      const meta = entryFacetMeta.get(entry.key);
+      if (searchNeedle) {
+        const hay = meta?.searchTextLower ?? entryName(entry).toLowerCase();
+        if (!hay.includes(searchNeedle)) return false;
+      }
+      if (sourceFilterActive || (!allowLocal && !allowGb)) {
+        if (!matchesInstalledSourceFilter(entry, sourceSel)) return false;
+      }
+      if (removedOnly && !entryRemoval(entry, removedMods)) return false;
+      if (heroFilterSet) {
+        const heroes = meta?.heroNames ?? entryHeroNames(entry, taxonomyContext);
+        if (!heroes.some((hero) => heroFilterSet.has(hero))) return false;
+      }
+      if (tagFilterSet || excludedTagSet) {
+        const tags = meta?.tags ?? entryTags(entry, taxonomyContext);
+        if (tagFilterSet && !tags.some((tag) => tagFilterSet.has(tag.key))) return false;
+        if (excludedTagSet && tags.some((tag) => excludedTagSet.has(tag.key))) return false;
+      }
+      if (listFilterSet) {
+        const ids = entryListIds.get(entry.key) ?? EMPTY_LIST_IDS;
+        if (!ids.some((id) => listFilterSet.has(id))) return false;
+      }
+      return true;
     };
-    // Selecting several lists unions them (same as tags), but the list axis as a
-    // whole ANDs with the others.
-    const matchesListEntry = (entry: ModEntry) =>
-      listFilter.length === 0 ||
-      (entryListIds.get(entry.key) ?? EMPTY_LIST_IDS).some((id) => listFilter.includes(id));
-    const matchesAllFilters = (entry: ModEntry) =>
-      matchesSearchEntry(entry) &&
-      matchesSourceEntry(entry) &&
-      (!removedOnly || !!entryRemoval(entry, removedMods)) &&
-      matchesHeroEntry(entry) &&
-      matchesTagEntry(entry) &&
-      matchesListEntry(entry);
     const sortEntries = (entries: ModEntry[]) => sortInstalledEntries(entries, sortMode,
       entry => entryFacetMeta.get(entry.key)?.heroNames ?? entryHeroNames(entry, taxonomyContext));
+    const filteredEnabled = enabledEntries.filter(matchesAllFilters);
+    const filteredDisabled = disabledEntries.filter(matchesAllFilters);
     const visibleEnabled = statusSel.includes('enabled')
-      ? sortEntries(enabledEntries.filter(matchesAllFilters))
+      ? (sortMode === 'priority' ? filteredEnabled : sortEntries(filteredEnabled))
       : [];
-    const defaultSortedDisabled = sortEntries(disabledEntries.filter(matchesAllFilters));
+    const defaultSortedDisabled = sortMode === 'priority' ? filteredDisabled : sortEntries(filteredDisabled);
     const disabledDefaultIndex = new Map(
       defaultSortedDisabled.map((entry, index) => [entry.key, index])
     );
-    // A-Z drops the saved drag order (that's the point of asking for it) but
-    // keeps the pinned band: the star's promise is "pins it to the top", so
-    // favorites sort A-Z among themselves, then everything else does. A top-bar
-    // sort drops it too: one drag saves every disabled key, so keeping it would
-    // leave the section ignoring the sort the user just picked.
     const visibleDisabled = statusSel.includes('disabled')
       ? [...defaultSortedDisabled].sort(createDisabledEntryComparator({
           favorites: disabledFavorites,
@@ -2954,27 +2987,40 @@ function InstalledPage({ viewportRef, toolbarRef }: {
         }))
       : [];
     return { visibleEnabled, visibleDisabled };
-  }, [searchNeedle, sourceSel, removedOnly, removedMods, heroFilter, tagFilter, excludedTagFilter, listFilter, entryFacetMeta, taxonomyContext, entryListIds, sortMode, sortActive, statusSel, enabledEntries, disabledEntries, disabledAlphabetical, disabledOrder, disabledFavorites]);
+  }, [searchNeedle, sourceActive, heroActive, sourceSel, removedOnly, removedMods, heroFilter, tagFilter, excludedTagFilter, listFilter, entryFacetMeta, taxonomyContext, entryListIds, sortMode, sortActive, statusSel, enabledEntries, disabledEntries, disabledAlphabetical, disabledOrder, disabledFavorites]);
   const totalMatches = visibleEnabled.length + visibleDisabled.length;
-  const listGroups = useMemo(() => buildInstalledListGroups([...visibleEnabled, ...visibleDisabled], modLists, listPreferences.unlistedOrder), [visibleEnabled, visibleDisabled, modLists, listPreferences.unlistedOrder]);
-  const activeCollapsedLists = searchNeedle
-    ? new Set(searchListState.query === searchNeedle ? searchListState.collapsed : []) : collapsedLists;
-  const visibleSelection = listsView
-    ? listSelectionEntries(listGroups, activeCollapsedLists)
-    : visibleSelectionEntries(visibleEnabled, visibleDisabled, enabledCollapsed, disabledCollapsed);
-  const selectedListKeys = [...new Set(selectedMods.map(modPreferenceKey))];
+  const listGroups = useMemo(
+    () => (listsView ? buildInstalledListGroups([...visibleEnabled, ...visibleDisabled], modLists, listPreferences.unlistedOrder) : EMPTY_LIST_GROUPS),
+    [listsView, visibleEnabled, visibleDisabled, modLists, listPreferences.unlistedOrder],
+  );
+  const activeCollapsedLists = useMemo(
+    () => (searchNeedle ? new Set(searchListState.query === searchNeedle ? searchListState.collapsed : []) : collapsedLists),
+    [searchNeedle, searchListState, collapsedLists],
+  );
+  useLayoutEffect(() => {
+    getVisibleSelectionRef.current = () => (
+      listsView
+        ? listSelectionEntries(listGroups, activeCollapsedLists)
+        : visibleSelectionEntries(visibleEnabled, visibleDisabled, enabledCollapsed, disabledCollapsed)
+    );
+  }, [listsView, listGroups, activeCollapsedLists, visibleEnabled, visibleDisabled, enabledCollapsed, disabledCollapsed]);
+  const selectedListKeys = useMemo(
+    () => (selectedMods.length === 0 ? [] : [...new Set(selectedMods.map(modPreferenceKey))]),
+    [selectedMods],
+  );
   const fileSelection = (id: string, add: boolean) => {
     const selectedKeys = new Set(selectedListKeys);
     commitModLists(add
       ? selectedListKeys.reduce((next, key) => addListMembership(next, id, key), modLists)
       : modLists.map((list) => list.id === id ? { ...list, keys: list.keys.filter((key) => !selectedKeys.has(key)) } : list));
   };
-  const navigationEntries = listsView
-    ? [...new Map(visibleListOccurrences(listGroups, activeCollapsedLists).map(({ entry }) => [entry.key, entry])).values()]
-    : [...visibleEnabled, ...visibleDisabled];
-  const detailsNavigationEntries = navigationEntries.filter(
-    (entry) => typeof entryPrimaryMod(entry).gameBananaId === 'number'
-  );
+  const detailsNavigationEntries = useMemo(() => {
+    if (!detailsSourceModId) return [];
+    const navigationEntries = listsView
+      ? [...new Map(visibleListOccurrences(listGroups, activeCollapsedLists).map(({ entry }) => [entry.key, entry])).values()]
+      : [...visibleEnabled, ...visibleDisabled];
+    return navigationEntries.filter((entry) => typeof entryPrimaryMod(entry).gameBananaId === 'number');
+  }, [detailsSourceModId, listsView, listGroups, activeCollapsedLists, visibleEnabled, visibleDisabled]);
   const detailsNavigationIndex = detailsSourceModId
     ? detailsNavigationEntries.findIndex((entry) =>
         entry.kind === 'single'
@@ -2994,7 +3040,7 @@ function InstalledPage({ viewportRef, toolbarRef }: {
 
   const selectAllVisible = () => {
     setSelectedIds(new Set(
-      visibleSelection.flatMap((entry) => entry.ids)
+      getVisibleSelection().flatMap((entry) => entry.ids)
     ));
   };
 
@@ -3088,8 +3134,8 @@ function InstalledPage({ viewportRef, toolbarRef }: {
   );
   // dnd-kit broadcasts context changes whenever this array identity changes,
   // even if every key is identical. Keep unrelated page state out of it.
-  const enabledSortableKeys = useMemo(() => previewEnabled.map((entry) => entry.key), [previewEnabled]);
-  const disabledSortableKeys = useMemo(() => previewDisabled.map((entry) => entry.key), [previewDisabled]);
+  const enabledSortableKeys = useMemo(() => getCachedEntryKeys(previewEnabled), [previewEnabled]);
+  const disabledSortableKeys = useMemo(() => getCachedEntryKeys(previewDisabled), [previewDisabled]);
 
   const sortableEnabled = viewIsReorderable && !selectMode && !shiftHeld;
 
@@ -3255,7 +3301,11 @@ function InstalledPage({ viewportRef, toolbarRef }: {
    * entries/conflicts, useStableCallback handlers), or derived per card, so
    * unrelated page state changes leave the card subtrees untouched.
    */
-  const cardPropsFor = (entry: ModEntry, occurrenceKey?: string): InstalledEntryCardProps => ({
+  const doorStuckEnabled = !!settings?.experimentalFoundry;
+  const revealNsfwOnHover = settings?.revealNsfwOnHover ?? false;
+  const cardPropsFor = (entry: ModEntry, occurrenceKey?: string): InstalledEntryCardProps => {
+    const facet = entryFacetMeta.get(entry.key);
+    return {
     entry,
     viewMode,
     hideNsfwPreviews: installedHideNsfwPreviews,
@@ -3309,7 +3359,16 @@ function InstalledPage({ viewportRef, toolbarRef }: {
     listIds: entryListIds.get(entry.key) ?? EMPTY_LIST_IDS,
     onToggleList: toggleEntryList,
     onCreateList: openCreateListFor,
-  });
+    t,
+    navigate,
+    doorStuckEnabled,
+    tagScope,
+    revealNsfwOnHover,
+    cardTaxonomy: facet?.cardTaxonomy,
+    doorStuckTarget: facet?.doorStuckTarget,
+    previewKeys: facet?.previewKeys,
+    };
+  };
 
   const renderEntryCard = (entry: ModEntry) => <InstalledEntryCard {...cardPropsFor(entry)} />;
 
@@ -3342,17 +3401,20 @@ function InstalledPage({ viewportRef, toolbarRef }: {
           <InstalledVirtualGrid
             entries={entries}
             scrollRef={installedScrollRef}
+            scrollElement={viewport}
+            initialScrollOffset={installedPageScrollTop}
             gridClassName={gridClasses}
             gridStyle={gridStyle}
             viewMode={viewMode}
             revealEntryKey={revealEntryKey}
             dragging={draggingSection === section && draggingKey !== null}
             draggingKey={draggingSection === section ? draggingKey : null}
-            renderEntry={(entry, renderContent) => (
+            renderEntry={(entry, renderContent, cardWidth) => (
               <SortableEntryCard
                 key={entry.key}
                 sortableDisabled={!sectionSortable || isEntryOrderLocked(entry)}
                 renderContent={renderContent}
+                hideQuickDelete={shouldHideQuickDelete(cardWidth)}
                 {...cardPropsFor(entry)}
               />
             )}
@@ -3435,7 +3497,7 @@ function InstalledPage({ viewportRef, toolbarRef }: {
         className={`sticky top-0 z-30 -mx-4 mb-4 border-b border-hl/5 px-4 py-3 sm:-mx-6 sm:px-6 ${
           settings?.sidebarTransparent
             ? 'app-background-fixed'
-            : 'bg-bg-primary/95 backdrop-blur supports-[backdrop-filter]:bg-bg-primary/80'
+            : 'bg-bg-primary/95'
         }`}
       >
         <div className="flex flex-wrap items-center gap-2" data-installed-toolbar>
@@ -3528,13 +3590,15 @@ function InstalledPage({ viewportRef, toolbarRef }: {
       )}
 
       {lockerOverridesOpen && (
-        <LockerOverridesModal
-          onClose={() => setLockerOverridesOpen(false)}
-          onChanged={() => {
-            void refreshLockerOverrideCount();
-            loadMods({ silent: true });
-          }}
-        />
+        <Suspense fallback={null}>
+          <LockerOverridesModal
+            onClose={() => setLockerOverridesOpen(false)}
+            onChanged={() => {
+              void refreshLockerOverrideCount(true);
+              loadMods({ silent: true });
+            }}
+          />
+        </Suspense>
       )}
 
       {!listsView && (searchNeedle || filtersActive) && totalMatches === 0 && (
@@ -3589,9 +3653,15 @@ function InstalledPage({ viewportRef, toolbarRef }: {
         gridClassName={gridClasses}
         gridStyle={gridStyle}
         scrollRef={installedScrollRef}
+        scrollElement={viewport}
         viewMode={viewMode}
         revealEntryKey={revealEntryKey}
-        renderEntry={(entry, occurrence) => <StaticEntryCard {...cardPropsFor(entry, occurrence)} />}
+        renderEntry={(entry, occurrence, cardWidth) => (
+          <StaticEntryCard
+            hideQuickDelete={cardWidth !== undefined && shouldHideQuickDelete(cardWidth)}
+            {...cardPropsFor(entry, occurrence)}
+          />
+        )}
       />}
       {!listsView && (visibleEnabled.length > 0 || (!searchNeedle && !filtersActive)) && (
         <div className="mb-6">
@@ -3605,7 +3675,7 @@ function InstalledPage({ viewportRef, toolbarRef }: {
                 onApplied={() => {
                   handleProfileApplied();
                   // A profile can carry its own Locker effects.
-                  void refreshLockerOverrideCount();
+                  void refreshLockerOverrideCount(true);
                 }}
               />
             }
@@ -3648,14 +3718,16 @@ function InstalledPage({ viewportRef, toolbarRef }: {
       )}
 
       {updateAllConfirmOpen && (
-        <ModUpdatesModal
-          mods={visibleMods}
-          updateIds={menuUpdateIds}
-          onUpdate={handleUpdateGroup}
-          onIgnore={handleIgnoreUpdateGroup}
-          onOpen={openUpdateMenuMod}
-          onClose={() => setUpdateAllConfirmOpen(false)}
-        />
+        <Suspense fallback={null}>
+          <ModUpdatesModal
+            mods={visibleMods}
+            updateIds={menuUpdateIds}
+            onUpdate={handleUpdateGroup}
+            onIgnore={handleIgnoreUpdateGroup}
+            onOpen={openUpdateMenuMod}
+            onClose={() => setUpdateAllConfirmOpen(false)}
+          />
+        </Suspense>
       )}
 
       <InstalledIssuesModal open={issuesOpen} onClose={() => setIssuesOpen(false)} mods={mods}
@@ -3678,37 +3750,41 @@ function InstalledPage({ viewportRef, toolbarRef }: {
         />
       )}
       {managingLists && (
-        <ManageModListsModal
-          lists={modLists}
-          entries={allEntries}
-          hideNsfw={installedHideNsfwPreviews}
-          initialListId={typeof managingLists === 'string' ? managingLists : undefined}
-          onMembership={(id, key, member) => commitModLists(setListMembership(modLists, id, key, member))}
-          onCreate={(name) => createModList(name, [])}
-          counts={listCounts}
-          onClose={() => {
-            if (!bulkProgress) setManagingLists(false);
-          }}
-          onRename={renameModList}
-          onReorder={(id, overId) => commitModLists(reorderList(modLists, id, overId))}
-          onIcon={(id, icon) => commitModLists(setListIcon(modLists, id, icon))}
-          onDelete={deleteModList}
-          onSetEnabled={setModListEnabled}
-          progress={bulkProgress}
-        />
+        <Suspense fallback={null}>
+          <ManageModListsModal
+            lists={modLists}
+            entries={allEntries}
+            hideNsfw={installedHideNsfwPreviews}
+            initialListId={typeof managingLists === 'string' ? managingLists : undefined}
+            onMembership={(id, key, member) => commitModLists(setListMembership(modLists, id, key, member))}
+            onCreate={(name) => createModList(name, [])}
+            counts={listCounts}
+            onClose={() => {
+              if (!bulkProgress) setManagingLists(false);
+            }}
+            onRename={renameModList}
+            onReorder={(id, overId) => commitModLists(reorderList(modLists, id, overId))}
+            onIcon={(id, icon) => commitModLists(setListIcon(modLists, id, icon))}
+            onDelete={deleteModList}
+            onSetEnabled={setModListEnabled}
+            progress={bulkProgress}
+          />
+        </Suspense>
       )}
 
       {/* Add variants to an existing local mod. The same batch-import dialog
           as the toolbar's, minus the per-row name: the group owns the name. */}
       {addVariantTarget && (
-        <ImportCustomModsModal
-          addToGroup={{ modName: addVariantTarget.modName, nsfw: addVariantTarget.nsfw }}
-          pendingPaths={addVariantTarget.pendingPaths}
-          onConsumedPaths={() => setAddVariantTarget(target => target ? { ...target, pendingPaths: undefined } : target)}
-          onClose={closeAddVariant}
-          onImport={importVariantsIntoGroup}
-          onFinished={reportVariantImport}
-        />
+        <Suspense fallback={null}>
+          <ImportCustomModsModal
+            addToGroup={{ modName: addVariantTarget.modName, nsfw: addVariantTarget.nsfw }}
+            pendingPaths={addVariantTarget.pendingPaths}
+            onConsumedPaths={() => setAddVariantTarget(target => target ? { ...target, pendingPaths: undefined } : target)}
+            onClose={closeAddVariant}
+            onImport={importVariantsIntoGroup}
+            onFinished={reportVariantImport}
+          />
+        </Suspense>
       )}
 
       {(() => {
@@ -3751,49 +3827,51 @@ function InstalledPage({ viewportRef, toolbarRef }: {
             .map((variant) => variant.id),
         );
         return (
-          <VariantPickerModal
-            modName={primary.name}
-            onRenameMod={localGroup ? name => renamePickerMod(primary, name, () => renameLocalMod(primary, name)) : undefined}
-            variants={variants}
-            conflictsByVariantId={conflictsByVariantId}
-            onToggle={toggleVariant}
-            onMoveVariant={(target, direction) => liveEntry.kind === 'group' ? moveVariant(liveEntry, target, direction) : undefined}
-            onReorderVariantTo={(source, neighbor, position) =>
-              reorderVariantTo(source, neighbor, position)
-            }
-            onDeleteVariant={deleteMod}
-            onRenameVariant={(variant, label) => setVariantLabel(variant.id, label)}
-            onOpenModDetails={
-              primary.gameBananaId
-                ? () => {
-                    // Stash the picker so the user can return to it after
-                    // closing the details modal.
-                    setPickerGroupId(null);
-                    openModDetails(entryDetailsAnchor(liveEntry, (id) => updatesAvailable.has(id)));
-                  }
-                : undefined
-            }
-            // Keep normal pickers unchanged; their card menu owns file additions.
-            onAddVariant={
-              localGroup
-                ? (paths) => {
-                    setPickerGroupId(null);
-                    openAddVariant(liveEntry, paths);
-                  }
-                : undefined
-            }
-            onGalleryChange={localGroup ? images => useAppStore.getState().setLocalModGallery(primary.id, images) : undefined}
-            onNsfwChange={localGroup ? nsfw => useAppStore.getState().setModsNsfw(variants.map(variant => variant.id), nsfw) : undefined}
-            onDetachVariant={primary.localGroupId ? (variant) => detachVariant(variant) : undefined}
-            variantsWithUpdate={variantsWithUpdate}
-            onUpdateGroup={
-              variantsWithUpdate.size > 0
-                ? () => handleUpdateGroup(variants.map((variant) => variant.id))
-                : undefined
-            }
-            isUpdating={variants.some(variant => unavailableUpdateIds.has(variant.id))}
-            onClose={() => setPickerGroupId(null)}
-          />
+          <Suspense fallback={null}>
+            <VariantPickerModal
+              modName={primary.name}
+              onRenameMod={localGroup ? name => renamePickerMod(primary, name, () => renameLocalMod(primary, name)) : undefined}
+              variants={variants}
+              conflictsByVariantId={conflictsByVariantId}
+              onToggle={toggleVariant}
+              onMoveVariant={(target, direction) => liveEntry.kind === 'group' ? moveVariant(liveEntry, target, direction) : undefined}
+              onReorderVariantTo={(source, neighbor, position) =>
+                reorderVariantTo(source, neighbor, position)
+              }
+              onDeleteVariant={deleteMod}
+              onRenameVariant={(variant, label) => setVariantLabel(variant.id, label)}
+              onOpenModDetails={
+                primary.gameBananaId
+                  ? () => {
+                      // Stash the picker so the user can return to it after
+                      // closing the details modal.
+                      setPickerGroupId(null);
+                      openModDetails(entryDetailsAnchor(liveEntry, (id) => updatesAvailable.has(id)));
+                    }
+                  : undefined
+              }
+              // Keep normal pickers unchanged; their card menu owns file additions.
+              onAddVariant={
+                localGroup
+                  ? (paths) => {
+                      setPickerGroupId(null);
+                      openAddVariant(liveEntry, paths);
+                    }
+                  : undefined
+              }
+              onGalleryChange={localGroup ? images => useAppStore.getState().setLocalModGallery(primary.id, images) : undefined}
+              onNsfwChange={localGroup ? nsfw => useAppStore.getState().setModsNsfw(variants.map(variant => variant.id), nsfw) : undefined}
+              onDetachVariant={primary.localGroupId ? (variant) => detachVariant(variant) : undefined}
+              variantsWithUpdate={variantsWithUpdate}
+              onUpdateGroup={
+                variantsWithUpdate.size > 0
+                  ? () => handleUpdateGroup(variants.map((variant) => variant.id))
+                  : undefined
+              }
+              isUpdating={variants.some(variant => unavailableUpdateIds.has(variant.id))}
+              onClose={() => setPickerGroupId(null)}
+            />
+          </Suspense>
         );
       })()}
 
@@ -3832,149 +3910,151 @@ function InstalledPage({ viewportRef, toolbarRef }: {
         document.body
       )}
 
-      {detailsMod && (
-        <ModDetailsModal
-          mod={detailsMod}
-          section={detailsSection}
-          installed={detailsInstalledFileIds.size > 0}
-          installedFileIds={detailsInstalledFileIds}
-          activeFileIds={detailsActiveFileIds}
-          hideNsfwPreviews={installedHideNsfwPreviews}
-          dateAdded={detailsDates?.dateAdded}
-          dateModified={detailsDates?.dateModified}
-          offline={detailsOffline}
-          updateAvailable={detailsUpdate.flagged}
-          removal={detailsInstalledMods.map(mod => removedMods.get(mod.id)).find(Boolean)}
-          updateFileIds={detailsUpdate.updateFileIds}
-          archivedByAuthor={detailsUpdate.archived}
-          replaceableFiles={detailsUpdate.replaceableFiles}
-          onReplace={handleDetailsDownload}
-          ignoreUpdates={detailsIgnoreUpdates}
-          ignoreUpdatesPending={detailsIgnoreUpdatesPending}
-          onToggleIgnoreUpdates={
-            detailsInstalledMods.length > 0 ? handleToggleIgnoreUpdates : undefined
-          }
-          onClose={closeModDetails}
-          onViewArtist={openArtistPage}
-          onDownload={handleDetailsDownload}
-          onNavigatePrevious={previousDetailsEntry ? navigateToPreviousDetails : undefined}
-          onNavigateNext={nextDetailsEntry ? navigateToNextDetails : undefined}
-          previousLabel={previousDetailsEntry ? entryName(previousDetailsEntry) : undefined}
-          nextLabel={nextDetailsEntry ? entryName(nextDetailsEntry) : undefined}
-          onOpenGameBananaItem={openLinkedGameBananaItem}
-        />
-      )}
+      <Suspense fallback={null}>
+        {detailsMod && (
+          <ModDetailsModal
+            mod={detailsMod}
+            section={detailsSection}
+            installed={detailsInstalledFileIds.size > 0}
+            installedFileIds={detailsInstalledFileIds}
+            activeFileIds={detailsActiveFileIds}
+            hideNsfwPreviews={installedHideNsfwPreviews}
+            dateAdded={detailsDates?.dateAdded}
+            dateModified={detailsDates?.dateModified}
+            offline={detailsOffline}
+            updateAvailable={detailsUpdate.flagged}
+            removal={detailsInstalledMods.map(mod => removedMods.get(mod.id)).find(Boolean)}
+            updateFileIds={detailsUpdate.updateFileIds}
+            archivedByAuthor={detailsUpdate.archived}
+            replaceableFiles={detailsUpdate.replaceableFiles}
+            onReplace={handleDetailsDownload}
+            ignoreUpdates={detailsIgnoreUpdates}
+            ignoreUpdatesPending={detailsIgnoreUpdatesPending}
+            onToggleIgnoreUpdates={
+              detailsInstalledMods.length > 0 ? handleToggleIgnoreUpdates : undefined
+            }
+            onClose={closeModDetails}
+            onViewArtist={openArtistPage}
+            onDownload={handleDetailsDownload}
+            onNavigatePrevious={previousDetailsEntry ? navigateToPreviousDetails : undefined}
+            onNavigateNext={nextDetailsEntry ? navigateToNextDetails : undefined}
+            previousLabel={previousDetailsEntry ? entryName(previousDetailsEntry) : undefined}
+            nextLabel={nextDetailsEntry ? entryName(nextDetailsEntry) : undefined}
+            onOpenGameBananaItem={openLinkedGameBananaItem}
+          />
+        )}
 
-      {selectedUnknownState && unknownFixMode === 'single' && (
-        <UnknownFilterGuessModal
-          state={selectedUnknownState}
-          hideNsfwPreviews={installedHideNsfwPreviews}
-          autoMatchEnabled={autoMatchEnabled}
-          onApplyMatch={applyUnknownMatch}
-          onAssociate={associateUnknownMatch}
-          onViewMatch={viewUnknownMatch}
-          onMakeCustom={makeUnknownCustomMod}
-          onFind={(mod) => void inspectUnknownModFilters(mod, false, 'single')}
-          onRetry={(mod) => void inspectUnknownModFilters(mod, true, 'single')}
-          onCancel={cancelUnknownMatch}
-          onClose={closeUnknownFix}
-        />
-      )}
+        {selectedUnknownState && unknownFixMode === 'single' && (
+          <UnknownFilterGuessModal
+            state={selectedUnknownState}
+            hideNsfwPreviews={installedHideNsfwPreviews}
+            autoMatchEnabled={autoMatchEnabled}
+            onApplyMatch={applyUnknownMatch}
+            onAssociate={associateUnknownMatch}
+            onViewMatch={viewUnknownMatch}
+            onMakeCustom={makeUnknownCustomMod}
+            onFind={(mod) => void inspectUnknownModFilters(mod, false, 'single')}
+            onRetry={(mod) => void inspectUnknownModFilters(mod, true, 'single')}
+            onCancel={cancelUnknownMatch}
+            onClose={closeUnknownFix}
+          />
+        )}
 
-      {selectedUnknownState && unknownFixMode === 'bulk' && (
-        <BulkUnknownFixModal
-          unknownMods={unknownMods}
-          state={selectedUnknownState}
-          hideNsfwPreviews={installedHideNsfwPreviews}
-          autoMatchEnabled={autoMatchEnabled}
-          cache={unknownFilterCacheById}
-          pendingIds={unknownFilterPendingIds}
-          errors={unknownFilterErrors}
-          onSelect={(mod) => openUnknownModFix(mod, 'bulk')}
-          onApplyMatch={applyUnknownMatch}
-          onAssociate={associateUnknownMatch}
-          onViewMatch={viewUnknownMatch}
-          onMakeCustom={makeUnknownCustomMod}
-          onFindAll={findAllUnknownMods}
-          onRetryAll={retryAllNoMatchUnknownMods}
-          onFind={(mod) => void inspectUnknownModFilters(mod, false, 'bulk')}
-          onRetry={(mod) => void inspectUnknownModFilters(mod, true, 'bulk')}
-          onCancel={cancelUnknownMatch}
-          onClose={closeUnknownFix}
-        />
-      )}
+        {selectedUnknownState && unknownFixMode === 'bulk' && (
+          <BulkUnknownFixModal
+            unknownMods={unknownMods}
+            state={selectedUnknownState}
+            hideNsfwPreviews={installedHideNsfwPreviews}
+            autoMatchEnabled={autoMatchEnabled}
+            cache={unknownFilterCacheById}
+            pendingIds={unknownFilterPendingIds}
+            errors={unknownFilterErrors}
+            onSelect={(mod) => openUnknownModFix(mod, 'bulk')}
+            onApplyMatch={applyUnknownMatch}
+            onAssociate={associateUnknownMatch}
+            onViewMatch={viewUnknownMatch}
+            onMakeCustom={makeUnknownCustomMod}
+            onFindAll={findAllUnknownMods}
+            onRetryAll={retryAllNoMatchUnknownMods}
+            onFind={(mod) => void inspectUnknownModFilters(mod, false, 'bulk')}
+            onRetry={(mod) => void inspectUnknownModFilters(mod, true, 'bulk')}
+            onCancel={cancelUnknownMatch}
+            onClose={closeUnknownFix}
+          />
+        )}
 
-      {exportOpen && <ExportModal onClose={() => setExportOpen(false)} />}
+        {exportOpen && <ExportModal onClose={() => setExportOpen(false)} />}
 
-      {customUnknownMod && (
-        <MakeCustomModModal
-          vpkPath={customUnknownMod.path}
-          initialName={deriveModNameFromPath(customUnknownMod.fileName)}
-          onClose={() => setCustomUnknownMod(null)}
-          onSave={async ({ name, thumbnailDataUrl, nsfw }) => {
-            await applyUnknownCustomMod(customUnknownMod.id, { name, thumbnailDataUrl, nsfw });
-            await loadMods();
-            setUnknownFilterCache((prev) => clearUnknownCacheForMod(prev, customUnknownMod));
-            setUnknownFilterErrors((prev) => {
-              const next = { ...prev };
-              delete next[customUnknownMod.id];
-              return next;
-            });
-            setUnknownDetectionProgress((prev) => {
-              const next = { ...prev };
-              delete next[customUnknownMod.id];
-              return next;
-            });
-            delete unknownRequestIdsRef.current[customUnknownMod.id];
-            setUnknownFilterPendingIds((prev) => {
-              const next = new Set(prev);
-              next.delete(customUnknownMod.id);
-              return next;
-            });
-            setCustomUnknownMod(null);
-          }}
-        />
-      )}
+        {customUnknownMod && (
+          <MakeCustomModModal
+            vpkPath={customUnknownMod.path}
+            initialName={deriveModNameFromPath(customUnknownMod.fileName)}
+            onClose={() => setCustomUnknownMod(null)}
+            onSave={async ({ name, thumbnailDataUrl, nsfw }) => {
+              await applyUnknownCustomMod(customUnknownMod.id, { name, thumbnailDataUrl, nsfw });
+              await loadMods();
+              setUnknownFilterCache((prev) => clearUnknownCacheForMod(prev, customUnknownMod));
+              setUnknownFilterErrors((prev) => {
+                const next = { ...prev };
+                delete next[customUnknownMod.id];
+                return next;
+              });
+              setUnknownDetectionProgress((prev) => {
+                const next = { ...prev };
+                delete next[customUnknownMod.id];
+                return next;
+              });
+              delete unknownRequestIdsRef.current[customUnknownMod.id];
+              setUnknownFilterPendingIds((prev) => {
+                const next = new Set(prev);
+                next.delete(customUnknownMod.id);
+                return next;
+              });
+              setCustomUnknownMod(null);
+            }}
+          />
+        )}
 
-      {mergeSources && (
-        <MergeModsModal
-          sources={mergeSources}
-          hideNsfw={installedHideNsfwPreviews}
-          onCancel={() => setMergeSources(null)}
-          onConfirm={handleMergeConfirm}
-        />
-      )}
+        {mergeSources && (
+          <MergeModsModal
+            sources={mergeSources}
+            hideNsfw={installedHideNsfwPreviews}
+            onCancel={() => setMergeSources(null)}
+            onConfirm={handleMergeConfirm}
+          />
+        )}
 
-      {mergedContentsMod && (
-        <MergedContentsModal
-          mod={mergedContentsMod}
-          hideNsfw={installedHideNsfwPreviews}
-          onClose={() => setMergedContentsMod(null)}
-          onUnmerge={() => setUnmergeTarget(mergedContentsMod)}
-          onExtractSource={handleExtractMergeSource}
-          staleSourceFileNames={mergedSourceUpdates.get(mergedContentsMod.id)}
-          updatableSourceFileNames={updatableMergeSources.get(mergedContentsMod.id)}
-          onUpdateSources={handleUpdateMergeSources}
-          eligibleMods={eligibleMergeAdditions}
-          onAddSources={handleAddMergeSources}
-        />
-      )}
+        {mergedContentsMod && (
+          <MergedContentsModal
+            mod={mergedContentsMod}
+            hideNsfw={installedHideNsfwPreviews}
+            onClose={() => setMergedContentsMod(null)}
+            onUnmerge={() => setUnmergeTarget(mergedContentsMod)}
+            onExtractSource={handleExtractMergeSource}
+            staleSourceFileNames={mergedSourceUpdates.get(mergedContentsMod.id)}
+            updatableSourceFileNames={updatableMergeSources.get(mergedContentsMod.id)}
+            onUpdateSources={handleUpdateMergeSources}
+            eligibleMods={eligibleMergeAdditions}
+            onAddSources={handleAddMergeSources}
+          />
+        )}
 
-      {imprintState && (
-        <ImprintModal
-          state={imprintState}
-          onConfirm={() => { void handleImprintAllInstalled(); }}
-          onClose={() => setImprintState(null)}
-        />
-      )}
+        {imprintState && (
+          <ImprintModal
+            state={imprintState}
+            onConfirm={() => { void handleImprintAllInstalled(); }}
+            onClose={() => setImprintState(null)}
+          />
+        )}
 
-      {imprintDetailsMod && (
-        <ImprintDetailsModal
-          key={imprintDetailsMod.id}
-          mod={imprintDetailsMod}
-          onClose={() => setImprintDetailsMod(null)}
-        />
-      )}
+        {imprintDetailsMod && (
+          <ImprintDetailsModal
+            key={imprintDetailsMod.id}
+            mod={imprintDetailsMod}
+            onClose={() => setImprintDetailsMod(null)}
+          />
+        )}
+      </Suspense>
 
       <ConfirmModal
         isOpen={!!unmergeTarget}
@@ -4054,4 +4134,4 @@ function InstalledPage({ viewportRef, toolbarRef }: {
         onSetList={fileSelection} onCreateList={() => setCreatingList({ keys: selectedListKeys })} />}
     </div>
   );
-}
+});

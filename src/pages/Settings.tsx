@@ -69,7 +69,7 @@ export default function Settings() {
   const activeSection: SectionId = SECTION_IDS.find((id) => id === sectionParam) ?? 'game';
 
   useEffect(() => {
-    loadSettings();
+    loadSettings({ force: true });
   }, [loadSettings]);
 
   const socialEnabled = settings?.experimentalSocial ?? false;
