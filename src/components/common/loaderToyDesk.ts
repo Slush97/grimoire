@@ -26,7 +26,9 @@ export interface DeskView {
     | 'gravity' | 'still' | 'pop' | 'bounce' | 'sorry' | 'lie'
     | 'reverse' | 'forward' | 'collapse' | 'again' | 'shutdown' | 'found' | 'doors';
   since: number;
+  beat: number;
   lines: string[];
+  speech?: string;
   selector?: number;
   cursor?: string;
   hero?: string;
@@ -56,7 +58,7 @@ export interface DeskView {
 }
 
 const blank = {
-  program: 'prompt', phase: '', lines: [''], cursor: '', hero: undefined, mood: undefined,
+  program: 'prompt', phase: '', lines: [''], speech: undefined, cursor: '', hero: undefined, mood: undefined,
   selector: 0, typing: undefined, signal: undefined, caught: -1, hex: '',
   power: FUSE, yes: undefined, open: false, hatching: false, burst: undefined, flare: undefined,
 } as const;
@@ -67,7 +69,7 @@ export function markedRow(view: DeskView, row: number) {
 }
 
 export function initialDesk(): DeskView {
-  return { ...blank, lines: [''], since: 0, found: toyFinds(localStorage.getItem(FOUND)), rgb: false,
+  return { ...blank, lines: [''], since: 0, beat: 0, found: toyFinds(localStorage.getItem(FOUND)), rgb: false,
     held: new Set(), mods: [], modded: false, puffs: [], amber: 0, pulses: 1, latch: 0, flame: 0, frozen: false };
 }
 
@@ -95,8 +97,8 @@ export function openDesk(root: HTMLElement, initial: DeskView, line: string, mod
   let misses = 0, unknown = 0, index = 0, detail = false;
   let logOrigin: number | undefined;
   let signal: Signal | undefined, source: Origin = 'input', turn = 0, auto = false;
-  let pair = 0, applied: string[] = [], serial = 0, off = false, lastInput = now(), lastNote = now();
-  let round = 3, pattern = '', entered = '', tape: Tape, noteId = 0;
+  let pair = 0, applied: string[] = [], serial = 0, beat = 0, off = false, lastInput = now(), lastNote = now();
+  let round = 3, pattern = '', entered = '', tape: Tape, noteId = 0, singleQuestion = false;
   const down = new Map<string, { cap: number; time: number }>();
   const caps = root.querySelectorAll<HTMLElement>('.preview-loader__keys > i');
   const tube = root.querySelector<HTMLElement>('.loader-toy__tube')!;
@@ -118,7 +120,7 @@ export function openDesk(root: HTMLElement, initial: DeskView, line: string, mod
     paint(view);
   }
   function phase(name: DeskView['phase'], change: Partial<DeskView> = {}) {
-    update({ ...change, phase: name, since: now() });
+    update({ ...change, phase: name, since: now(), beat: ++beat });
   }
   function power(dark: boolean) {
     if (off === dark) return;
@@ -296,11 +298,16 @@ export function openDesk(root: HTMLElement, initial: DeskView, line: string, mod
       if (subject.startsWith('where')) ripple(true);
     });
     const reply = lines.join('\n');
-    [...reply].forEach((char, i) => later(start + 85 * (i + 1), () => {
+    const chars = [...reply];
+    const spoken = lines.join(' ');
+    chars.forEach((char, i) => later(start + 85 * (i + 1), () => {
       dip(keyOf(char));
-      update({ lines: reply.slice(0, i + 1).split('\n') });
+      update({
+        lines: reply.slice(0, i + 1).split('\n'),
+        ...(i === chars.length - 1 ? { speech: spoken } : {}),
+      });
     }));
-    const end = start + reply.length * 85;
+    const end = start + chars.length * 85;
     if (subject === 'proof') {
       for (let i = 0; i < 3; i++) {
         later(end + 360 + 600 * i, () => {
@@ -314,7 +321,7 @@ export function openDesk(root: HTMLElement, initial: DeskView, line: string, mod
       prompt();
       later(3200, () => { dip(keyOf('h')); prompt('h'); });
     });
-    else if (stay) later(end + (subject === 'proof' ? 2900 : 1550), () => phase('listening', { lines: [''], cursor: '' }));
+    else if (stay) later(end + (subject === 'proof' ? 2900 : 1550), () => phase('listening', { lines: [''], cursor: '', speech: undefined }));
     else later(end + 1600, () => phase('answered'));
   }
 
@@ -516,9 +523,13 @@ export function openDesk(root: HTMLElement, initial: DeskView, line: string, mod
     later(670, () => power(true));
     later(1470, () => { power(false); phase('found'); });
     const message = 'found\nyou too.';
-    [...message].forEach((char, i) => later(1780 + i * 208, () => {
+    const chars = [...message];
+    chars.forEach((char, i) => later(1780 + i * 208, () => {
       dip(keyOf(char));
-      update({ lines: message.slice(0, i + 1).split('\n') });
+      update({
+        lines: message.slice(0, i + 1).split('\n'),
+        ...(i === chars.length - 1 ? { speech: 'found you too.' } : {}),
+      });
     }));
     later(5430, () => {
       audio?.pitchedKey(-12);
@@ -740,11 +751,16 @@ export function openDesk(root: HTMLElement, initial: DeskView, line: string, mod
     if (view.program === 'frog' && view.caught < 0) return hop('enter');
     if (view.phase === 'again') return playback(false);
     if (view.program === 'hook' && !['free', 'skid'].includes(view.phase)) return snap(false);
-    if (view.program === 'midboss') return charge();
+    if (view.program === 'midboss') return view.phase === 'charging' ? strike() : charge();
     audio?.tap();
     jolt();
   }
 
+  const TEXT_INPUT = 'input,textarea,select,[contenteditable=true]';
+  const CONTROL = 'button,a[href],[role=button]';
+  function focusDesk() {
+    root.focus({ preventScroll: true });
+  }
   // A user's very first input takes ownership even in the middle of the automatic 'help'.
   function intent() {
     lastInput = now();
@@ -757,6 +773,7 @@ export function openDesk(root: HTMLElement, initial: DeskView, line: string, mod
     event.preventDefault();
     event.stopPropagation();
     if (event.repeat) return;
+    focusDesk();
     intent();
     if (view.program === 'log' && detail) return log();
     if (view.program === 'hint' && logOrigin !== undefined) return log(logOrigin);
@@ -766,13 +783,17 @@ export function openDesk(root: HTMLElement, initial: DeskView, line: string, mod
   function onDown(event: KeyboardEvent) {
     if (event.key === 'Escape' || event.code === 'Escape') return escapeDesk(event);
     if (event.metaKey || ((event.ctrlKey || event.altKey) && event.key !== '?')) return;
-    intent();
+    const active = document.activeElement;
+    if (active?.matches(TEXT_INPUT)) return;
+    const onControl = Boolean(active?.matches(CONTROL));
     const code = event.code;
-    if (['Space', 'Enter', 'NumpadEnter'].includes(code) && document.activeElement?.matches('button,input,textarea,select,a[href],[contenteditable=true],[role=button]')) return;
+    if (onControl && ['Space', 'Enter', 'NumpadEnter'].includes(code)) return;
     const cap = toyCap(code);
     const value = code === 'Backspace' ? 'backspace' : code.endsWith('Enter') ? 'enter' :
       code.startsWith('Arrow') ? code : event.key === '?' ? '?' : toyChar(code, event.shiftKey);
     if (!value) return;
+    if (onControl) focusDesk();
+    intent();
     event.preventDefault();
     if (event.repeat && (view.program !== 'prompt' || value === 'enter')) return;
     if (!event.repeat && cap !== null) press(code, cap, view.phase === 'repeat' || view.phase === 'bonus');
@@ -789,14 +810,17 @@ export function openDesk(root: HTMLElement, initial: DeskView, line: string, mod
     const name = event.target.closest<HTMLElement>('[data-part]')?.dataset.part;
     if (!name) return;
     event.preventDefault();
-    // Clicking the desk after using the mute button should give Enter back to the prompt.
-    if (event.type === 'pointerdown') root.parentElement?.focus({ preventScroll: true });
+    // Clicking the desk after using a toolbar button gives Space and Enter back to the prompt.
+    if (event.type === 'pointerdown') focusDesk();
     if (name.startsWith('cap')) {
       const cap = Number(name.slice(3));
       press('pointer', cap, view.phase === 'repeat');
       key(CAP_CHARS[cap], cap);
     } else {
-      if (name === 'glass' && view.program === 'midboss') press('pointer', BAR);
+      if (name === 'glass' && view.program === 'midboss') {
+        if (event.type === 'pointerdown') press('pointer', BAR);
+        else dip(BAR);
+      }
       part(name);
     }
     if (event.type === 'click') up();
@@ -821,7 +845,7 @@ export function openDesk(root: HTMLElement, initial: DeskView, line: string, mod
     log(index + Math.sign(event.deltaY), detail);
   }
 
-  let frame = 0, sampled = -Infinity, singleQuestion = false;
+  let frame = 0, sampled = -Infinity;
   function move(event: PointerEvent) {
     if (motor.move(event, view)) snap(true);
   }

@@ -2012,6 +2012,12 @@ body {
   --toy-brass: rgb(237 204 142);
   --toy-pilot: drop-shadow(0 0 5px orange) drop-shadow(0 0 13px darkorange);
   animation: none;
+  outline: none;
+}
+
+.preview-loader.loader-toy:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: -2px;
 }
 
 .loader-toy .preview-loader__planchette { animation-delay: 0s; }
@@ -2928,9 +2934,13 @@ body {
   24% { opacity: .81; scale: 1 1; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .loader-toy .loader-toy__overlay *, .loader-toy .loader-toy__cup, .loader-toy .preview-loader__fan { animation: none !important; }
+  .loader-toy .loader-toy__overlay *, .loader-toy .loader-toy__cup, .loader-toy .preview-loader__fan,
+  .loader-toy .preview-loader__keylight, .loader-toy[data-phase='charging'] .preview-loader__keylight,
+  .loader-toy .loader-toy__grille, .loader-toy[data-phase='out'][data-lit] .loader-toy__grille,
+  .loader-toy[data-mood='awesome'] .preview-loader__whirl { animation: none !important; }
   .loader-toy[data-phase='out']:not([data-tuned]) .loader-toy__tube { opacity: 0; }
   .loader-toy[data-phase='out'][data-tuned] .loader-toy__tube { background: var(--loader-phosphor); }
+  .loader-toy[data-phase='lie'] .loader-toy__cherry { opacity: 1; transform: translate(72px, 84px) scale(.46); }
   .loader-toy__door { translate: var(--travel); }
   .loader-toy .loader-toy__blink { display: none; }
   .loader-toy .loader-toy__smoke, .loader-toy .loader-toy__arc { visibility: hidden; }

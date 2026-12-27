@@ -13,8 +13,9 @@ const glass: Point = [568 - WINDOW[0], 463 - WINDOW[1]];
  * A program borrows a target, never the actual position. Letting go always glides back from here. */
 export function choreograph(root: HTMLElement, quiet: boolean, sound: () => ToySound | undefined) {
   const pc = root.querySelector<HTMLElement>('.preview-loader__pc')!;
-  const fan = root.querySelector('.preview-loader__fan')?.getAnimations?.()[0];
+  let fan = root.querySelector('.preview-loader__fan')?.getAnimations?.()[0];
   let at: Point = home, pointer: Point = home, lastMove = -Infinity, last = performance.now();
+  let lastX = '', lastY = '';
   let heat = 1, pace = 1, previous = NaN, pullFrom: Point | undefined;
   let hotClicks = 0, strain = 0;
   let tape: Tape | undefined, twitchAt = -Infinity, lastKick = -Infinity;
@@ -87,9 +88,12 @@ export function choreograph(root: HTMLElement, quiet: boolean, sound: () => ToyS
     if (Number.isNaN(previous) || Math.abs(previous - pace) >= .01 || (pace === 0 && previous !== 0)) {
       previous = pace;
       // A CSS animation running backwards must have time to give back before it hits zero.
-      if (fan && !quiet) {
-        if (pace < 0 && Number(fan.currentTime) < 1000) fan.currentTime = Number(fan.currentTime) + 64000;
-        fan.playbackRate = pace;
+      if (!quiet) {
+        fan ??= root.querySelector('.preview-loader__fan')?.getAnimations?.()[0];
+        if (fan) {
+          if (pace < 0 && Number(fan.currentTime) < 1000) fan.currentTime = Number(fan.currentTime) + 64000;
+          fan.playbackRate = pace;
+        }
       }
       sound()?.fan(pace);
       root.style.setProperty('--toy-heat', String(clamp((Math.abs(pace) - 1) / 8)));
@@ -97,9 +101,20 @@ export function choreograph(root: HTMLElement, quiet: boolean, sound: () => ToyS
 
     const to = target(view, t, now);
     const direct = quiet || view.phase === 'reverse' || view.phase === 'forward';
-    at = mix(at, to, direct ? 1 : 1 - Math.exp(-dt / (view.phase === 'yank' ? 66 : 84)));
-    pc.style.setProperty('--toy-mouse-x', at[0] / 10 + '%');
-    pc.style.setProperty('--toy-mouse-y', at[1] / 9.87 + '%');
+    if (direct || (Math.abs(at[0] - to[0]) < .01 && Math.abs(at[1] - to[1]) < .01)) {
+      at = to;
+    } else {
+      at = mix(at, to, 1 - Math.exp(-dt / (view.phase === 'yank' ? 66 : 84)));
+    }
+    const mx = at[0] / 10 + '%', my = at[1] / 9.87 + '%';
+    if (mx !== lastX) {
+      lastX = mx;
+      pc.style.setProperty('--toy-mouse-x', mx);
+    }
+    if (my !== lastY) {
+      lastY = my;
+      pc.style.setProperty('--toy-mouse-y', my);
+    }
     if (view.program === 'hook') {
       const cable = pc.querySelector<SVGPathElement>('.loader-toy__cable');
       const end = mix(glass, [at[0], at[1] - 3], view.phase === 'cast' ? clamp(t / 245) : 1);

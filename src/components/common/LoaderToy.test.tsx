@@ -7,7 +7,12 @@ import * as sounds from '../../lib/loaderToySound';
 import { glyphPath, typingFor } from './previewLoaderArt';
 import { LoaderToyHost } from './LoaderToy';
 
-vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
+vi.mock('react-i18next', () => ({
+  useTranslation: () => ({
+    t: (key: string, params?: Record<string, unknown>) =>
+      params ? `${key}:${Object.entries(params).map(([k, v]) => `${k}=${v}`).join(',')}` : key,
+  }),
+}));
 vi.mock('../../stores/appStore', () => ({
   useAppStore: (select: (state: { mods: unknown[]; soundVolume: number }) => unknown) =>
     select({ mods: Array(37), soundVolume: .5 }),
@@ -18,7 +23,8 @@ let host: HTMLDivElement, root: Root;
 const found = 'grimoire.newsComputer.found';
 const completed = 'grimoire.newsComputer.completedCount';
 const pc = () => document.querySelector<HTMLElement>('.loader-toy')!;
-const status = () => document.querySelector('[role=status]')!.textContent!;
+const status = () => document.querySelector('[data-crt-screen]')!.textContent!;
+const live = () => document.querySelector('[role=status]')!.textContent!;
 const phase = () => pc().dataset.phase;
 const part = (name: string) => document.querySelector<HTMLElement>(`[data-part="${name}"]`)!;
 const click = (name: string) => act(() => part(name).click());
@@ -91,11 +97,14 @@ it('puts the tally above the glass and keeps all four knobs and log rows reachab
   click('row2');
   expect(status()).toContain('ch 02 no sig. > tune');
   click('knob4');
-  expect(status()).toContain('sig 1/3');
+  expect(status()).toContain('c02 1/3');
+  expect(live()).toContain('layout.newsStatusSignal:channel=2,tier=1,total=3');
   click('radio');
-  expect(status()).toContain('sig 2/3');
+  expect(status()).toContain('c02 2/3');
+  expect(live()).toContain('layout.newsStatusSignal:channel=2,tier=2,total=3');
   type('?');
-  expect(status()).toContain('sig 3/3');
+  expect(status()).toContain('c02 3/3');
+  expect(live()).toContain('layout.newsStatusSignal:channel=2,tier=3,total=3');
   click('knob1');
   act(() => { pc().dispatchEvent(new WheelEvent('wheel', { deltaY: 4 })); });
   expect(status()).toContain('> 3. ???');
@@ -204,9 +213,10 @@ it('announces discoveries outside the artwork and leaves activated controls alon
   await open();
   click('radio');
   advance(3400);
-  expect(status()).toContain('sig 1/3');
-  const live = document.querySelector('[aria-live=polite]')!;
-  expect(live.closest('[aria-hidden=true]')).toBeNull();
+  expect(status()).toContain('c01 1/3');
+  expect(live()).toContain('layout.newsStatusSignal:channel=1,tier=1,total=3');
+  const liveNode = document.querySelector('[aria-live=polite]')!;
+  expect(liveNode.closest('[aria-hidden=true]')).toBeNull();
   for (const control of document.querySelectorAll<HTMLElement>('button:not([data-part])')) {
     control.focus();
     expect(send('Space').defaultPrevented).toBe(false);
@@ -214,7 +224,7 @@ it('announces discoveries outside the artwork and leaves activated controls alon
     control.blur();
   }
   type('rgb');
-  expect(status()).toContain('gamer');
+  expect(live()).toContain('layout.newsStatusFound:name=gamer,count=1,total=17');
   type('log');
   key('ArrowRight');
   key('ArrowDown');
@@ -236,7 +246,8 @@ it('steps through the dial without losing its channel and unwinds one level per 
   key('Enter'); key('Enter');
   const dial = () => pc().querySelector('.loader-toy__dial');
   const signal = (tier: number) => {
-    expect(status()).toContain('ch 3 sig ' + tier + '/3');
+    expect(status()).toContain('c03 ' + tier + '/3');
+    expect(live()).toContain(`layout.newsStatusSignal:channel=3,tier=${tier},total=3`);
     const tally = pc().querySelector('.loader-toy__tally')!;
     expect(tally.getAttribute('data-signal')).toBe(String(tier));
     expect(tally.querySelector('path')!.getAttribute('d')).toBe(glyphPath(`c03 ${tier}/3`));
@@ -259,7 +270,8 @@ it('steps through the dial without losing its channel and unwinds one level per 
   type('hint'); key('Escape');
   expect(pc().dataset.program).toBe('prompt');
   type('abc', false); key('Escape');
-  expect(status()).toBe('prompt >  0/17');
+  expect(pc().dataset.program).toBe('prompt');
+  expect(status()).toBe('>  0/17');
   key('Escape');
   expect(loaderToy.opened()).toBeNull();
 });
@@ -268,9 +280,9 @@ it('remembers the selected log slot when the radio skips a solved channel', asyn
   localStorage.setItem(found, '["nerf bebop"]');
   await open('log');
   click('radio');
-  expect(status()).toContain('ch 2 sig 1/3');
+  expect(status()).toContain('c02 1/3');
   type('hint');
-  expect(status()).toContain('ch 2 sig 2/3');
+  expect(status()).toContain('c02 2/3');
   key('Escape');
   expect(status()).toContain('log p1/6 > bebop');
 });
@@ -305,11 +317,11 @@ it('takes an international question mark before mapping the physical key, includ
     send(code, 'keyup');
   });
   question('Digit7'); key('Enter');
-  expect(status()).toContain('sig 1/3');
+  expect(status()).toContain('c01 1/3');
   question(''); key('Enter');
-  expect(status()).toContain('sig 2/3');
+  expect(status()).toContain('c01 2/3');
   type('hint');
-  expect(status()).toContain('sig 3/3');
+  expect(status()).toContain('c01 3/3');
   type('will i win', false);
   question('Minus'); key('Enter'); advance(1100);
   expect(status()).toContain('define win.');
@@ -319,12 +331,15 @@ it('starts requested help from the current save every time and lights the radio 
   await open('help');
   expect(status()).toContain('nerf bebop');
   type('book'); type('help');
-  expect(status()).toContain('phrases > log');
+  expect(pc().dataset.program).toBe('phrases');
+  expect(status()).toContain('> log');
   advance(typingFor('log').duration * 1000 + 10);
-  expect(status()).toContain('phrases > hint');
+  expect(pc().dataset.program).toBe('phrases');
+  expect(status()).toContain('> hint');
   expect(pc().querySelector('.loader-toy__dial')?.getAttribute('data-pulses')).toBe('3');
   type('help');
-  expect(status()).toContain('phrases > log');
+  expect(pc().dataset.program).toBe('phrases');
+  expect(status()).toContain('> log');
   expect(localStorage.getItem(found)).toBe('["book"]');
 });
 
@@ -828,4 +843,145 @@ it('freezes the cocoa, opens the hotel doors and loops the book without a discov
   click('knob4');
   click('candle');
   expect(localStorage.getItem(found)).toBeNull();
+});
+
+it('returns focus to the terminal when typing from a focused button without activating it', async () => {
+  await open('', true);
+  expect(pc().getAttribute('tabindex')).toBe('0');
+
+  // Typing a multi-word command from the Close button moves focus to the terminal
+  // so Space and Enter go to the CRT instead of closing the modal.
+  const closeButton = document.querySelector<HTMLButtonElement>('button[aria-label="common.actions.close"]')!;
+  const closeClick = vi.fn();
+  closeButton.addEventListener('click', closeClick);
+  closeButton.focus();
+  expect(document.activeElement).toBe(closeButton);
+
+  let spacePrevented = false;
+  let enterPrevented = false;
+  act(() => {
+    for (const c of 'door stuck') {
+      const code = c === ' ' ? 'Space' : 'Key' + c.toUpperCase();
+      const event = send(code);
+      if (code === 'Space') spacePrevented = event.defaultPrevented;
+      send(code, 'keyup');
+    }
+    const enterEvent = send('Enter');
+    enterPrevented = enterEvent.defaultPrevented;
+    send('Enter', 'keyup');
+  });
+
+  expect(document.activeElement).toBe(pc());
+  expect(spacePrevented).toBe(true);
+  expect(enterPrevented).toBe(true);
+  expect(closeClick).not.toHaveBeenCalled();
+  expect(loaderToy.opened()).not.toBeNull();
+  expect(pc().dataset.program).toBe('book');
+  expect(pc().dataset.mood).toBe('stuck');
+
+  // Same behavior when starting from a desk part button like the fan.
+  const fanButton = part('fan');
+  const fanClick = vi.fn();
+  fanButton.addEventListener('click', fanClick);
+  fanButton.focus();
+  expect(document.activeElement).toBe(fanButton);
+
+  type('nerf bebop');
+  expect(document.activeElement).toBe(pc());
+  expect(fanClick).not.toHaveBeenCalled();
+  expect(pc().dataset.program).toBe('hero');
+  expect(pc().dataset.hero).toBe('Bebop');
+});
+
+it('supports keyboard activation of the glass during midboss without whiffing at 0 ms', async () => {
+  await open('midboss', true);
+  const glassButton = part('glass');
+  glassButton.focus();
+
+  // First keyboard activation (click with detail === 0) starts charging and stays charging.
+  click('glass');
+  expect(phase()).toBe('charging');
+  expect(status()).toContain('hold');
+
+  // Advance into the release window, then activate glass a second time to land the punch.
+  advance(PUNCH_START);
+  expect(status()).toContain('now!');
+  click('glass');
+  expect(phase()).toBe('stolen');
+  advance(560);
+  expect(status()).toContain('yours!');
+});
+
+it('updates the aria-live region only on settled transitions and never spams typing or animation ticks', async () => {
+  await open('', true);
+  const liveNode = document.querySelector('[role=status][aria-live=polite]')!;
+  const observer = new MutationObserver(() => {});
+  observer.observe(liveNode, { childList: true, characterData: true, subtree: true });
+
+  // Individual typing keystrokes do not update the live region.
+  type('door stuck', false);
+  expect(observer.takeRecords()).toHaveLength(0);
+
+  // Submitting announces once with localized text, without raw internal tokens.
+  key('Enter');
+  expect(observer.takeRecords()).toHaveLength(1);
+  expect(live()).toContain('layout.newsStatusFound:name=door stuck,count=1,total=17');
+  expect(live()).not.toMatch(/\b(prompt|phrases|midboss|singularity)\b/);
+
+  // Discovery badge expiry after 3 seconds does not re-announce.
+  advance(3500);
+  expect(observer.takeRecords()).toHaveLength(0);
+
+  // Auto-demo phrases do not spam the live region.
+  type('help');
+  advance(15000);
+  expect(observer.takeRecords()).toHaveLength(0);
+
+  // Spirit 85 ms per-character typing ticks do not spam; only the finished answer announces once.
+  type('seance');
+  observer.takeRecords();
+  type('will i win?');
+  for (let i = 0; i < 8; i++) advance(85);
+  expect(observer.takeRecords()).toHaveLength(0);
+  advance(500);
+  expect(observer.takeRecords()).toHaveLength(1);
+  expect(live()).toBe('define win.');
+
+  // Numbers station 580 ms / 110 ms note flashes and repeat keystrokes do not spam.
+  type('numbers');
+  expect(observer.takeRecords()).toHaveLength(1);
+  expect(live()).toBe('layout.newsStatusStationListen');
+  // Advance through all three note flashes and 110 ms blanks, stopping 1 ms before repeat.
+  advance(880);
+  const firstNote = status().match(/listen\. ([qpzm]) /)![1];
+  advance(580);
+  const secondNote = status().match(/listen\. ([qpzm]) /)![1];
+  advance(580 + 470 + 109);
+  expect(observer.takeRecords()).toHaveLength(0);
+  advance(1);
+  expect(observer.takeRecords()).toHaveLength(1);
+  expect(live()).toBe('layout.newsStatusStationRepeat');
+  type(firstNote + secondNote, false);
+  expect(observer.takeRecords()).toHaveLength(0);
+
+  // Finale 208 ms per-character typing ticks do not spam; only the completed message announces once.
+  localStorage.setItem(found, JSON.stringify(TOY_FINDS.filter((id) => id !== 'cake')));
+  act(() => { loaderToy.close(); });
+  await open('', true);
+  const finaleLive = document.querySelector('[role=status][aria-live=polite]')!;
+  const finaleObserver = new MutationObserver(() => {});
+  finaleObserver.observe(finaleLive, { childList: true, characterData: true, subtree: true });
+  type('cake');
+  finaleObserver.takeRecords();
+  advance(2700);
+  expect(phase()).toBe('shutdown');
+  expect(finaleObserver.takeRecords()).toHaveLength(0);
+  advance(1780 + 208 * 10);
+  expect(finaleObserver.takeRecords()).toHaveLength(0);
+  advance(208 * 5);
+  expect(finaleObserver.takeRecords()).toHaveLength(1);
+  expect(live()).toBe('found you too.');
+
+  observer.disconnect();
+  finaleObserver.disconnect();
 });
