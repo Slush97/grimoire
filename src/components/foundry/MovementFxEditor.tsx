@@ -11,6 +11,8 @@ import { useEditHistory } from '../../lib/useEditHistory';
 import { PARRY_PARTS, movementFxSchema, type MovementFxChoice, type MovementPalette, type ParryPart, type ParryParts } from '../../lib/movementFx';
 import { movementFxThumbnail } from '../../lib/movementFxThumbnail';
 import { useAppStore } from '../../stores/appStore';
+import { fallbackSkinMetaKey, useHeroModStack } from '../../lib/heroModStack';
+import { HeroModStackPicker } from './HeroModStackPicker';
 import type { HeroPoseSkinSource } from '../../types/portrait';
 import { WorkshopWorkbench } from './WorkshopWorkbench';
 import { SharedSoundSwaps } from './SoundBrowse';
@@ -66,20 +68,24 @@ function paletteSwatch(color: string, palette: MovementPalette, original: boolea
 
 export default function MovementFxEditor({ heroName, skinSources }: { heroName: string; skinSources?: HeroPoseSkinSource[] }) {
   const { t } = useTranslation();
+  const stack = useHeroModStack(heroName, skinSources);
   const [kind, setKind] = useFoundryDraft('movement:kind', z.enum(['dash', 'heavy-melee', 'parry']), 'dash');
   // Undo and redo answer anywhere in the section, the kind switch included
   const sectionRef = useRef<HTMLElement>(null);
   return <section ref={sectionRef} className="@container flex flex-1 flex-col gap-3">
-    <SegmentedControl value={kind} onChange={setKind} options={[
-      { value: 'dash', label: t('foundry.movement.dash') }, { value: 'heavy-melee', label: t('foundry.movement.heavy-melee') },
-      { value: 'parry', label: t('foundry.movement.parry') },
-    ]} />
-    <MovementSession key={`${kind}:${heroName}`} kind={kind} heroName={heroName} skinSources={skinSources} root={sectionRef} />
+    <div className="flex flex-wrap items-center justify-between gap-3">
+      <SegmentedControl value={kind} onChange={setKind} options={[
+        { value: 'dash', label: t('foundry.movement.dash') }, { value: 'heavy-melee', label: t('foundry.movement.heavy-melee') },
+        { value: 'parry', label: t('foundry.movement.parry') },
+      ]} />
+      <HeroModStackPicker {...stack} compact />
+    </div>
+    <MovementSession key={`${kind}:${heroName}`} kind={kind} heroName={heroName} skinSources={stack.sources} root={sectionRef} />
   </section>;
 }
 
 function MovementSession({ kind, heroName, skinSources, root }: {
-  kind: MovementFxChoice['kind']; heroName: string; skinSources?: HeroPoseSkinSource[]; root: RefObject<HTMLElement | null>;
+  kind: MovementFxChoice['kind']; heroName: string; skinSources: HeroPoseSkinSource[]; root: RefObject<HTMLElement | null>;
 }) {
   const { t } = useTranslation();
   const initial: MovementFxChoice = { kind, color: '#ff70cf', palette: { mode: 'solid' }, parts: null, image: null, stunImage: null,
@@ -134,7 +140,7 @@ function MovementSession({ kind, heroName, skinSources, root }: {
   return <div onPointerDownCapture={history.onPointerDownCapture} onFocusCapture={history.onFocusCapture}
     onBlurCapture={history.onBlurCapture} onKeyDownCapture={history.onKeyDownCapture} className="flex flex-1 flex-col gap-3">
     <WorkshopWorkbench preview={<>
-          <SharedHeroViewer heroName={heroName} skinSources={skinSources} workspaceKey={`movement:${heroName}`}
+          <SharedHeroViewer heroName={heroName} skinSources={skinSources} fallbackSkinMetaKey={fallbackSkinMetaKey(skinSources)} workspaceKey={`movement:${heroName}`}
             initialScene="studio" initialBackground="none"
             movementPreview={movementPreview} />
         </>}

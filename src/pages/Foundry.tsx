@@ -17,6 +17,9 @@ import { EmptyState, PageHeader, PageLayout } from '../components/common/PageCom
 import { Button } from '../components/common/ui';
 import Tx from '../components/translation/Tx';
 import { useAppStore } from '../stores/appStore';
+import { useCategoryStore } from '../stores/categoryStore';
+import { canonicalHeroName } from '../lib/lockerUtils';
+import { FanSpinner } from '../components/common/PreviewLoader';
 import { foundryHeroes, foundryWarmCache } from '../lib/api';
 import type { HeroInfo } from '../types/foundry';
 import LibraryBrowse from '../components/foundry/LibraryBrowse';
@@ -47,6 +50,9 @@ export default function Foundry() {
   const source = skinEditLinkSchema.safeParse(input);
   const movementSource = movementFxLinkSchema.safeParse(input);
   const settings = useAppStore((s) => s.settings);
+  const loadMods = useAppStore(s => s.loadMods);
+  const modsReady = useAppStore(s => s.modsLoaded || !!s.modsError);
+  const loadCategories = useCategoryStore(s => s.load);
   const hasGamePath = Boolean(settings?.deadlockPath || (settings?.devMode && settings?.devDeadlockPath));
 
   // Hero-first is the primary Foundry experience: pick a hero, edit everything.
@@ -61,6 +67,9 @@ export default function Foundry() {
   // so the Sound tool opens without the cold voice-line rescan.
   useEffect(() => {
     if (!hasGamePath) return;
+    // Direct workshop navigation need not have visited Installed or Locker.
+    void loadMods();
+    void loadCategories().catch(() => { /* Local asset matches work offline. */ });
     let cancelled = false;
     foundryHeroes()
       .then((roster) => {
@@ -73,14 +82,15 @@ export default function Foundry() {
     return () => {
       cancelled = true;
     };
-  }, [hasGamePath]);
+  }, [hasGamePath, loadMods, loadCategories]);
 
   const heroNames = useMemo(() => {
     const map = new Map<string, string>();
     for (const h of heroes) map.set(h.codename, h.name);
     return map;
   }, [heroes]);
-  const linkedHero = source.success ? heroes.find((hero) => hero.name === source.data.heroName) : undefined;
+  const linkedHero = source.success ? heroes.find((hero) =>
+    canonicalHeroName(hero.name).toLowerCase() === canonicalHeroName(source.data.heroName).toLowerCase()) : undefined;
   const workshopHero = linkedHero ?? heroes.find((hero) => hero.codename === selectedCode) ?? (movementSource.success ? heroes[0] : undefined);
   const pickHero = (hero: HeroInfo) => {
     setSelectedCode(hero.codename);
@@ -119,6 +129,7 @@ export default function Foundry() {
 
   // Hero workshop: full-bleed, no page chrome (mirrors the Locker hero view).
   if ((mode === 'heroes' || linkedHero || movementSource.success) && workshopHero) {
+    if (!modsReady) return <FanSpinner className="m-auto h-8 w-8" />;
     return (
       <HeroWorkshop
         key={`${workshopHero.codename}:${source.success || movementSource.success ? location.key : ''}`}
@@ -127,7 +138,7 @@ export default function Foundry() {
         next={neighbors.next}
         onNavigate={pickHero}
         heroNames={heroNames}
-        skinSources={source.success && source.data.heroName === workshopHero.name ? source.data.skinSources : undefined}
+        skinSources={source.success && linkedHero ? source.data.skinSources : undefined}
         onBack={() => { setSelectedCode(null); setMode('heroes'); if (linkedHero || movementSource.success) navigate('/foundry', { replace: true, state: null }); }}
       />
     );
