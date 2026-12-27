@@ -3,7 +3,7 @@ import { join } from 'path';
 import { gzipSync } from 'zlib';
 import { z } from 'zod';
 import type { HideoutSceneInfo } from '../../../src/types/skinEditor';
-import { entityVec3, sourceEntityMatrix } from './source2Entity';
+import { entityBool, entityVec3, sourceEntityMatrix } from './source2Entity';
 
 type Sky = NonNullable<HideoutSceneInfo['sky']>;
 type Fog = NonNullable<HideoutSceneInfo['fog']>;
@@ -14,18 +14,18 @@ export interface AtmosphereRunner {
 }
 
 const color = z.tuple([z.number(), z.number(), z.number()]).transform(c => c.map(v => v / 255) as [number, number, number]);
-const skyEntity = z.object({ classname: z.literal('env_sky'), skyname: z.string().min(1), StartDisabled: z.boolean().optional(),
+const skyEntity = z.object({ classname: z.literal('env_sky'), skyname: z.string().min(1), StartDisabled: entityBool.optional(),
     brightnessscale: z.coerce.number().nonnegative().finite().optional(), tint_color: color.optional() });
-const fogController = z.object({ classname: z.literal('env_volumetric_fog_controller'), IsMaster: z.boolean().optional(),
-    StartDisabled: z.boolean().optional(), fogirradiancevolume: z.string().min(1), IndirectEnabled: z.boolean().optional(),
+const fogController = z.object({ classname: z.literal('env_volumetric_fog_controller'), IsMaster: entityBool.optional(),
+    StartDisabled: entityBool.optional(), fogirradiancevolume: z.string().min(1), IndirectEnabled: entityBool.optional(),
     origin: entityVec3, angles: entityVec3.optional(), box_mins: entityVec3, box_maxs: entityVec3,
     FogStrength: z.number().nonnegative().finite(), IndirectStrength: z.number().nonnegative().finite(),
     TintColor: color.optional(), DrawDistance: z.number().positive().finite(), FadeInStart: z.number().finite(), FadeInEnd: z.number().finite() });
-const fogVolume = z.object({ classname: z.literal('env_volumetric_fog_volume'), StartDisabled: z.boolean().optional(),
+const fogVolume = z.object({ classname: z.literal('env_volumetric_fog_volume'), StartDisabled: entityBool.optional(),
     origin: entityVec3, angles: entityVec3.optional(), box_mins: entityVec3, box_maxs: entityVec3, Shape: z.number().int(),
     FogStrength: z.number().nonnegative().finite(), FalloffExponent: z.number().nonnegative().finite(),
-    OverrideFogIndirectStrength: z.boolean().optional(), FogIndirectStrength: z.number().nonnegative().finite().optional(),
-    OverrideTintColor: z.boolean().optional(), TintColor: color.optional() });
+    OverrideFogIndirectStrength: entityBool.optional(), FogIndirectStrength: z.number().nonnegative().finite().optional(),
+    OverrideTintColor: entityBool.optional(), TintColor: color.optional() });
 const skyMaterial = z.object({
     m_floatParams: z.array(z.object({ m_name: z.string(), m_flValue: z.number().finite() })),
     m_textureParams: z.array(z.object({ m_name: z.string(), m_pValue: z.string() })),

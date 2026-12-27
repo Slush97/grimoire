@@ -10,10 +10,10 @@ import { z } from 'zod';
 import { getCitadelPath } from './deadlock';
 import { runVpkmerge as runVpkmergeAt, runVpkmergeStdout as runVpkmergeStdoutAt, vpkmergeBinaryPath, type VpkmergeRunOptions } from './modMerger';
 import type { HideoutSceneInfo, HideoutInstance } from '../../../src/types/skinEditor';
-import { prepareHideoutBundle, type HideoutBundleJob, type HideoutBundleStats } from './hideoutBundle';
-import { mapProbesSchema, probeVolumeSchema, mapPostSchema, mapLutSchema, mapLightDistributionSchema, mapSkySchema, mapFogSchema } from '../../../src/lib/source2MapData';
+import { hideoutOverlayEntries, prepareHideoutBundle, type HideoutBundleJob, type HideoutBundleStats } from './hideoutBundle';
+import { mapProbesSchema, probeVolumeSchema, mapPostSchema, mapLutSchema, mapLightDistributionSchema, mapSkySchema, mapFogSchema, mapTrainSchema } from '../../../src/lib/source2MapData';
 import { exportMapFog, exportMapSky } from './hideoutAtmosphere';
-import { entityVec3, modelEntitySchema, renderableModelEntity, sourceEntityMatrix } from './source2Entity';
+import { entityBool, entityVec3, modelEntitySchema, hideoutProp, readHideoutTrain, sourceEntityMatrix } from './source2Entity';
 import { readMapParticles, exportMapParticles, particleLightCookies } from './hideoutParticles';
 import { mapParticlesSchema } from '../../../src/lib/mapParticles';
 
@@ -48,10 +48,12 @@ const nodeSchema = z.object({
 });
 const entitySchema = z.object({
     m_childLumps: z.array(z.string()).optional(),
-    m_entityKeyValues: z.array(z.object({ keyValues3Data: z.object({ values: modelEntitySchema.extend({
+    m_entityKeyValues: z.array(z.object({
+        m_connections: z.array(z.unknown()).optional(),
+        keyValues3Data: z.object({ values: modelEntitySchema.extend({
         classname: z.string().optional(), targetname: z.string().optional(), model: z.string().optional(),
-        origin: vec3.optional(), angles: vec3.optional(),
-        enabled: z.boolean().optional(), color: vec3.optional(), range: z.coerce.number().nonnegative().finite().optional(),
+        origin: entityVec3.optional(), angles: entityVec3.optional(),
+        enabled: entityBool.optional(), color: vec3.optional(), range: z.coerce.number().nonnegative().finite().optional(),
         brightness_candelas: z.coerce.number().nonnegative().finite().optional(), brightness_lumens: z.coerce.number().nonnegative().finite().optional(),
         brightnessscale: z.coerce.number().nonnegative().finite().optional(), lightcookie: z.string().optional(),
         directlight: z.coerce.number().int().min(0).max(3).optional(),
@@ -63,7 +65,7 @@ const entitySchema = z.object({
         inner_angle: z.number().finite().optional(), outer_angle: z.number().finite().optional(),
         colormode: z.coerce.number().optional(), colortemperature: z.number().finite().optional(),
         bakedshadowindex: z.coerce.number().int().optional(), bakelightindex: z.coerce.number().int().optional(),
-        master: z.boolean().optional(), enableexposure: z.boolean().optional(),
+        master: entityBool.optional(), enableexposure: entityBool.optional(),
         minexposure: z.number().finite().optional(), maxexposure: z.number().finite().optional(),
         minlogexposure: z.number().finite().optional(), maxlogexposure: z.number().finite().optional(),
         exposurecompensation: z.number().finite().optional(),
@@ -85,7 +87,7 @@ const cacheSchema = z.object({ primaryLightDirection: vec3, probes: mapProbesSch
         toeDenominator: z.number().positive().finite(), white: z.number().positive().finite() }).nullable(),
     reflection: z.discriminatedUnion('kind', [z.object({ kind: z.literal('unavailable') }),
         z.object({ kind: z.literal('cubemap'), file: z.literal('reflection.bin'), slice: z.number().int().nonnegative() })]),
-    particles: mapParticlesSchema,
+    particles: mapParticlesSchema, train: mapTrainSchema.optional(),
     instances: z.array(z.object({ model: z.string(), primitive: z.number().int().nonnegative().nullable(), matrix: z.array(z.number()).length(16), tint: vec3, opacity: z.number().min(0).max(1).optional(),
         animation: z.object({ clip: z.string() }).optional() })),
     failures: z.array(z.string()), omissions: z.array(z.string()),
@@ -241,7 +243,7 @@ async function sceneSource(deadlockPath: string): Promise<{ map: string; base: s
     const base = join(citadel, 'pak01_dir.vpk');
     const [mapStat, baseStat, version, binary] = await Promise.all([fs.stat(map), fs.stat(base), vpkmergeVersion(), fs.stat(vpkmergeBinaryPath())]);
     // Game updates and exporter changes alter this key: it is the cache's fingerprint.
-    const key = createHash('sha256').update(`hideout-v23:${version}:${binary.size}:${binary.mtimeMs}:${map}:${mapStat.size}:${mapStat.mtimeMs}:${baseStat.size}:${baseStat.mtimeMs}`).digest('hex').slice(0, 24);
+    const key = createHash('sha256').update(`hideout-v24:${version}:${binary.size}:${binary.mtimeMs}:${map}:${mapStat.size}:${mapStat.mtimeMs}:${baseStat.size}:${baseStat.mtimeMs}`).digest('hex').slice(0, 24);
     return { map, base, key };
 }
 
@@ -316,7 +318,8 @@ async function completeCache(dir: string): Promise<HideoutSceneInfo | null> {
         if (cached.fogShadows) await fs.access(join(dir, cached.fogShadows.file));
         for (const light of cached.lights) if (light.cookie) await fs.access(join(dir, light.cookie));
         for (const file of Object.values(cached.particles.lightCookies ?? {})) await fs.access(join(dir, file));
-        for (const instance of cached.instances) if (instance.animation && !await validGlb(join(dir, instance.model))) throw new Error('Missing animated prop.');
+        const rigs = new Set(cached.instances.filter(instance => instance.animation).map(instance => instance.model));
+        for (const rig of rigs) if (!await validGlb(join(dir, rig))) throw new Error('Missing animated prop.');
         const particles = JSON.parse(await fs.readFile(join(dir, cached.particles.file), 'utf8'));
         for (const texture of Object.values(z.record(z.string(), z.object({ file: z.string(), mips: z.array(z.string()).optional() })).parse(particles.textures))) {
             for (const file of texture.mips ?? [texture.file]) await fs.access(join(dir, 'particles', 'tex', file));
@@ -378,8 +381,11 @@ async function exportScene(map: string, base: string, key: string, priority: Bui
     const visited = new Set<string>();
     let probeAtlas: { entry: string; shadow: string | null } | null = null;
     const volumes: z.infer<typeof probeVolumeSchema>[] = [];
-    const propEntities: z.infer<typeof modelEntitySchema>[] = [];
-    const particleEntities: unknown[] = [];
+    const mapEntities: (z.infer<typeof modelEntitySchema> & Record<string, unknown>)[] = [];
+    const lightParents = new Map<number, string>();
+    const starts = new Map<string, number>();
+    const mapStart = z.object({ m_outputName: z.literal('OnMapSpawn'), m_inputName: z.literal('Start'),
+        m_targetName: z.string().min(1), m_flDelay: z.number().nonnegative().finite().default(0) });
     const probes: { entry: string; slice: number; origin: [number, number, number] }[] = [];
     while (lumps.length && visited.size < 256) {
         const lump = lumps.shift();
@@ -389,12 +395,15 @@ async function exportScene(map: string, base: string, key: string, priority: Bui
         lumps.push(...(entities.m_childLumps ?? []));
         for (const item of entities.m_entityKeyValues) {
             const entity = item.keyValues3Data?.values;
-            if (entity) particleEntities.push(entity);
+            if (entity) mapEntities.push(entity);
+            for (const connection of item.m_connections ?? []) {
+                const start = mapStart.safeParse(connection);
+                if (start.success) starts.set(start.data.m_targetName, start.data.m_flDelay);
+            }
             if (entity?.classname === 'light_environment' && entity.angles) {
                 const transform = sourceEntityMatrix({ angles: entity.angles });
                 result.primaryLightDirection = [-transform[0], -transform[1], -transform[2]];
             }
-            if (entity && renderableModelEntity(entity)) propEntities.push(entity);
             if (entity?.lightprobetexture && entity.origin && entity.box_mins && entity.box_maxs
                 && entity.light_probe_size_x && entity.light_probe_size_y && entity.light_probe_size_z) {
                 const entry = entity.lightprobetexture;
@@ -447,6 +456,7 @@ async function exportScene(map: string, base: string, key: string, priority: Bui
                 && entity.enabled !== false && entity.origin && entity.color && entity.range && (realtime || fogStrength > 0)) {
                 const cookie = entity.lightcookie && ['light_omni2', 'light_barn'].includes(entity.classname) ? await exportCookie([map, base], entity.lightcookie, dir, runVpkmerge).catch(() => null) : null;
                 if (entity.lightcookie && !cookie) missingCookie = true;
+                if (entity.parentname) lightParents.set(result.lights.length, entity.parentname);
                 result.lights.push({ position: entity.origin, color: entity.color,
                     distribution: { kind: entity.classname === 'light_environment' ? 'sun' : entity.classname === 'light_barn' ? 'barn' : 'omni',
                         matrix: sourceEntityMatrix({ ...entity, scales: [1, 1, 1] }), brightness: (entity.classname === 'light_environment' ? entity.brightness ?? 1 : 2 ** (entity.brightness ?? 0)) * (entity.brightnessscale ?? 1),
@@ -478,9 +488,17 @@ async function exportScene(map: string, base: string, key: string, priority: Bui
     // A cookie that fails to export leaves its light with the authored soft edge.
     if (!missingCookie) result.omissions = result.omissions.filter(item => item !== 'lightCookies');
     progress.reach('entities');
+    const movers = readHideoutTrain(mapEntities);
+    if (movers) {
+        result.train = movers.train;
+        for (const [index, parent] of lightParents) {
+            const car = movers.parentCar(parent);
+            if (car) car.light = index;
+        }
+    }
     // The map particles need nothing below, so they export alongside the atmosphere, probes and models.
     const particlesExported = (async () => {
-        result.particles.entities = readMapParticles(particleEntities);
+        result.particles.entities = readMapParticles(mapEntities, movers, starts);
         const bundle = await exportMapParticles([map, base, join(base, '..', '..', 'core', 'pak01_dir.vpk')], result.particles.entities, dir, { stdout: runVpkmergeStdout });
         const lightCookies = particleLightCookies(bundle);
         if (Object.keys(lightCookies).length) result.particles.lightCookies = lightCookies;
@@ -491,9 +509,9 @@ async function exportScene(map: string, base: string, key: string, priority: Bui
     });
     onParticles(particlesExported);
     const atmosphere = { run: (args: string[]) => runVpkmerge(args), decode: (vpk: string, entry: string) => decode(vpk, entry, priority), entry: compiledMapEntry };
-    try { result.sky = await exportMapSky(particleEntities, [base, map], dir, atmosphere); } catch { result.failures.push('sky.bin'); exportFailed = true; }
+    try { result.sky = await exportMapSky(mapEntities, [base, map], dir, atmosphere); } catch { result.failures.push('sky.bin'); exportFailed = true; }
     try {
-        const { fog, omissions } = await exportMapFog(particleEntities, map, dir, atmosphere);
+        const { fog, omissions } = await exportMapFog(mapEntities, map, dir, atmosphere);
         result.fog = fog;
         result.omissions.push(...omissions);
     } catch { result.failures.push('fog.bin'); exportFailed = true; }
@@ -562,6 +580,7 @@ async function exportScene(map: string, base: string, key: string, priority: Bui
                 tint: [tint?.[0] ?? 1, tint?.[1] ?? 1, tint?.[2] ?? 1] };
             if (object.m_aggregateMeshes) {
                 let transformIndex = 0;
+                const emitted = new Set<string>();
                 for (const fragment of object.m_aggregateMeshes) {
                     let transform = [...identity];
                     if (fragment.m_bHasTransform) {
@@ -570,6 +589,10 @@ async function exportScene(map: string, base: string, key: string, priority: Bui
                         transform = [values[0], values[4], values[8], 0, values[1], values[5], values[9], 0,
                             values[2], values[6], values[10], 0, values[3], values[7], values[11], 1];
                     }
+                    // Some aggregates repeat the identical indexed draw at the same transform.
+                    const key = `${fragment.m_nDrawCallIndex}:${transform.join(',')}:${fragment.m_vTintColor.join(',')}`;
+                    if (emitted.has(key)) continue;
+                    emitted.add(key);
                     result.instances.push({ ...instance, primitive: fragment.m_nDrawCallIndex, matrix: transform,
                         tint: [fragment.m_vTintColor[0] / 255, fragment.m_vTintColor[1] / 255, fragment.m_vTintColor[2] / 255] });
                 }
@@ -579,16 +602,21 @@ async function exportScene(map: string, base: string, key: string, priority: Bui
     // A prop that loops its starting animation (the ghosts, the projector) keeps its rig and that clip in a
     // model of its own, outside the static bundle. Any other prop is baked into the pose it starts in.
     const animated = new Map<string, { entry: string; clip: string; materialGroup?: string; instances: HideoutInstance[]; pose: string }>();
-    for (const entity of propEntities) {
-        if (!entity.model) continue;
+    const riding = new Map<HideoutInstance, number[]>();
+    for (const item of mapEntities) {
+        if (item.classname === 'func_mover' && typeof item.targetname === 'string' && movers?.parentCar(item.targetname)) continue;
+        const entity = hideoutProp(item);
+        if (!entity?.model) continue;
         // Attachment-local transforms need the parent's posed attachment frame.
-        if (entity.parentname) { result.omissions.push('entityAttachments'); continue; }
+        const car = !item.parentAttachmentName && movers?.parentCar(entity.parentname);
+        if (entity.parentname && !car) { result.omissions.push('entityAttachments'); continue; }
         const pose = entity.StartingAnim || entity.IdleAnim || entity.defaultanim || 'ref';
         const entry = compiledMapEntry(entity.model);
         const materialGroup = entity.skin && entity.skin !== 'default' ? entity.skin : undefined;
         const tint = entity.rendercolor ?? [255, 255, 255];
         const instance: HideoutInstance = { model: '', primitive: null, matrix: sourceEntityMatrix(entity),
             tint: [tint[0] / 255, tint[1] / 255, tint[2] / 255], opacity: (entity.renderamt ?? 255) / 255 };
+        if (car) riding.set(instance, car.instances);
         if (entity.StartingAnim && entity.StartingAnimationLoopMode === 'ANIM_LOOP_MODE_LOOPING') {
             const variant = JSON.stringify(['animated', entry, entity.StartingAnim, materialGroup ?? null]);
             const group = animated.get(variant) ?? { entry, clip: entity.StartingAnim, materialGroup, instances: [], pose };
@@ -610,13 +638,20 @@ async function exportScene(map: string, base: string, key: string, priority: Bui
                     ...(group.materialGroup ? ['--material-group', group.materialGroup] : []), '--max-texture', '256', '--out', out]).catch(() => {});
             }
             if (await validGlb(out) && await glbHasAnimation(out)) {
-                for (const instance of group.instances) result.instances.push({ ...instance, model: name, animation: { clip: group.clip } });
+                for (const instance of group.instances) {
+                    instance.model = name;
+                    instance.animation = { clip: group.clip };
+                    result.instances.push(instance);
+                }
                 return;
             }
             // Without its clip the prop still stands, in the pose it starts in.
             await fs.rm(out, { force: true });
             result.omissions.push('animatedProps');
-            for (const instance of group.instances) result.instances.push({ ...instance, model: await exportModel(group.entry, group.pose, group.materialGroup) });
+            for (const instance of group.instances) {
+                instance.model = await exportModel(group.entry, group.pose, group.materialGroup);
+                result.instances.push(instance);
+            }
         }));
     }
     result.omissions = result.omissions.filter(item => item !== 'dynamicProps');
@@ -640,9 +675,19 @@ async function exportScene(map: string, base: string, key: string, priority: Bui
         } finally { await fs.rm(manifest, { force: true }); }
     }
     progress.reach('models');
+    // Resolve indices only after failed exports have been removed.
+    result.instances.forEach((instance, index) => riding.get(instance)?.push(index));
     if (!result.instances.length) throw new Error('No hideout geometry could be exported.');
     const names = [...new Set(result.instances.filter(instance => !instance.animation).map(instance => instance.model))];
-    const stats = await prepareBundle({ dir, names, out: join(dir, 'models.glb') });
+    const overlays = new Map<string, Uint8Array>();
+    const entries = [...await hideoutOverlayEntries(dir, names)];
+    // Limit concurrent decoders. Each opens an independent catalogue of pak01.
+    for (let i = 0; i < entries.length; i += 3) await Promise.all(entries.slice(i, i + 3).map(async entry => {
+        const bytes = await exportOverlay([map, base], entry, dir, runVpkmerge).catch(() => null);
+        if (bytes) overlays.set(entry, bytes);
+        else result.omissions.push(entry);
+    }));
+    const stats = await prepareBundle({ dir, names, out: join(dir, 'models.glb'), overlays });
     await particlesExported;
     result.omissions = [...new Set(result.omissions)];
     progress.reach('bundle');
@@ -739,6 +784,21 @@ export function fixedMapExposure(entity: { enableexposure?: boolean; minexposure
     const max = entity.maxexposure && entity.maxexposure > 0 ? entity.maxexposure : 2 ** (entity.maxlogexposure ?? Infinity);
     if (entity.enableexposure === false) return 2 ** (entity.exposurecompensation ?? 0);
     return min === max && min > 0 ? min * 2 ** (entity.exposurecompensation ?? 0) : null;
+}
+
+// Read the original RGBA channels. The overlay slot determines whether the
+// renderer interprets the PNG as a color, a normal, or a reveal mask.
+async function exportOverlay(vpks: string[], entry: string, dir: string, runVpkmerge: (args: string[]) => Promise<void>): Promise<Buffer | null> {
+    const source = compiledMapEntry(entry);
+    const staging = join(dir, `prepare-overlay-${createHash('sha256').update(entry).digest('hex').slice(0, 16)}`);
+    try {
+        const png = join(staging, source.replace(/\.vtex_c$/, '').replaceAll('/', '__') + '.png');
+        for (const vpk of vpks) {
+            await runVpkmerge(['catalog', 'texture', '--vpk', vpk, '--path', source, '--thumbs', staging, '--thumb-size', '1024']);
+            if (existsSync(png)) return await fs.readFile(png);
+        }
+        return null;
+    } finally { await fs.rm(staging, { recursive: true, force: true }); }
 }
 
 // Light cookies are color textures (sRGB), exported once per path at their own size up to 512.

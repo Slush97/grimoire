@@ -189,6 +189,7 @@ export interface HideoutInstance {
 }
 
 export interface HideoutSceneInfo {
+  train?: import('../lib/source2MapData').HideoutTrain;
   particles: import('../lib/mapParticles').MapParticleScene;
   primaryLightDirection: [number, number, number];
   probes: z.infer<typeof mapProbesSchema>;

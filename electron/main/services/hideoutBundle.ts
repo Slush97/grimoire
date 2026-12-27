@@ -10,7 +10,8 @@ const materialSchema = z.object({
     pbrMetallicRoughness: z.object({ baseColorTexture: textureInfo.optional(), metallicRoughnessTexture: textureInfo.optional() }).passthrough().optional(),
     normalTexture: textureInfo.optional(), occlusionTexture: textureInfo.optional(), emissiveTexture: textureInfo.optional(),
     extensions: z.record(z.unknown()).optional(),
-    extras: z.object({ morphic: z.object({ shader: z.string(), textures: z.record(index).optional() }).passthrough().optional() }).passthrough().optional(),
+    extras: z.object({ morphic: z.object({ shader: z.string(), textures: z.record(index).optional(),
+        texture_slots: z.record(z.string()).optional(), ints: z.record(z.unknown()).optional() }).passthrough().optional() }).passthrough().optional(),
 }).passthrough();
 const documentSchema = z.object({
     buffers: z.array(z.object({ byteLength: index })).max(1).default([]),
@@ -156,14 +157,50 @@ function extensionTextures(value: unknown, textures: number[]): unknown {
         : extensionTextures(item, textures)]));
 }
 
-export interface HideoutBundleJob { dir: string; names: string[]; out: string }
+export interface HideoutBundleJob { dir: string; names: string[]; out: string; overlays?: Map<string, Uint8Array> }
+
+function overlaySlots(morphic: NonNullable<NonNullable<Material['extras']>['morphic']>) {
+    // The generic GLB conversion clears alpha on opaque materials. Citadel
+    // overlays store coverage in that channel, even with no F_TRANSLUCENT.
+    if (morphic.shader === 'citadel_overlay.vfx') return ['g_tColor'];
+    if (morphic.shader === 'environment_blend.vfx' && morphic.ints?.F_SNOW_TRAILS === 1 && morphic.ints.F_UV_OVERLAY === 1) {
+        return ['g_tColorOverlay', 'g_tNormalRoughnessOverlay', 'g_tRevealMask2'];
+    }
+    return [];
+}
+
+/** Discover the additional authored inputs without reading the models' binary chunks. */
+export async function hideoutOverlayEntries(dir: string, names: string[]): Promise<Set<string>> {
+    const entries = new Set<string>();
+    const schema = documentSchema.pick({ materials: true });
+    const header = Buffer.alloc(20);
+    for (const name of names) {
+        const file = await fs.open(join(dir, name), 'r');
+        try {
+            if ((await file.read(header, 0, 20, 0)).bytesRead !== 20) continue;
+            const size = header.readUInt32LE(12);
+            if (size > header.readUInt32LE(8) - 28 || size > 32 * 1024 * 1024) continue;
+            const json = Buffer.alloc(size);
+            await file.read(json, 0, size, 20);
+            for (const material of schema.parse(JSON.parse(json.toString('utf8'))).materials) {
+                const extra = material.extras?.morphic;
+                if (!extra) continue;
+                for (const slot of overlaySlots(extra)) {
+                    const entry = extra.texture_slots?.[slot];
+                    if (entry && /\.vtex(?:_c)?$/i.test(entry)) entries.add(entry);
+                }
+            }
+        } finally { await file.close(); }
+    }
+    return entries;
+}
 
 /** Read the exported model GLBs, merge and compress them into `out`. Runs in a
  *  worker thread in the app: the merge and meshopt encode take seconds. */
 export async function prepareHideoutBundle(job: HideoutBundleJob): Promise<HideoutBundleStats> {
     const sources = [];
     for (const name of job.names) sources.push({ name, bytes: await fs.readFile(join(job.dir, name)) });
-    const prepared = createHideoutBundle(sources);
+    const prepared = createHideoutBundle(sources, job.overlays);
     const compressed = await compressHideoutGeometry(prepared.bytes);
     await fs.writeFile(`${job.out}.pending`, compressed);
     await fs.rename(`${job.out}.pending`, job.out);
@@ -177,7 +214,7 @@ export interface HideoutBundleStats {
 /** Merge static model resources without changing positions, indices or node transforms.
  * Images, samplers, texture bindings and materials share one table across models.
  * Vertex paint is converted once here instead of on every renderer open. */
-export function createHideoutBundle(models: { name: string; bytes: Buffer }[]): { bytes: Buffer; stats: HideoutBundleStats } {
+export function createHideoutBundle(models: { name: string; bytes: Buffer }[], overlays?: Map<string, Uint8Array>): { bytes: Buffer; stats: HideoutBundleStats } {
     const views: Document['bufferViews'] = [];
     const accessors: Accessor[] = [];
     const images: Document['images'] = [];
@@ -265,6 +302,21 @@ export function createHideoutBundle(models: { name: string; bytes: Buffer }[]): 
             if (material.extensions) material.extensions = z.record(z.unknown()).parse(extensionTextures(material.extensions, textureMap));
             const extra = material.extras?.morphic;
             if (extra?.textures) extra.textures = Object.fromEntries(Object.entries(extra.textures).map(([slot, i]) => [slot, mapped(textureMap, i)]));
+            if (extra && overlays) for (const slot of overlaySlots(extra)) {
+                const entry = extra.texture_slots?.[slot];
+                const bytes = entry && overlays.get(entry);
+                if (!bytes) continue;
+                const image = intern(images, imageKeys, { bufferView: addView(Buffer.from(bytes), {}), mimeType: 'image/png' });
+                const index = intern(textures, textureKeys, { source: image });
+                if (slot === 'g_tColor') {
+                    material.pbrMetallicRoughness ??= {};
+                    material.pbrMetallicRoughness.baseColorTexture = { ...material.pbrMetallicRoughness.baseColorTexture, index };
+                    material.alphaMode = 'BLEND';
+                } else {
+                    extra.textures ??= {};
+                    extra.textures[slot] = index;
+                }
+            }
             return intern(materials, materialKeys, material);
         });
         const meshMap = source.meshes.map(mesh => {

@@ -4,16 +4,17 @@ import { useFrame, useThree } from '@react-three/fiber';
 import { clone as cloneSkinned } from 'three/examples/jsm/utils/SkeletonUtils.js';
 import type { GLTF } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { disposeTexture, parseGltfPreview, materialTextures } from '../../lib/loadGltfPreview';
-import type { HideoutSceneInfo } from '../../types/skinEditor';
+import type { HideoutLight, HideoutSceneInfo } from '../../types/skinEditor';
+import { createHideoutTrain, DEFAULT_HIDEOUT_SPOT, HIDEOUT_SPOTS, HIDEOUT_SPOT_IDS, type HideoutSpotId } from '../../lib/hideoutSpots';
 import { applySource2DynamicLights, createSource2ParticleLights, type Source2CookieAtlas, type Source2ParticleLights } from '../../lib/source2DynamicLights';
 import { loadSource2CookieAtlas, source2LightReach } from '../../lib/source2LightCookies';
-import { applySource2EnvironmentMaterial } from '../../lib/source2EnvironmentMaterial';
+import { applySource2EnvironmentMaterial, hideoutGround, resolveMapOverlays } from '../../lib/source2EnvironmentMaterial';
 import { SOURCE_TO_GLTF, hideoutDrawTint, hideoutInstanceMatrix, hideoutMaterialTint, hideoutObjectTint, hideoutViewHeading } from '../../lib/hideoutTransform';
 import { buildDeadlockMaterial } from '../../lib/deadlockMaterial';
 import { getMorphic, applySource2MaterialHints } from '../../lib/source2NprMaterial';
 import { applySource2ProbeVolume, parseSource2Volume, source2ViewerToMap, source2MapProbeNormals, type Source2ProbeLighting } from '../../lib/source2ProbeVolume';
 import type { ViewerAmbientProbe } from '../../lib/viewerAmbientLight';
-import { applySource2Lightmap, applySource2MapProbe, applySource2MapTonemap, source2MapProbeTarget } from '../../lib/source2Lightmap';
+import { applySource2Lightmap, applySource2MapProbe, applySource2MapTonemap, source2MapProbeRotation, source2MapProbeTarget } from '../../lib/source2Lightmap';
 import { claimHideoutLoad } from '../../lib/hideoutPreload';
 import { HideoutParticleLayer } from './HideoutParticleLayer';
 import { HIDEOUT_SNAPSHOT_NAME, HideoutSnapshot, type HideoutRoom } from './HideoutSnapshot';
@@ -22,7 +23,55 @@ import { HideoutWorldCards } from './HideoutWorldCards';
 import { isWorldParticleCard } from '../../lib/mapParticleMaterial';
 import { cacheMapStaticUniforms } from '../../lib/mapStaticUniforms';
 import { SOURCE2_PARTICLE_SHADOW_LAYER } from '../../lib/source2ParticleShadows';
-import { HIDEOUT_ROOM_LAYER, RoomClearance, hideoutCenteringShift, hideoutSeenThroughRoom } from '../../lib/hideoutClearance';
+import { HIDEOUT_ROOM_LAYER, RoomClearance, hideoutSurface, hideoutSeenThroughRoom, settleHideoutHelpers } from '../../lib/hideoutClearance';
+
+// The room and hero use different subsets of the map lights. Share one pair
+// of packed matrix arrays per subset, updating only the moving light slots.
+const movingLights = new WeakMap<HideoutLight[], (uniforms: Record<string, THREE.IUniform>) => void>();
+const floors = new WeakMap<THREE.Matrix4, ReturnType<typeof hideoutGround>>();
+function followTrain(lights: (HideoutLight & { motion?: THREE.Matrix4 })[]) {
+  const moving = lights.flatMap((light, index) => light.motion ? [{
+    offset: index * 16, motion: light.motion,
+    fromMap: new THREE.Matrix4().fromArray(light.distribution.matrix).invert(),
+    bounds: light.bounds && new THREE.Matrix4().fromArray(light.bounds).invert(),
+  }] : []);
+  if (!moving.length) return;
+  let frames: Float32Array | undefined, boxes: Float32Array | undefined;
+  movingLights.set(lights, uniforms => {
+    frames ??= uniforms.source2LightFromMap.value;
+    boxes ??= uniforms.source2LightBounds.value;
+    uniforms.source2LightFromMap.value = frames;
+    uniforms.source2LightBounds.value = boxes;
+  });
+  const inverse = new THREE.Matrix4(), world = new THREE.Matrix4();
+  return () => {
+    if (!frames || !boxes) return;
+    for (const light of moving) {
+      inverse.copy(light.motion).invert();
+      world.multiplyMatrices(light.fromMap, inverse).toArray(frames, light.offset);
+      if (light.bounds) world.multiplyMatrices(light.bounds, inverse).toArray(boxes, light.offset);
+    }
+  };
+}
+
+function applyRoomLights(material: THREE.Material, options: Parameters<typeof applySource2DynamicLights>[1], viewerFromMap?: THREE.Matrix3) {
+  applySource2DynamicLights(material, options);
+  const link = movingLights.get(options.lights);
+  if (!link && !viewerFromMap) return;
+  const compile = material.onBeforeCompile, key = material.customProgramCacheKey();
+  material.customProgramCacheKey = () => `${key}:hideout-light-volume`;
+  material.onBeforeCompile = (shader, renderer) => {
+    compile.call(material, shader, renderer);
+    link?.(shader.uniforms);
+    if (viewerFromMap && shader.uniforms.source2LightViewerFromMap) shader.uniforms.source2LightViewerFromMap.value = viewerFromMap;
+    // The map light test already rejects samples outside each compiled light
+    // volume. Three still evaluates its entire specular BRDF for zero radiance.
+    shader.fragmentShader = shader.fragmentShader.replaceAll(
+      'directLight.visible = any(greaterThan(directLight.color, vec3(0.0)));',
+      '$&\nif (!directLight.visible) continue;',
+    );
+  };
+}
 
 function disposeModels(models: THREE.Object3D[]): void {
   const geometries = new Set<THREE.BufferGeometry>();
@@ -78,6 +127,8 @@ export function HideoutHeroLighting({ model, probe, revision }: {
   useEffect(() => {
     if (!model || probe.kind !== 'map') return;
     const restore: (() => void)[] = [];
+    const ground = floors.get(probe.lighting.sourceFromViewer);
+    if (ground) restore.push(ground.track(model));
     const seen = new Set<THREE.Material>();
     model.traverse(object => {
       if (!(object instanceof THREE.Mesh)) return;
@@ -87,7 +138,7 @@ export function HideoutHeroLighting({ model, probe, revision }: {
         const compile = material.onBeforeCompile, key = material.customProgramCacheKey;
         applySource2MapProbe(material, probe.lighting.heading);
         applySource2ProbeVolume(material, probe.lighting);
-        applySource2DynamicLights(material, { ...probe.lighting, shadows: { kind: 'probe' } });
+        applyRoomLights(material, { ...probe.lighting, shadows: { kind: 'probe' } });
         restore.push(() => { material.onBeforeCompile = compile; material.customProgramCacheKey = key; material.needsUpdate = true; });
       }
     });
@@ -100,16 +151,57 @@ export function HideoutHeroLighting({ model, probe, revision }: {
  *  so the map's post pipeline can wrap the hero's first frames. */
 export type HideoutStatus = { kind: 'loading'; info?: HideoutSceneInfo } | { kind: 'ready'; info: HideoutSceneInfo; failedLoads: number } | { kind: 'failed' };
 
-/** Largest gap, in viewer units (the hero is two tall), between the spawn and the floor surface
- * under the hero that the room closes by moving its floor onto the hero's. */
-const HIDEOUT_FLOOR_SNAP = 0.05;
-
 /** White vertex colors for a prop that has none. Vertex colors split a program in two, and a program's
  *  first draw is the room's largest cost, so every NPR prop reads them: white multiplies to nothing. */
 function whiteVertexColors(geometry: THREE.BufferGeometry): void {
   if (geometry.hasAttribute('color')) return;
   const { count } = geometry.getAttribute('position');
   geometry.setAttribute('color', new THREE.BufferAttribute(new Uint8Array(count * 4).fill(255), 4, true));
+}
+
+// An aggregate's draws share POSITION. The glTF accessor bounds cover the
+// entire aggregate, including distant geometry outside this draw's indices.
+function boundDraw(geometry: THREE.BufferGeometry) {
+  const index = geometry.index;
+  if (!index) return;
+  const position = geometry.getAttribute('position');
+  const bounds = new THREE.Box3(), p = new THREE.Vector3();
+  for (let i = 0; i < index.count; i++) bounds.expandByPoint(p.fromBufferAttribute(position, index.getX(i)));
+  geometry.boundingBox = bounds;
+  geometry.boundingSphere = bounds.getBoundingSphere(new THREE.Sphere());
+}
+
+/** Repeated ornaments, branches, rail ties and fencing share their geometry
+ * and exact prepared material. Keep the original transforms on the two
+ * measurement layers whose override shaders have no instance attributes. */
+function batchRoom(root: THREE.Group): THREE.InstancedMesh[] {
+  const batches = new Map<string, THREE.Mesh[]>();
+  root.traverse(object => {
+    if (!(object instanceof THREE.Mesh) || object.userData.hideoutAnimated || !object.visible
+      || Array.isArray(object.material) || object.material.transparent || !object.material.visible
+      || !object.layers.isEnabled(SOURCE2_PARTICLE_SHADOW_LAYER) || object.matrixWorld.determinant() <= 0) return;
+    const key = `${object.geometry.id}/${object.material.id}`;
+    const list = batches.get(key) ?? [];
+    list.push(object);
+    batches.set(key, list);
+  });
+  const instances: THREE.InstancedMesh[] = [];
+  for (const meshes of batches.values()) {
+    if (meshes.length < 3) continue;
+    const first = meshes[0];
+    const batch = new THREE.InstancedMesh(first.geometry, first.material, meshes.length);
+    batch.name = first.name;
+    batch.castShadow = first.castShadow;
+    batch.receiveShadow = first.receiveShadow;
+    meshes.forEach((mesh, index) => {
+      batch.setMatrixAt(index, mesh.matrixWorld);
+      mesh.layers.disable(0);
+    });
+    batch.computeBoundingSphere();
+    instances.push(batch);
+    root.add(batch);
+  }
+  return instances;
 }
 
 /** Takes the saved room frame out of a compile, until the returned call puts it back. Three keys every
@@ -214,7 +306,7 @@ const INPUT_EVENTS = ['pointerdown', 'pointermove', 'wheel', 'keydown'] as const
 async function warmRoom(gl: THREE.WebGLRenderer, scene: THREE.Scene, camera: THREE.Camera, room: THREE.Object3D, cancelled: () => boolean): Promise<void> {
   const programs = new Map<unknown, THREE.Mesh>();
   room.traverse(object => {
-    if (!(object instanceof THREE.Mesh) || !object.visible) return;
+    if (!(object instanceof THREE.Mesh) || !object.visible || !object.layers.isEnabled(0)) return;
     for (const material of Array.isArray(object.material) ? object.material : [object.material]) {
       const program = (gl.properties.get(material) as { currentProgram?: unknown }).currentProgram ?? material;
       if (!programs.has(program)) programs.set(program, object);
@@ -271,8 +363,11 @@ async function warmRoom(gl: THREE.WebGLRenderer, scene: THREE.Scene, camera: THR
   }
 }
 
-export function HideoutScene({ scale, floor, onStatus, onProbe, onRoomArrive, onSnapshotShown, onLoadStage, postprocess = false, snapshotHint, active = true }: {
+export function HideoutScene({ scale, floor, spot = DEFAULT_HIDEOUT_SPOT, manualTime = false, onStatus, onProbe, onRoomArrive, onSnapshotShown, onLoadStage, postprocess = false, snapshotHint, active = true }: {
   scale: number; floor: number; postprocess?: boolean;
+  spot?: HideoutSpotId;
+  /** Studio supplies absolute seconds for playback, seeking and offline capture. */
+  manualTime?: boolean;
   /** Names this viewer's saved room frame (see HideoutSnapshot). Post-processed scenes only. */
   snapshotHint?: string;
   /** False keeps the loaded room resident but hidden, with the scene's lighting left to another scene. */
@@ -290,7 +385,8 @@ export function HideoutScene({ scale, floor, onStatus, onProbe, onRoomArrive, on
   // Read the scene at use time: the effect mutates it, which R3F sanctions.
   const getThree = useThree(state => state.get);
   const [group, setGroup] = useState<THREE.Group | null>(null);
-  const [particleScene, setParticleScene] = useState<{ info: HideoutSceneInfo; root: THREE.Group; lights: Source2ParticleLights } | null>(null);
+  const [particleScene, setParticleScene] = useState<{ info: HideoutSceneInfo; root: THREE.Group; lights: Source2ParticleLights;
+    train: ReturnType<typeof createHideoutTrain> } | null>(null);
   const [snapshotSource, setSnapshotSource] = useState<{ key: string; bytes: Promise<ArrayBuffer | null> } | null>(null);
   const [room, setRoom] = useState<HideoutRoom | null>(null);
   const [roomClearance, setRoomClearance] = useState<RoomClearance | null>(null);
@@ -308,6 +404,12 @@ export function HideoutScene({ scale, floor, onStatus, onProbe, onRoomArrive, on
   // The hero's normalization scale usually arrives after the room starts
   // loading. Scale-dependent state is updated in place instead of reloading.
   const placement = useRef({ scale, floor });
+  const selected = useRef(spot);
+  const move = useRef<((spot: HideoutSpotId) => void) | null>(null);
+  useEffect(() => {
+    selected.current = spot;
+    move.current?.(spot);
+  }, [spot]);
   const scaled = useRef<((scale: number, floor: number) => void) | null>(null);
   useEffect(() => {
     placement.current = { scale, floor };
@@ -338,11 +440,25 @@ export function HideoutScene({ scale, floor, onStatus, onProbe, onRoomArrive, on
     for (const object of frozen) { object.updateMatrix(); object.matrixAutoUpdate = false; }
     return () => { for (const object of frozen) object.matrixAutoUpdate = true; };
   }, [group]);
-  // The looping props (the ghosts, the projector), advanced while the room shows.
-  const mixers = useRef<THREE.AnimationMixer[]>([]);
+  // Both entry points drive the same timeline. The Studio renderer can also
+  // call it between R3F frames when it renders a take directly.
+  const timeline = useRef<((seconds: number) => void) | null>(null);
+  const time = useRef(0);
+  useEffect(() => {
+    if (!active) return;
+    const scene = getThree().scene;
+    const seek = (seconds: number) => {
+      if (!Number.isFinite(seconds)) return;
+      time.current = seconds;
+      timeline.current?.(seconds);
+    };
+    scene.userData.hideoutTime = seek;
+    return () => { if (scene.userData.hideoutTime === seek) delete scene.userData.hideoutTime; };
+  }, [getThree, active]);
   useFrame((_, delta) => {
-    if (!activeRef.current) return;
-    for (const mixer of mixers.current) mixer.update(delta);
+    if (!activeRef.current || manualTime || !timeline.current) return;
+    time.current += delta;
+    timeline.current(time.current);
   });
   const placementMatrix = useRef(new THREE.Matrix4());
   useFrame(() => {
@@ -407,7 +523,8 @@ export function HideoutScene({ scale, floor, onStatus, onProbe, onRoomArrive, on
     const hintRestores: (() => void)[] = [];
     const ownedMaterials = new Set<THREE.Material>();
     const ownedLights: THREE.PointLight[] = [];
-    const ownedMixers: THREE.AnimationMixer[] = [];
+    const ownedMixers: { mixer: THREE.AnimationMixer; phase: number }[] = [];
+    const skeletons = new Set<THREE.Skeleton>();
     let publishedFromViewer: THREE.Matrix4 | null = null;
     let lightmap: THREE.DataTexture | null = null;
     let direction: THREE.Texture | null = null;
@@ -421,8 +538,8 @@ export function HideoutScene({ scale, floor, onStatus, onProbe, onRoomArrive, on
     // The map particles' lights (the fire, candles), filled by the particle layer each frame.
     const particleLights = createSource2ParticleLights();
     const dispose = () => {
-      ownedMixers.forEach(mixer => mixer.stopAllAction());
-      if (mixers.current === ownedMixers) mixers.current = [];
+      ownedMixers.forEach(({ mixer }) => mixer.stopAllAction());
+      skeletons.forEach(skeleton => skeleton.dispose());
       materialBuilds.forEach(dispose => dispose());
       hintRestores.forEach(restore => restore());
       disposeModels(models); ownedMaterials.forEach((material) => material.dispose()); ownedLights.forEach((light) => light.dispose()); lightmap?.dispose(); if (direction) disposeTexture(direction);
@@ -447,12 +564,14 @@ export function HideoutScene({ scale, floor, onStatus, onProbe, onRoomArrive, on
       const spawn = await load.info;
       // The anchor moves once the room's clearance is measured (below). It moves on this object,
       // which the map post and particle layer already hold, so neither reloads.
-      const info = { ...spawn, heading: hideoutViewHeading(spawn.heading) };
+      const info = { ...spawn, ...HIDEOUT_SPOTS[selected.current] };
+      const train = info.train && createHideoutTrain(info.train) || null;
       const metadataReady = performance.now();
       if (cancelled) return;
       setSnapshotSource({ key: info.key, bytes: load.snapshot });
       status({ kind: 'loading', info });
       const root = new THREE.Group();
+      for (const car of train?.cars ?? []) root.add(car.group);
       const bundle = load.bundle.then(bytes => { mark('bundleFetched'); return parseGltfPreview(bytes, { imageBitmaps: true }); })
         .then(gltf => { mark('bundleParsed'); return gltf; });
       // Observe early failures while the other resource requests are still pending.
@@ -473,9 +592,15 @@ export function HideoutScene({ scale, floor, onStatus, onProbe, onRoomArrive, on
       ]) : null;
       void maskBlobs?.catch(() => {});
       const anchor = new THREE.Vector3(...info.anchor).applyMatrix4(SOURCE_TO_GLTF);
+      const normalFromViewer = source2MapProbeNormals(info.heading);
+      const viewerFromMap = normalFromViewer.clone().invert();
+      const probeRotation = source2MapProbeRotation(info.heading);
+      const primaryDirection = new THREE.Vector3(...info.primaryLightDirection).applyMatrix3(viewerFromMap).normalize();
       // Shared by every map-lit material's uniforms and the map post's fog
       // march, so it follows the hero's scale in place from the first frame.
       const sourceFromViewer = source2ViewerToMap(info, placement.current.scale, placement.current.floor);
+      const ground = hideoutGround(sourceFromViewer);
+      floors.set(sourceFromViewer, ground);
       scaled.current = (scale, floor) => sourceFromViewer.copy(source2ViewerToMap(info, scale, floor));
       publishedFromViewer = sourceFromViewer;
       viewerScene.userData.source2SourceFromViewer = sourceFromViewer;
@@ -489,13 +614,16 @@ export function HideoutScene({ scale, floor, onStatus, onProbe, onRoomArrive, on
       }
       mark('reflectionReady');
       // Fog-only lights reach surfaces through the lightmap.
-      const lights = info.lights.filter(light => !light.fogOnly).map((light) => ({ ...light, point: new THREE.Vector3(...light.position).applyMatrix4(SOURCE_TO_GLTF) }))
-        .filter((light) => light.distribution.brightness > 0)
+      const lights = info.lights.map((light, i) => ({ ...light, point: new THREE.Vector3(...light.position).applyMatrix4(SOURCE_TO_GLTF),
+        car: train?.lights.get(i)?.group, motion: train?.lights.get(i)?.motion }))
+        .filter((light) => !light.fogOnly && light.distribution.brightness > 0)
         .sort((a, b) => b.candela / Math.max(1, b.point.distanceToSquared(anchor)) - a.candela / Math.max(1, a.point.distanceToSquared(anchor)));
       // Generous room-space bounds around the spawn: the hero is scaled into the room, and a
       // light left out here would be missing from the hero.
-      const heroBounds = new THREE.Box3().setFromCenterAndSize(anchor.clone().add(new THREE.Vector3(0, 3, 0)), new THREE.Vector3(8, 6, 8));
-      const heroLights = lights.filter(light => light.distribution.kind === 'sun' || source2LightReach(light).intersectsBox(heroBounds));
+      const heroBounds = [spawn, ...Object.values(HIDEOUT_SPOTS)].map(spot => new THREE.Box3().setFromCenterAndSize(
+        new THREE.Vector3(...spot.anchor).applyMatrix4(SOURCE_TO_GLTF).add(new THREE.Vector3(0, 3, 0)), new THREE.Vector3(8, 6, 8)));
+      const heroLights = lights.filter(light => light.car || light.distribution.kind === 'sun' || heroBounds.some(box => source2LightReach(light).intersectsBox(box)));
+      const updateRoomLights = followTrain(lights), updateHeroLights = followTrain(heroLights);
       // Cookies decode on this thread, so they wait for the room's bundle unless a cookie
       // light reaches the hero.
       const loadCookies = () => loadSource2CookieAtlas(info).then(atlas => { cookies = atlas; return atlas; });
@@ -510,7 +638,7 @@ export function HideoutScene({ scale, floor, onStatus, onProbe, onRoomArrive, on
         probeIrradiance = parseSource2Volume(irradiance, true);
         probeShadows = shadow ? parseSource2Volume(shadow, false) : null;
         probeLighting = { heading: info.heading, normalization, irradiance: probeIrradiance, shadows: probeShadows, volumes: info.probes.volumes, encoding: info.probes.encoding,
-          sourceFromViewer, normalFromViewer: source2MapProbeNormals(info.heading), lights: heroLights, slots: lights.length,
+          sourceFromViewer, normalFromViewer, lights: heroLights, slots: lights.length,
           cookies: heroCookies, particles: particleLights };
       }
       if (cancelled) return;
@@ -524,8 +652,6 @@ export function HideoutScene({ scale, floor, onStatus, onProbe, onRoomArrive, on
         }
       }
       if (probeLighting) {
-        const primaryDirection = new THREE.Vector3(...info.primaryLightDirection).transformDirection(SOURCE_TO_GLTF)
-          .applyAxisAngle(new THREE.Vector3(0, 1, 0), -THREE.MathUtils.degToRad(info.heading));
         probe({ kind: 'map', lighting: probeLighting, primaryDirection });
       } else probe({ kind: 'fallback' });
       mark('probesDecoded');
@@ -564,8 +690,11 @@ export function HideoutScene({ scale, floor, onStatus, onProbe, onRoomArrive, on
       const loaded = new Map<string, THREE.Object3D>();
       const preparedMaterials = new Map<string, THREE.Material>();
       const unresolvedMaterials = new Set<string>();
+      const helpers: THREE.Group[] = [], snow: THREE.Mesh[] = [];
+      let decalOrder = 0;
       let failedLoads = 0;
       const gltf = await bundle;
+      await resolveMapOverlays(gltf);
       cookiesLoad ??= loadCookies();
       const roomCookies = await cookiesLoad;
       if (cancelled) return;
@@ -583,6 +712,7 @@ export function HideoutScene({ scale, floor, onStatus, onProbe, onRoomArrive, on
         hintRestores.push(applySource2MaterialHints(scene, false, (_material, data) => !data.shader.startsWith('environment_') && data.shader !== 'pbr.vfx').restore);
       }
       gltf.scene.traverse((object) => {
+        if (object instanceof THREE.Mesh) boundDraw(object.geometry);
         const association = gltf.parser.associations.get(object);
         if (association?.primitives !== undefined) object.userData.hideoutPrimitive = association.primitives;
         const name: unknown = object.userData.hideoutModel;
@@ -592,17 +722,22 @@ export function HideoutScene({ scale, floor, onStatus, onProbe, onRoomArrive, on
       // Instances past the room's reach wait for the clearance test below: only those seen from
       // the hero through the room's openings (the city and the Maelstrom tower) are kept.
       const distant: { instance: HideoutSceneInfo['instances'][number]; holder: THREE.Group; clone: THREE.Object3D; bounds: THREE.Box3 }[] = [];
-      const place = (instance: HideoutSceneInfo['instances'][number], holder: THREE.Group, clone: THREE.Object3D) => {
+      const place = (instance: HideoutSceneInfo['instances'][number], holder: THREE.Group, clone: THREE.Object3D, car?: THREE.Group) => {
         // Only a placed prop plays: one culled past the room's reach never draws.
         const clip: unknown = clone.userData.hideoutClip;
         if (clip instanceof THREE.AnimationClip) {
+          if (!car && clip.name === 'hideout_helper_idle') helpers.push(holder);
           const mixer = new THREE.AnimationMixer(clone);
           mixer.clipAction(clip).play();
-          ownedMixers.push(mixer);
+          // Fixed per-instance starting phase keeps identical idle clips from
+          // playing in lockstep and gives any seek the same pose.
+          const phase = clip.name === 'hideout_helper_idle' ? clip.duration * Math.abs(instance.matrix[12] % 1) : 0;
+          ownedMixers.push({ mixer, phase });
           fitClipBounds(clone, mixer, clip);
         }
         clone.traverse((object) => {
           if (!(object instanceof THREE.Mesh)) return;
+          if (object instanceof THREE.SkinnedMesh) skeletons.add(object.skeleton);
           object.castShadow = true;
           object.receiveShadow = true;
           object.userData.hideoutTint = instance.tint;
@@ -646,7 +781,7 @@ export function HideoutScene({ scale, floor, onStatus, onProbe, onRoomArrive, on
                     .replace('#include <lights_fragment_maps>', 'irradiance = vec3(0.0);\n#include <lights_fragment_maps>\niblIrradiance = vec3(0.0);');
                 };
                 material.customProgramCacheKey = () => 'hideout-baked-dc-v1';
-                if (direction) applySource2Lightmap(material, { direction, heading: info.heading, exposure: info.exposure,
+                if (direction) applySource2Lightmap(material, { direction, heading: info.heading, normalFromViewer, exposure: info.exposure,
                   reflections: true, linearOutput: postprocess });
               }
               if (npr) {
@@ -659,21 +794,19 @@ export function HideoutScene({ scale, floor, onStatus, onProbe, onRoomArrive, on
                 built.uniforms.uCitadelExposure.value = info.exposure;
                 built.uniforms.uCitadelEnvironmentCeiling.value = 1;
                 built.uniforms.uNprAmbientCubeOn.value = probeLighting ? 1 : 0;
-                if (probeLighting) built.uniforms.uCitadelAmbientFit.value.copy(probeLighting.normalization);
-                const primary = new THREE.Vector3(...info.primaryLightDirection).transformDirection(SOURCE_TO_GLTF)
-                  .applyAxisAngle(new THREE.Vector3(0, 1, 0), -THREE.MathUtils.degToRad(info.heading));
-                built.uniforms.uKeyDir.value.copy(primary);
+                if (probeLighting) built.uniforms.uCitadelAmbientFit.value = probeLighting.normalization;
+                built.uniforms.uKeyDir.value = primaryDirection;
               }
-              if (mapReflection) applySource2MapProbe(material, info.heading);
-              if (material instanceof THREE.MeshStandardMaterial) applySource2EnvironmentMaterial(material, sourceFromViewer);
+              if (mapReflection) applySource2MapProbe(material, info.heading, probeRotation);
+              if ((material as THREE.MeshStandardMaterial).isMeshStandardMaterial) applySource2EnvironmentMaterial(material as THREE.MeshStandardMaterial, sourceFromViewer);
               const probeLit = !!probeLighting && !object.geometry.hasAttribute('uv3');
               if (probeLit && probeLighting) applySource2ProbeVolume(material, probeLighting);
               // A physical (glass) material's extra samplers leave no texture unit for the cookies.
-              applySource2DynamicLights(material, { lights, sourceFromViewer, cookies: (material as THREE.MeshPhysicalMaterial).isMeshPhysicalMaterial ? null : roomCookies,
-                normalFromViewer: source2MapProbeNormals(info.heading), shadows: object.geometry.hasAttribute('uv3') && shadows ? { kind: 'lightmap', texture: shadows }
+              applyRoomLights(material, { lights, sourceFromViewer, cookies: (material as THREE.MeshPhysicalMaterial).isMeshPhysicalMaterial ? null : roomCookies,
+                normalFromViewer, shadows: object.geometry.hasAttribute('uv3') && shadows ? { kind: 'lightmap', texture: shadows }
                   : probeLit ? { kind: 'probe' } : { kind: 'none' }, particles: particleLights,
                 // Probe-lit props already sample the probe volumes and leave no texture unit for it.
-                particleShadows: object.geometry.hasAttribute('uv3') && !(material as THREE.MeshPhysicalMaterial).isMeshPhysicalMaterial });
+                particleShadows: object.geometry.hasAttribute('uv3') && !(material as THREE.MeshPhysicalMaterial).isMeshPhysicalMaterial }, viewerFromMap);
             }
             if (!postprocess && info.tonemap) applySource2MapTonemap(material, info.tonemap, info.exposure);
             materialBuilds.push(cacheMapStaticUniforms(material));
@@ -681,11 +814,18 @@ export function HideoutScene({ scale, floor, onStatus, onProbe, onRoomArrive, on
             return material;
           };
           object.material = Array.isArray(object.material) ? object.material.map(prepare) : prepare(object.material);
+          // Keep clipped, overlapping decals in draw order ahead of glass
+          // and effects. Sorting them by camera distance flips the layers
+          // where their bounds cross, even with depth writes disabled.
+          if (!Array.isArray(object.material) && getMorphic(object.material)?.shader === 'citadel_overlay.vfx') {
+            object.renderOrder = -1 / ++decalOrder;
+          }
         });
-        root.add(holder);
+        if (car) holder.traverse(child => { child.userData.hideoutAnimated = true; });
+        (car ?? root).add(holder);
       };
       let slice = performance.now();
-      for (const instance of info.instances) {
+      for (const [index, instance] of info.instances.entries()) {
         if (performance.now() - slice > SLICE_MS) {
           await nextFrame();
           if (cancelled) return;
@@ -715,8 +855,11 @@ export function HideoutScene({ scale, floor, onStatus, onProbe, onRoomArrive, on
         holder.add(clone);
         holder.updateMatrixWorld(true);
         const bounds = new THREE.Box3().setFromObject(holder);
-        if (bounds.distanceToPoint(anchor) > 65) distant.push({ instance, holder, clone, bounds });
-        else place(instance, holder, clone);
+        const car = train?.instances.get(index);
+        // Three of the helpers in the next room are just beyond 65 m when
+        // loading at the rink. They are still part of the movable stage.
+        if (!car && instance.animation?.clip !== 'hideout_helper_idle' && bounds.distanceToPoint(anchor) > 65) distant.push({ instance, holder, clone, bounds });
+        else place(instance, holder, clone, car);
       }
       mark('instancesReady');
       if (!root.children.length) throw new Error('No nearby hideout geometry loaded.');
@@ -732,14 +875,11 @@ export function HideoutScene({ scale, floor, onStatus, onProbe, onRoomArrive, on
         light.shadow.needsUpdate = true;
         light.shadow.bias = -0.0005;
         light.shadow.normalBias = 0.025;
-        root.add(light);
+        (source.car ?? root).add(light);
         ownedLights.push(light);
       });
-      root.position.copy(anchor).negate();
       const oriented = new THREE.Group();
       oriented.userData.source2MapKey = info.key;
-      oriented.rotation.y = -THREE.MathUtils.degToRad(info.heading);
-      oriented.add(root);
       if (sky) oriented.add(sky);
       if (cancelled) return;
       const unscaled = ownedLights.map(light => ({ light, intensity: light.intensity, distance: light.distance, far: light.shadow.camera.far }));
@@ -752,25 +892,68 @@ export function HideoutScene({ scale, floor, onStatus, onProbe, onRoomArrive, on
           light.shadow.needsUpdate = true;
         }
       };
-      applyPlacement(placement.current.scale, placement.current.floor);
       scaled.current = applyPlacement;
-      // The hero stands at the viewer's origin. Measure the room around it (HIDEOUT_ROOM_LAYER
-      // bounds the camera; opaque surfaces hide what lies beyond), then center the hero between
-      // the surfaces behind the camera and ahead of it along the view axis, and keep the distant
-      // instances it can see through the room's openings.
       const enableRoomLayers = (object: THREE.Object3D) => object.traverse(child => {
         // A moving prop neither bounds the camera nor casts the particle lights' shadows.
         if (!(child instanceof THREE.Mesh) || child.userData.hideoutAnimated) return;
         const materials = Array.isArray(child.material) ? child.material : [child.material];
         if (materials.some(isWorldParticleCard)) return;
+        if (materials.some(material => getMorphic(material)?.ints?.F_SNOW_TRAILS)) snow.push(child);
         child.layers.enable(HIDEOUT_ROOM_LAYER);
         // Opaque room geometry shadows the particle lights and hides what lies beyond; glass,
         // blended or transmissive, does neither.
         if (!materials.some(material => material.transparent || ((material as THREE.MeshPhysicalMaterial).transmission ?? 0) > 0)) child.layers.enable(SOURCE2_PARTICLE_SHADOW_LAYER);
       });
       enableRoomLayers(root);
+      root.updateMatrixWorld(true);
+      settleHideoutHelpers(helpers, snow);
+      const fallback = { anchor: spawn.anchor, heading: hideoutViewHeading(spawn.heading) };
+      const receivers = new Set<THREE.Material>();
+      const surfaces = new Map<HideoutSpotId, ReturnType<typeof hideoutSurface>>();
+      for (const id of HIDEOUT_SPOT_IDS) {
+        surfaces.set(id, hideoutSurface(root, HIDEOUT_SPOTS[id], SOURCE2_PARTICLE_SHADOW_LAYER, receivers));
+        if (performance.now() - slice > SLICE_MS) {
+          await nextFrame();
+          if (cancelled) return;
+          slice = performance.now();
+        }
+      }
+      const safeSpawn = [...surfaces.values()].includes(null)
+        ? hideoutSurface(root, fallback, SOURCE2_PARTICLE_SHADOW_LAYER, receivers) ?? fallback : fallback;
+      for (const material of receivers) if (material instanceof THREE.MeshStandardMaterial) ground.apply(material, snow.length > 0);
+      // At this point the root is still at the origin, in unscaled glTF space.
+      const batches = batchRoom(root);
+      materialBuilds.push(() => batches.forEach(batch => batch.dispose()));
+      oriented.add(root);
       const measured = new RoomClearance();
       clearance = measured;
+      const selectSpot = (id: HideoutSpotId) => {
+        const surface = surfaces.get(id) ?? safeSpawn;
+        const rotated = info.heading !== surface.heading;
+        info.anchor = surface.anchor;
+        info.heading = surface.heading;
+        root.position.fromArray(info.anchor).applyMatrix4(SOURCE_TO_GLTF).negate();
+        oriented.rotation.y = -THREE.MathUtils.degToRad(info.heading);
+        root.updateMatrix();
+        oriented.updateMatrix();
+        oriented.updateMatrixWorld(true);
+        applyPlacement(placement.current.scale, placement.current.floor);
+        measured.invalidate();
+        if (!rotated) return;
+        normalFromViewer.copy(source2MapProbeNormals(info.heading));
+        viewerFromMap.copy(normalFromViewer).invert();
+        probeRotation.copy(source2MapProbeRotation(info.heading));
+        primaryDirection.fromArray(info.primaryLightDirection).applyMatrix3(viewerFromMap).normalize();
+        if (sky) (sky.material as THREE.ShaderMaterial).uniforms.source2SkyFromViewer.value.copy(normalFromViewer);
+        if (reflection) {
+          const [x, y, z, w] = reflection.normalization;
+          const fit = new THREE.Vector3(x, y, z).applyMatrix3(viewerFromMap);
+          normalization.set(fit.x, fit.y, fit.z, w);
+        }
+        if (probeLighting) probe({ kind: 'map', lighting: { ...probeLighting, heading: info.heading }, primaryDirection: primaryDirection.clone() });
+      };
+      selectSpot(selected.current);
+      mark('roomCentered');
       const probeScene = new THREE.Scene();
       const probeRoom = new THREE.Group();
       probeScene.add(probeRoom);
@@ -783,29 +966,8 @@ export function HideoutScene({ scale, floor, onStatus, onProbe, onRoomArrive, on
         return measured.measureAsync(gl, probeScene, new THREE.Vector3(), reach, layer);
       };
       try {
-        await measureRoom(HIDEOUT_ROOM_LAYER);
-        if (cancelled) return;
-        const shift = hideoutCenteringShift(measured.distance(new THREE.Vector3(0, 0, 1)), measured.distance(new THREE.Vector3(0, 0, -1)));
-        if (shift !== 0) {
-          const shifted = new THREE.Vector3(0, placement.current.floor, -shift).applyMatrix4(sourceFromViewer);
-          info.anchor = [shifted.x, shifted.y, shifted.z];
-          root.position.copy(shifted.applyMatrix4(SOURCE_TO_GLTF)).negate();
-          applyPlacement(placement.current.scale, placement.current.floor);
-        }
-        mark('roomCentered');
         await measureRoom(SOURCE2_PARTICLE_SHADOW_LAYER);
         if (cancelled) return;
-        // The spawn stands about half an inch above the floor surface. The straight-down distance
-        // from the hero puts the surface itself under its feet; a larger gap is something else under
-        // the hero, not the floor, and is left alone.
-        const gap = placement.current.floor + measured.distance(new THREE.Vector3(0, -1, 0), false);
-        if (gap !== 0 && Math.abs(gap) < HIDEOUT_FLOOR_SNAP) {
-          const grounded = new THREE.Vector3(0, placement.current.floor - gap, 0).applyMatrix4(sourceFromViewer);
-          info.anchor = [grounded.x, grounded.y, grounded.z];
-          root.position.copy(grounded.applyMatrix4(SOURCE_TO_GLTF)).negate();
-          applyPlacement(placement.current.scale, placement.current.floor);
-          probeScene.updateMatrixWorld(true);
-        }
         for (const { instance, holder, clone, bounds } of distant) {
           if (!hideoutSeenThroughRoom(measured, bounds.clone().applyMatrix4(root.matrixWorld))) continue;
           place(instance, holder, clone);
@@ -840,7 +1002,7 @@ export function HideoutScene({ scale, floor, onStatus, onProbe, onRoomArrive, on
         if (!(object instanceof THREE.Mesh)) return;
         const materials = Array.isArray(object.material) ? object.material : [object.material];
         if (materials.some(isWorldParticleCard)) object.userData.hideoutWorldCard = true;
-        else if (object.userData.hideoutAnimated) return;
+        else if (object.userData.hideoutAnimated || !object.layers.isEnabled(0)) return;
         else meshes.push(object);
       });
       // The fog takes each cookie's mean color from here (Source2FogPass).
@@ -849,10 +1011,19 @@ export function HideoutScene({ scale, floor, onStatus, onProbe, onRoomArrive, on
       // The looping props' rigs keep moving.
       oriented.traverse(object => { if (!object.userData.hideoutAnimated) object.userData.hideoutStatic = true; });
       if (activeRef.current) arrival.current.onRoomArrive?.();
-      mixers.current = ownedMixers;
-      setRoom({ meshes, lights: [...ownedLights] });
+      move.current = selectSpot;
+      selectSpot(selected.current);
+      timeline.current = seconds => {
+        train?.seek(seconds);
+        ground.update(info.anchor[2]);
+        updateRoomLights?.();
+        updateHeroLights?.();
+        for (const { mixer, phase } of ownedMixers) mixer.setTime(seconds + phase);
+      };
+      timeline.current(time.current);
+      setRoom({ meshes, lights: [...ownedLights], contactCount: ground.count });
       setGroup(oriented);
-      setParticleScene({ info, root, lights: particleLights });
+      setParticleScene({ info, root, lights: particleLights, train });
       setRoomClearance(measured);
       status({ kind: 'ready', info, failedLoads: failedLoads + unresolvedMaterials.size });
     })().catch(() => {
@@ -864,12 +1035,18 @@ export function HideoutScene({ scale, floor, onStatus, onProbe, onRoomArrive, on
       finished = true;
       if (cancelled) dispose();
     });
-    return () => { cancelled = true; scaled.current = null; published.current = { environment: null, probe: null, status: null }; if (finished) dispose(); };
+    return () => {
+      cancelled = true;
+      scaled.current = move.current = timeline.current = null;
+      published.current = { environment: null, probe: null, status: null };
+      if (finished) dispose();
+    };
   }, [gl, getThree, camera, onStatus, onProbe, postprocess]);
   return <>
     {active && postprocess && snapshotHint && snapshotSource && <HideoutSnapshot sceneKey={snapshotSource.key} bytes={snapshotSource.bytes} hint={snapshotHint} scale={scale} floor={floor} room={group ? room : null} onShown={onSnapshotShown} />}
     {group && <group ref={wrapper} scale={scale} position={[0, floor, 0]} visible={active && !compiling}><primitive object={group} />
-      {particleScene && <HideoutParticleLayer info={particleScene.info} parent={particleScene.root} lights={particleScene.lights} active={active} postprocess={postprocess} />}
+      {particleScene && <HideoutParticleLayer info={particleScene.info} parent={particleScene.root} movers={particleScene.train?.particles}
+        lights={particleScene.lights} active={active} postprocess={postprocess} />}
       {particleScene && <HideoutWorldCards parent={particleScene.root} postprocess={postprocess} />}
     </group>}
   </>;
