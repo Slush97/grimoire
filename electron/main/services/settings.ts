@@ -86,12 +86,13 @@ function normalizeCustomAccentColors(value: unknown): string[] {
     return colors.slice(-MAX_CUSTOM_SWATCHES);
 }
 
-/** Same for the user's own background glows, each a pair of hex colors. */
+/** Clamp a numeric wallpaper setting from user-editable settings.json. */
 function normalizeWallpaperNumber(value: unknown, fallback: number, min: number, max: number): number {
     if (typeof value !== 'number' || !Number.isFinite(value)) return fallback;
     return Math.min(max, Math.max(min, Math.round(value)));
 }
 
+/** Same for the user's own background glows, each a pair of hex colors. */
 function normalizeCustomBackgroundGradients(value: unknown): { from: string; to: string }[] {
     if (!Array.isArray(value)) return [];
     const gradients: { from: string; to: string }[] = [];

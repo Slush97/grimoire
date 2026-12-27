@@ -438,6 +438,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
     getAppearanceImages: () => ipcRenderer.invoke('get-appearance-images'),
     setAppearanceImage: (surface: AppearanceImageKey, source: string) =>
         ipcRenderer.invoke('set-appearance-image', surface, source),
+    setAppearanceWallpaperFromFile: (filePath: string) =>
+        ipcRenderer.invoke('set-appearance-wallpaper-from-file', filePath),
     removeAppearanceImage: (surface: AppearanceImageKey) =>
         ipcRenderer.invoke('remove-appearance-image', surface),
     setAppearanceImageEdit: (surface: AppearanceSurface, source: string, crop: CropRect) =>

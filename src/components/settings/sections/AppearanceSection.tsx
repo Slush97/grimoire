@@ -45,7 +45,7 @@ export default function AppearanceSection() {
 
         <FilterDivider className="my-5 h-px bg-hl/5" />
 
-        <WallpaperSection />
+        <FilterItem id="settings-wallpaper"><WallpaperSection /></FilterItem>
 
         <FilterDivider className="my-5 h-px bg-hl/5" />
 

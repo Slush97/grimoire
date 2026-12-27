@@ -2,7 +2,7 @@ import { profileShuffleSchema, type ProfileShuffle } from '../lib/profileShuffle
 import { create } from 'zustand';
 import type { BrowseSortOption } from '../lib/browseSections';
 import type { Mod, AppSettings, AppearanceImageKey, DeleteModEntry, DeleteModsProgress, EditLocalModArgs, GlobalModType } from '../types/mod';
-import type { ImportCustomModArgs, ImportCustomModResult, LocalVariantGroupTarget } from '../types/electron';
+import type { ImportCustomModArgs, ImportCustomModResult, LocalVariantGroupTarget, SetAppearanceWallpaperResult } from '../types/electron';
 import { getActiveDeadlockPath, getInstallationScope } from '../lib/appSettings';
 import { useInstalledTagsStore } from './installedTagsStore';
 import { setDateFormat } from '../lib/dateFormat';
@@ -550,6 +550,8 @@ interface AppState {
   loadAppearanceImages: () => Promise<void>;
   /** Store a custom image (baked data URL) for a surface and refresh the map. */
   setAppearanceImage: (surface: AppearanceImageKey, source: string) => Promise<void>;
+  /** Copy a local image/GIF/video file into wallpaper storage and update the URL. */
+  setAppearanceWallpaperFromFile: (filePath: string) => Promise<SetAppearanceWallpaperResult>;
   /** Drop the custom image for a surface (e.g. switching away from `custom`). */
   removeAppearanceImage: (surface: AppearanceImageKey) => Promise<void>;
 }
@@ -781,6 +783,15 @@ export const useAppStore = create<AppState>((set, get) => ({
     set((state) => ({
       appearanceImages: { ...state.appearanceImages, [surface]: dataUrl },
     }));
+  },
+  setAppearanceWallpaperFromFile: async (filePath: string) => {
+    const result = await api.setAppearanceWallpaperFromFile(filePath);
+    if (result.ok) {
+      set((state) => ({
+        appearanceImages: { ...state.appearanceImages, wallpaper: result.url },
+      }));
+    }
+    return result;
   },
   removeAppearanceImage: async (surface: AppearanceImageKey) => {
     await api.removeAppearanceImage(surface);

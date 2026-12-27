@@ -1335,7 +1335,7 @@ export interface AppSettings {
    *  (top-left, bottom-right) rather than a preset id, so a custom pick and a
    *  preset are the same shape. Null/absent leaves the flat background. */
   backgroundGradient?: { from: string; to: string } | null;
-  /** Global wallpaper opacity (0–100), blur radius (0–20px), and dark overlay (0–85%). */
+  /** Global wallpaper opacity (0-100), blur radius (0-20px), and overlay strength (0-85%). */
   wallpaperOpacity?: number;
   wallpaperBlur?: number;
   wallpaperOverlay?: number;

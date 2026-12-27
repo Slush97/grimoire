@@ -40,6 +40,7 @@ import type {
   ImportCustomModsBatchResult,
   ImportCustomModsProgress,
   LocalVariantGroupTarget,
+  SetAppearanceWallpaperResult,
   SetLocalVariantGroupResult,
 } from '../types/electron';
 import { showToast } from '../stores/toastStore';
@@ -780,6 +781,12 @@ export async function setAppearanceImage(
   source: string,
 ): Promise<string> {
   return window.electronAPI.setAppearanceImage(surface, source);
+}
+
+export async function setAppearanceWallpaperFromFile(
+  filePath: string,
+): Promise<SetAppearanceWallpaperResult> {
+  return window.electronAPI.setAppearanceWallpaperFromFile(filePath);
 }
 
 export async function removeAppearanceImage(surface: AppearanceImageKey): Promise<void> {

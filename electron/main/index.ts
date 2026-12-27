@@ -8,6 +8,7 @@ import { electronApp, optimizer, is } from '@electron-toolkit/utils';
 import { SOUL_MODEL_SCHEME, registerSoulModelProtocol } from './services/soulContainerModels';
 import { HERO_POSE_SCHEME, registerHeroPoseProtocol, sweepHeroPoseCache } from './services/heroPoseModels';
 import { FOUNDRY_THUMB_SCHEME, registerFoundryThumbnailProtocol } from './services/foundryCatalog';
+import { WALLPAPER_SCHEME, registerWallpaperProtocol } from './services/appearanceImages';
 
 // The `grimoire-soul:` and `grimoire-hero:` schemes serve GLBs (soul-container
 // models and posed hero stills) out of the user's library to the renderer's 3D
@@ -25,6 +26,11 @@ protocol.registerSchemesAsPrivileged([
     {
         // Serves Foundry's cached texture/icon thumbnails (PNG) to the browse grid.
         scheme: FOUNDRY_THUMB_SCHEME,
+        privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true },
+    },
+    {
+        // Serves the user's active custom app wallpaper (image/GIF/video) with Range streaming.
+        scheme: WALLPAPER_SCHEME,
         privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true },
     },
 ]);
@@ -558,6 +564,9 @@ if (!gotTheLock) {
         // Serve Foundry's cached texture/icon thumbnails to the browse grid.
         registerFoundryThumbnailProtocol();
 
+        // Serve the user's custom app wallpaper with Range streaming.
+        registerWallpaperProtocol();
+
         // Reclaim disk from stale or least-recently-used pose entries; the
         // cache is also swept after each export.
         void sweepHeroPoseCache();
@@ -580,16 +589,16 @@ if (!gotTheLock) {
                             "style-src 'self' 'unsafe-inline'; " +
                             "font-src 'self'; " +
                             // `grimoire-foundry:` serves Foundry's cached texture
-                            // thumbnails and `grimoire-soul:` the Locker's cached prop
-                            // `preview.png`s, both rendered as <img>, so they must be
-                            // allowed here or those tiles are blank under the prod CSP.
-                            "img-src 'self' data: https: blob: grimoire-foundry: grimoire-hero: grimoire-soul:; " +
+                            // thumbnails, `grimoire-soul:` the Locker's cached prop
+                            // `preview.png`s, and `grimoire-wallpaper:` custom image
+                            // wallpapers, all rendered as <img>, so they must be
+                            // allowed here or those surfaces are blank under prod CSP.
+                            "img-src 'self' data: https: blob: grimoire-foundry: grimoire-hero: grimoire-soul: grimoire-wallpaper:; " +
                             // Foundry voice-line auditions are served as `data:audio/mpeg`
-                            // URLs into an <audio> element (the clip MP3 is sliced out of
-                            // the `.vsnd_c` in the main process), so `data:` must be allowed
-                            // here or audition is blocked under the prod CSP (works in dev,
-                            // which has no CSP).
-                            "media-src 'self' https: data:; " +
+                            // URLs into an <audio> element, and custom video wallpapers
+                            // stream from `grimoire-wallpaper:` into a <video> element, so
+                            // both must be allowed here or playback is blocked under prod CSP.
+                            "media-src 'self' https: data: grimoire-wallpaper:; " +
                             // Social fetches happen from the main process (fetch in Node),
                             // not the renderer, so they bypass CSP. The `https://*.workers.dev`
                             // entry is here so any future renderer-side asset (e.g. avatar URL

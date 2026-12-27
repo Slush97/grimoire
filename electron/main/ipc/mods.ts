@@ -1125,8 +1125,6 @@ const IMAGE_MIME_BY_EXT: Record<string, string> = {
     '.jpeg': 'image/jpeg',
     '.gif': 'image/gif',
     '.webp': 'image/webp',
-    '.mp4': 'video/mp4',
-    '.webm': 'video/webm',
 };
 
 async function readImageAsDataUrl(imagePath: string): Promise<string> {

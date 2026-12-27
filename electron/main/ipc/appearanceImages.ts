@@ -2,11 +2,13 @@ import { ipcMain } from 'electron';
 import {
     getAppearanceImages,
     setAppearanceImage,
+    setAppearanceWallpaperFromFile,
     removeAppearanceImage,
     setAppearanceImageEdit,
     getAppearanceImageEdit,
 } from '../services/appearanceImages';
 import type { AppearanceSurface, AppearanceImageKey } from '../../../src/types/mod';
+import type { SetAppearanceWallpaperResult } from '../../../src/types/electron';
 import type { CropRect } from '../services/lockerModImages';
 
 // Custom launcher / sidebar background images (issue: unify launcher backgrounds).
@@ -24,6 +26,13 @@ ipcMain.handle(
     'set-appearance-image',
     (_, surface: AppearanceImageKey, source: string): Promise<string> => {
         return setAppearanceImage(surface, source);
+    }
+);
+
+ipcMain.handle(
+    'set-appearance-wallpaper-from-file',
+    (_, filePath: string): Promise<SetAppearanceWallpaperResult> => {
+        return setAppearanceWallpaperFromFile(filePath);
     }
 );
 

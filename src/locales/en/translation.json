@@ -1124,7 +1124,7 @@
           "custom": "Custom image",
           "none": "None"
         },
-                "adjustFraming": "Adjust framing"
+        "adjustFraming": "Adjust framing"
       },
       "wallpaper": {
         "title": "App wallpaper",
@@ -1135,9 +1135,15 @@
         "remove": "Remove wallpaper",
         "opacity": "Wallpaper opacity",
         "blur": "Blur",
-        "overlay": "Dark overlay",
+        "overlay": "Background overlay",
         "apply": "Apply appearance",
-        "reset": "Reset adjustments"
+        "reset": "Reset adjustments",
+        "fileFilter": "Images and videos",
+        "errors": {
+          "imageTooLarge": "Please choose an image smaller than 20 MB.",
+          "videoTooLarge": "Please choose a video smaller than 30 MB.",
+          "unsupportedType": "Please choose a supported image or video file."
+        }
       },
       "sidebar": {
         "transparent": "Transparent sidebar",
