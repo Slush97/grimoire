@@ -1,13 +1,12 @@
 import type { AppSettings } from '../../types/mod';
 import type {
-  CompLockInstalled, CompLockPreview, CompLockSafetyReview, CompLockSelection, PerformanceConfigStatus, PerformanceConvarPins,
+  CompLockPreview, CompLockSafetyReview, CompLockSelection, PerformanceConfigStatus,
   PerformancePlanRequest, PerformancePresetSummary, PerformanceSetupImport,
 } from '../../types/electron';
 import { savedOptIns, savedVersion, savedVideoVariant } from '../../lib/performanceSelection';
 
 export type EngineChoice = PerformancePlanRequest & { presetId: string; version: string; optIns: string[] };
-export type ModuleEdits = Record<string, CompLockSelection | null>;
-export type PresetView = 'featured' | 'community' | 'custom';
+export type EngineEdit = (current: EngineChoice) => EngineChoice;
 
 export function requiresConsent(item: CompLockSafetyReview) {
   return !item.trusted && item.report.verdict === 'requires-trust';
@@ -15,7 +14,8 @@ export function requiresConsent(item: CompLockSafetyReview) {
 
 export function reviewBlocked(preview: CompLockPreview) {
   return !!preview.blockers.length || !!preview.performance?.blockers?.length ||
-    preview.safety.some(({ report }) => report.verdict === 'blocked' || report.verdict === 'incomplete');
+    preview.safety.some(({ report }) => report.verdict === 'blocked' || report.verdict === 'incomplete' ||
+      report.verdict === 'requires-trust' && !/^[a-f0-9]{64}$/.test(report.fingerprint));
 }
 
 /** Manual review and direct apply must agree on what needs a decision. */
@@ -25,12 +25,12 @@ export function approvedFiles(preview: CompLockPreview, approved: Set<string>) {
   return [...required].every(id => approved.has(id)) ? [...required] : null;
 }
 
-export const featuredPresets = [
-  { id: 'grimoire-clean', label: 'performance.preset.recommended', tier: 'balanced', strength: 2 },
-  { id: 'sqooky-default', label: 'performance.preset.popular', tier: 'balanced', strength: 2 },
-  { id: 'optilock-fps', label: 'performance.preset.tier.competitive', tier: 'competitive', strength: 3 },
-  { id: 'boot-max-fps', label: 'performance.preset.tier.maximum', tier: 'max', strength: 4 },
-] as const;
+export function selectedPreset(presets: PerformancePresetSummary[], settings: AppSettings | null, status: PerformanceConfigStatus) {
+  const active = status.state === 'applied' && status.appliedPresetId !== 'complock-only';
+  return (active && presets.find(p => p.id === status.appliedPresetId))
+    || presets.find(p => p.id === settings?.performanceConfigPresetId)
+    || presets.find(p => p.isDefault) || presets[0];
+}
 
 export function choosePreset(preset: PerformancePresetSummary, settings: AppSettings | null,
   status: PerformanceConfigStatus | null, version?: string): EngineChoice {
@@ -51,19 +51,7 @@ export function choosePreset(preset: PerformancePresetSummary, settings: AppSett
   };
 }
 
-export function editedPins(current: PerformanceConvarPins | undefined, draft: PerformancePlanRequest) {
-  const pins = { ...current };
-  for (const [key, edit] of Object.entries(draft.pinnedUpdates ?? {})) {
-    const pin = pins[key];
-    if (edit.value === null) delete pins[key];
-    else if (pin || edit.value !== undefined) {
-      pins[key] = { value: edit.value ?? pin.value, enabled: edit.enabled ?? pin?.enabled ?? true };
-    }
-  }
-  return pins;
-}
-
-export function importedDraft(result: PerformanceSetupImport) {
+export function importedSetup(result: PerformanceSetupImport) {
   const { setup, performance, localPinsKept, modules } = result;
   const layers = { ...setup.layers };
   // Turning a layer on must never import another player's consent to a texture cut.
@@ -73,31 +61,12 @@ export function importedDraft(result: PerformanceSetupImport) {
     layers, replaceLayers: true, safetyShield: true, allowDisplayOverrides: false, allowedKeys: [],
     pinnedUpdates: Object.fromEntries(Object.entries(setup.pins).filter(([key]) => !localPinsKept.includes(key))),
   };
-  const edits: ModuleEdits = {};
+  const selections: CompLockSelection[] = [];
   for (const { componentId, variantId, fov } of setup.modules) {
     const item = modules.find(m => m.componentId === componentId);
     if (item && ['available', 'different-variant', 'disabled'].includes(item.state)) {
-      edits[componentId] = { componentId, variantId, ...(fov != null && { fov }) };
+      selections.push({ componentId, variantId, ...(fov != null && { fov }) });
     }
   }
-  return { engine, edits };
-}
-
-export function editModule(edits: ModuleEdits, componentId: string, selection: CompLockSelection | null,
-  installed?: CompLockInstalled): ModuleEdits {
-  const next = { ...edits };
-  const active = installed?.wantedEnabled && !installed.detected;
-  if (selection === null ? !active : active && selection.variantId === installed.variantId &&
-      selection.fov === installed.fov) delete next[componentId];
-  else next[componentId] = selection;
-  return next;
-}
-
-export function moduleRequest(edits: ModuleEdits, engine: EngineChoice | null) {
-  const disable = Object.keys(edits).filter(id => edits[id] === null);
-  return {
-    selections: Object.values(edits).filter((s): s is CompLockSelection => !!s),
-    ...(disable.length && { disable }),
-    ...(engine && { performance: engine }),
-  };
+  return { engine, selections };
 }

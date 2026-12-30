@@ -1,5 +1,5 @@
 import { useTranslation } from 'react-i18next';
-import { Select, FormField } from '../common/forms';
+import { DropdownSelect } from '../common/forms';
 import type { PerformancePresetVersion } from '../../types/electron';
 
 // Option value of the tracked upstream release. Never a bundled version.
@@ -37,30 +37,19 @@ export default function VersionPicker({ versions, selected, installed, onSelect,
   const newest = versions[0].version;
   const unbundled = selected && !versions.some((v) => v.version === selected);
 
+  const options = versions.map(entry => ({
+    value: entry.version, label: t(entry.version === newest && !tracked
+      ? 'performance.version.optionNewest' : 'performance.version.option', { ref: entry.ref, date: entry.date }),
+  }));
+  if (unbundled) options.unshift({ value: selected, label: installed
+    ? t('performance.version.option', { ref: installed.ref, date: installed.date }) : selected });
+  if (tracked) options.unshift({ value: TRACKED, label: t('performance.version.optionNewest', tracked) });
   return (
-    <FormField label={t('performance.version.label')}>
-      <Select
-        value={selected ?? TRACKED}
-        disabled={disabled || (versions.length < 2 && !tracked && !unbundled)}
-        onChange={(e) => onSelect(e.target.value === TRACKED ? null : e.target.value)}
-      >
-        {tracked && <option value={TRACKED}>{t('performance.version.optionNewest', tracked)}</option>}
-        {unbundled && (
-          <option value={selected}>
-            {installed ? t('performance.version.option', { ref: installed.ref, date: installed.date }) : selected}
-          </option>
-        )}
-        {versions.map((entry) => (
-          // The date is not decoration: upstream tag names do not reliably sort
-          // into release order (OptiLock tagged v4.0d after v4.1), so the name
-          // alone cannot tell you which one is actually older.
-          <option key={entry.version} value={entry.version}>
-            {entry.version === newest && !tracked
-              ? t('performance.version.optionNewest', { ref: entry.ref, date: entry.date })
-              : t('performance.version.option', { ref: entry.ref, date: entry.date })}
-          </option>
-        ))}
-      </Select>
-    </FormField>
+    <div className="space-y-1" data-performance-version="">
+      <p className="text-xs text-text-secondary">{t('performance.version.label')}</p>
+      <DropdownSelect options={options} value={selected ?? TRACKED} size="sm"
+        ariaLabel={t('performance.version.label')} disabled={disabled || options.length < 2}
+        onChange={value => onSelect(value === TRACKED ? null : value)} />
+    </div>
   );
 }

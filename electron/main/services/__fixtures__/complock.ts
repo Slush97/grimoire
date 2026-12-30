@@ -22,10 +22,11 @@ export function vpk(files: Record<string, string>, imprint = false) {
     return safetyVpk(payload, 2);
 }
 
-export function fixtureFeed(revision = 1, hudVersion = 1, compatibleClient?: string) {
+export function fixtureFeed(revision = 1, hudVersion = 1, compatibleClient?: string, hudScript?: string) {
     const vpks: Record<string, Buffer> = {
         'hud.vpk': vpk({ [layout]: '<root/><!--' + hudVersion + '-->' }, true),
-        'hud_hidden.vpk': vpk({ [layout]: '<root/><!--hidden' + hudVersion + '-->' }, true),
+        'hud_hidden.vpk': vpk({ [layout]: '<root/><!--hidden' + hudVersion + '-->',
+            ...(hudScript && { 'panorama/scripts/hud.js': hudScript }) }, true),
         'soundcap.vpk': vpk({ [sound]: 'capped' }, true),
         'hpbars.vpk': vpk({ [bars]: 'bars' }, true),
         'nocloth_dir.vpk': vpk({ [model]: 'no cloth' }, true),

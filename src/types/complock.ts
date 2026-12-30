@@ -193,6 +193,8 @@ export interface CompLockSafetyReview {
 export type HudOwnership = 'keep-existing' | 'switch-to-complock';
 export interface CompLockInstallRequest {
     selections: CompLockSelection[];
+    /** Recheck a disabled managed VPK without fetching or changing its revision. */
+    installedOnly?: boolean;
     /** Existing managed components to turn off in this same transaction. */
     disable?: string[];
     performance?: PerformancePlanRequest;

@@ -3,7 +3,8 @@ import { useTranslation } from 'react-i18next';
 import { checkPerformanceLatest, getPerformanceLatestInfo, getPerformanceUpstreamDiff } from '../../lib/api';
 import { hasPinnedVersion } from '../../lib/performanceSelection';
 import { useAppStore } from '../../stores/appStore';
-import type { EngineChoice } from './performanceDraft';
+import type { EngineChoice } from './performanceChoices';
+import { performanceScope, queuePerformanceWrite } from '../../lib/performanceWrites';
 import { usePerformanceToast } from './usePerformanceToast';
 import type { PerformanceConfigStatus, PerformanceLatestInfo, PerformancePresetSummary, PerformanceUpstreamDiff } from '../../types/electron';
 
@@ -12,7 +13,8 @@ export function usePresetUpdate(preset?: PerformancePresetSummary, status?: Perf
   const { show: showToast } = usePerformanceToast();
   const settings = useAppStore(s => s.settings);
   const [latest, setLatest] = useState<PerformanceLatestInfo | null>(null);
-  const [review, setReview] = useState<PerformanceUpstreamDiff | null>(null);
+  const [opened, setOpened] = useState<{ diff: PerformanceUpstreamDiff; status?: PerformanceConfigStatus }>();
+  const scope = performanceScope();
   const [busy, setBusy] = useState(false);
   const [explicit, setExplicit] = useState<string>();
   const id = preset?.id;
@@ -44,6 +46,7 @@ export function usePresetUpdate(preset?: PerformancePresetSummary, status?: Perf
     setBusy(true);
     try {
       const result = await checkPerformanceLatest(id, true);
+      setOpened(undefined);
       setLatest(result);
       setExplicit(id);
       if (result.error) showToast(t('performance.hub.checkFailed'), { tone: 'warning' });
@@ -55,20 +58,29 @@ export function usePresetUpdate(preset?: PerformancePresetSummary, status?: Perf
     finally { setBusy(false); }
   };
 
-  const open = async (draft?: EngineChoice) => {
+  const review = opened?.status === status && opened?.diff.preview?.presetId === id ? opened?.diff : undefined;
+  const load = async (choice: EngineChoice) => {
     if (!id) return;
     setBusy(true);
     try {
-      const diff = await getPerformanceUpstreamDiff(id, !candidate, draft);
-      if (diff.hasUpdate && diff.preview) setReview(diff);
-      else showToast(t('performance.hub.current'));
+      const diff = await getPerformanceUpstreamDiff(id, !candidate, choice);
+      if (scope !== performanceScope()) return;
+      if (diff.hasUpdate && diff.preview) return diff;
+      showToast(t('performance.hub.current'));
     } catch { showToast(t('performance.error.stale'), { tone: 'error' }); }
     finally { setBusy(false); }
+  };
+  const open = async (choice: EngineChoice) => {
+    const diff = await load(choice);
+    if (diff) setOpened({ diff, status });
   };
   const setTracking = async (enabled: boolean) => {
     if (!settings) return;
     setExplicit(undefined);
-    await useAppStore.getState().saveSettings({ ...settings, performanceTrackLatest: enabled });
+    await queuePerformanceWrite(scope, async () => {
+      const state = useAppStore.getState();
+      if (state.settings) await state.saveSettings({ ...state.settings, performanceTrackLatest: enabled });
+    }).catch(() => showToast(t('performance.hub.saveFailed'), { tone: 'error' }));
   };
-  return { latest: info, available, busy, check, open, review, tracking, setTracking, close: () => setReview(null) };
+  return { latest: info, available, manual: explicit === id, busy, check, load, open, review, tracking, setTracking, close: () => setOpened(undefined) };
 }

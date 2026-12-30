@@ -93,6 +93,7 @@ export default function ConvarOverrides({
           return (
             <div
               key={convar}
+              data-convar-pin={convar}
               className="flex flex-wrap items-center gap-2 rounded-sm border border-border px-3 py-2"
             >
               <label

@@ -15,7 +15,12 @@ describe('Settings search', () => {
     for (const [term, target] of [
       ['Performance Hub', 'settings-performance'],
       ['Clean FPS', 'settings-performance-fps'],
-      ['Custom layers', 'settings-performance-fps'],
+      ['Custom layers', 'settings-performance-layers'],
+      ['Pinned values', 'settings-performance-pins'],
+      ['Adapt config to this PC', 'settings-performance-shield'],
+      ['Track latest', 'settings-performance-tools'],
+      ['Sqooky', 'settings-performance-fps'],
+      ['No Cloth', 'settings-performance-complock'],
       ['Setup tools', 'settings-performance-tools'],
       ['PC tuning filter', 'settings-performance-shield'],
       ['Use exact author config', 'settings-performance-shield'],

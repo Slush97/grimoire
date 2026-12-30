@@ -1386,10 +1386,10 @@ export function removePerformanceConfig(deadlockPath: string | null): Performanc
         history.recover();
         const modules = approvedPerformanceSetup(deadlockPath).additionalSources.filter(s => s.kind === 'complock');
         if (modules.length) return applyPerformanceConfig(deadlockPath, { presetId: 'complock-only', additionalSources: modules });
-        history.record(removalFiles(deadlockPath), {
+        const changeId = history.record(removalFiles(deadlockPath), {
             action: 'remove', presetId: null, version: null, approvedDigest: null,
         });
-        return status('not-applied', 'Performance config removed; stock values restored.');
+        return { ...status('not-applied', 'Performance config removed; stock values restored.'), changeId };
     } catch (err) {
         return status('error', 'Failed to remove performance config: ' + err);
     }

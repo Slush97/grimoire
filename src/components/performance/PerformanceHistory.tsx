@@ -11,9 +11,10 @@ import { useGameinfoStore } from '../../stores/gameinfoStore';
 import { useAppStore } from '../../stores/appStore';
 import { Button, SegmentedControl } from '../common/ui';
 import { Disclosure } from './PerformanceUI';
-import { joined, panel } from './performanceStyles';
+import { joined } from './performanceStyles';
 import { complockIssue, componentName } from './complockMessages';
 import { refreshAfterComplock } from './useComplockReview';
+import { performanceScope, queuePerformanceWrite } from '../../lib/performanceWrites';
 import { usePerformanceToast } from './usePerformanceToast';
 
 const recoveryButton = 'disabled:border-border disabled:bg-bg-sunken disabled:text-text-tertiary disabled:opacity-60! disabled:hover:bg-bg-sunken';
@@ -30,13 +31,15 @@ export default function PerformanceHistory({ entries, disabled, undo, onRun, onL
   const { t, i18n } = useTranslation();
   const { show: showToast } = usePerformanceToast();
   const { setup, catalog, refreshSetup } = useComplockStore();
+  const scope = performanceScope();
+  const [all, setAll] = useState(false);
   const [busy, setBusy] = useState(false);
   const [report, setReport] = useState<PatchGuardResult>();
   const guard = useGameinfoStore(state => state.gameinfo?.patchGuard);
   const locked = busy || disabled;
   const run = async (fn: () => Promise<void>) => {
     setBusy(true);
-    try { await fn(); }
+    try { await queuePerformanceWrite(scope, fn); }
     catch (e) { showToast(t(complockIssue(e)), { tone: 'error' }); }
     finally { setBusy(false); }
   };
@@ -63,11 +66,11 @@ export default function PerformanceHistory({ entries, disabled, undo, onRun, onL
   const policy = setup?.policy ?? guard?.policy ?? 'protective';
   const findings = report?.findings ?? guard?.findings ?? [];
   return (
-    <div className="space-y-4">
-      <section id="settings-performance-recovery" tabIndex={-1} aria-labelledby="performance-recovery-title" className={`${panel} space-y-3 p-4`}>
-        <h3 id="performance-recovery-title" className="text-base font-medium text-text-primary">{t('performance.history.recovery')}</h3>
+    <div className="divide-y divide-hl/5 border-t border-hl/5">
+      <section id="settings-performance-recovery" tabIndex={-1} aria-labelledby="performance-recovery-title" className="scroll-mt-4 space-y-3 px-5 py-4">
+        <h3 id="performance-recovery-title" className="text-sm font-medium text-text-primary">{t('performance.history.recovery')}</h3>
         <div className="flex flex-wrap gap-2">
-          <Button variant="secondary" size="sm" className={recoveryButton} disabled={locked || !undo}
+          <Button data-performance-undo="" variant="secondary" size="sm" className={recoveryButton} disabled={locked || !undo}
             onClick={undo}>{t('performance.history.undo')}</Button>
           <Button variant="secondary" size="sm" className={recoveryButton}
             disabled={locked || !entries.some((e, i) => e.approvedDigest && (e.working || i > 0))}
@@ -78,9 +81,9 @@ export default function PerformanceHistory({ entries, disabled, undo, onRun, onL
         </div>
         <p className="text-xs text-text-secondary">{t('performance.history.scope')}</p>
       </section>
-      <section id="settings-performance-guard" tabIndex={-1} aria-labelledby="performance-guard-title" className={`${panel} space-y-3 p-4`}>
+      <section id="settings-performance-guard" tabIndex={-1} aria-labelledby="performance-guard-title" className="scroll-mt-4 space-y-3 px-5 py-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <h3 id="performance-guard-title" className="text-base font-medium text-text-primary">{t('performance.patch.title')}</h3>
+          <h3 id="performance-guard-title" className="text-sm font-medium text-text-primary">{t('performance.patch.title')}</h3>
           <SegmentedControl<PatchPolicy> value={policy} variant="joined" className={joined} size="sm" disabled={locked || !setup}
             label={t('performance.patch.policy')} onChange={value => void changePolicy(value)}
             options={(['protective', 'warn-only', 'strict'] as const).map(value =>
@@ -105,19 +108,16 @@ export default function PerformanceHistory({ entries, disabled, undo, onRun, onL
           </div>
         ))}
       </section>
-      <section id="settings-performance-history" tabIndex={-1} aria-labelledby="performance-history-title" className={`${panel} space-y-3 p-4`}>
-        <h3 id="performance-history-title" className="text-base font-medium text-text-primary">{t('performance.history.title')}</h3>
+      <section id="settings-performance-history" tabIndex={-1} aria-labelledby="performance-history-title" className="scroll-mt-4 space-y-3 px-5 py-4">
+        <h3 id="performance-history-title" className="text-sm font-medium text-text-primary">{t('performance.history.title')}</h3>
         {!entries.length && <p className="text-sm text-text-secondary">{t('performance.history.empty')}</p>}
-        <ol className="ml-1.5 space-y-3 border-l border-border pl-4">
-          {entries.map((entry, index) => {
+        <ol className="divide-y divide-hl/5">
+          {entries.slice(0, all ? entries.length : 3).map((entry, index) => {
             const name = entry.presetId ? label(entry.presetId) : t('performance.history.stock');
             const date = new Date(entry.createdAt).toLocaleString(i18n.resolvedLanguage);
             return (
-              <li key={entry.id} className="relative flex flex-wrap items-center justify-between gap-3" data-history-entry={entry.id}>
-                <span aria-hidden className="absolute top-1.5 -left-4 -translate-x-1/2 rounded-sm bg-bg-secondary ring-4 ring-bg-secondary">
-                  <span className={`block size-2 rounded-sm ${index === 0 ? 'bg-accent' : 'bg-hl/25'}`} />
-                </span>
-                <div className="min-w-0 space-y-1">
+              <li key={entry.id} className="flex flex-wrap items-center justify-between gap-3 py-2" data-history-entry={entry.id}>
+                <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
                   <p className="flex flex-wrap items-center gap-2 text-sm text-text-primary tabular-nums">
                     <span className="font-medium">{t(`performance.history.action.${entry.action}`, { name })}</span>
                     {entry.version && <span className="rounded-sm bg-hl/5 px-1.5 py-0.5 text-2xs text-text-secondary">{entry.version}</span>}
@@ -132,6 +132,9 @@ export default function PerformanceHistory({ entries, disabled, undo, onRun, onL
             );
           })}
         </ol>
+        {entries.length > 3 && <Button size="sm" variant="ghost" aria-expanded={all} onClick={() => setAll(!all)}>
+          {t(all ? 'performance.history.less' : 'performance.history.all', { count: entries.length })}
+        </Button>}
       </section>
     </div>
   );

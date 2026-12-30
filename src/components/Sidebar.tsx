@@ -54,8 +54,7 @@ import {
 import { rollMemeTooltip } from '../lib/easterEggs';
 import { DEFAULT_SIDEBAR_HERO, getSidebarHeroImageStyle, getHeroRenderPath, resolveAppearanceBg } from '../lib/lockerUtils';
 import { useAppStore } from '../stores/appStore';
-import { usePerformanceDraftStore, type PendingPerformanceDraft } from '../stores/performanceDraftStore';
-import PerformanceLaunchDialog from './performance/PerformanceLaunchDialog';
+import { performanceScope, waitForPendingPerformanceWrite } from '../lib/performanceWrites';
 import UpdateModal from './UpdateModal';
 import { CrashLaunchIndicator } from './CrashAdvisories';
 import { useCrashLaunchSuspect } from '../stores/crashAdvisoryStore';
@@ -132,7 +131,6 @@ export default function Sidebar() {
   const [stashStatus, setStashStatus] = useState<VanillaStashStatus>({ active: false });
   const stashStatusRef = useRef(stashStatus);
   const [launchPending, setLaunchPending] = useState<'modded' | 'vanilla' | null>(null);
-  const draftBusy = usePerformanceDraftStore(s => s.pending && s.busy);
   const [launchMode, setLaunchMode] = useState<LaunchMode>(readLaunchModePreference);
   const [gameRunning, setGameRunning] = useState(false);
   const gameRunningRef = useRef(gameRunning);
@@ -679,21 +677,13 @@ export default function Sidebar() {
     };
   }, [collapsed, navItems.length]);
 
-  const handleLaunchModded = () => {
-    if (launchPending || stopPending || draftBusy) return;
-    if (usePerformanceDraftStore.getState().pending) {
-      usePerformanceDraftStore.setState({ launchRequested: true });
-      return;
-    }
-    void startModded();
-  };
-
-  const startModded = async (apply?: PendingPerformanceDraft['apply']) => {
+  const handleLaunchModded = async () => {
     if (launchPending || stopPending) return;
     setLaunchPending('modded');
     setToast(null);
     try {
-      if (apply && await apply() !== 'applied') return;
+      const scope = performanceScope();
+      if (!await waitForPendingPerformanceWrite(scope)) return;
       // Re-roll the shuffled skins (no-op unless "Shuffle on launch" is armed)
       // before the game mounts addons. Skipped when a vanilla stash is pending:
       // launchModded restores that stash first, so a shuffle here would operate
@@ -712,6 +702,7 @@ export default function Sidebar() {
           console.warn('[launch] shuffle skipped:', err);
         }
       }
+      if (!await waitForPendingPerformanceWrite(scope)) return;
       await launchModded();
       if (stashStatus.active) {
         // Modded path did an auto-restore as part of the launch.
@@ -842,7 +833,7 @@ export default function Sidebar() {
         warm: false,
         customSrc: appearanceImages.launchModded,
         // Modded is always available; it auto-restores a stash on the way in.
-        disabled: !canLaunch || !!launchPending || stopPending || draftBusy,
+        disabled: !canLaunch || !!launchPending || stopPending,
         title: !canLaunch
           ? t('sidebar.launch.noPath')
           : stashStatus.active
@@ -1192,7 +1183,7 @@ export default function Sidebar() {
               <button
                 data-launch-modded=""
                 onClick={handleLaunchModded}
-                disabled={!canLaunch || !!launchPending || stopPending || draftBusy}
+                disabled={!canLaunch || !!launchPending || stopPending}
                 title={
                   !canLaunch
                     ? t('sidebar.launch.noPath')
@@ -1310,7 +1301,7 @@ export default function Sidebar() {
                   disabled={!!launchPending || stopPending}
                   title={launchConfig.switchTitle}
                   aria-label={launchConfig.switchTitle}
-                  className="absolute right-1.5 top-1/2 z-20 flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-sm text-text-primary/45 opacity-70 drop-shadow-[0_1px_3px_rgba(0,0,0,0.85)] transition-all duration-200 hover:bg-black/30 hover:text-text-primary hover:opacity-100 group-hover/launch:opacity-100 focus:outline-none focus-visible:ring-1 focus-visible:ring-accent/60 disabled:cursor-not-allowed disabled:opacity-30 cursor-pointer"
+                  className="absolute right-1.5 top-1/2 z-20 flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-sm text-text-primary/45 opacity-70 drop-shadow-[0_1px_3px_rgba(0,0,0,0.85)] transition-all duration-200 hover:bg-shade/30 hover:text-text-primary hover:opacity-100 group-hover/launch:opacity-100 focus:outline-none focus-visible:ring-1 focus-visible:ring-accent/60 disabled:cursor-not-allowed disabled:opacity-30 cursor-pointer"
                 >
                   <ArrowRightLeft className="h-3.5 w-3.5" />
                 </button>
@@ -1416,7 +1407,6 @@ export default function Sidebar() {
         </button>
       </div>
 
-      <PerformanceLaunchDialog onLaunch={startModded} />
       {updateModalOpen && <UpdateModal onClose={() => setUpdateModalOpen(false)} />}
     </aside>
   );

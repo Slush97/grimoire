@@ -36,7 +36,5 @@ export function moduleVisuals(component: CompLockComponent, variant: CompLockVar
   const pair = visualPair(selected) ?? visualPair(stills) ?? visualPair(common);
   const media = [...selected, ...common, ...stills];
   const rest = media.filter(v => v !== pair?.before && v !== pair?.after);
-  const shot = media.find(v => v.src || v.clip?.poster);
-  const thumbnail = component.after ?? component.before ?? shot?.src ?? shot?.clip?.poster;
-  return { pair, rest, thumbnail };
+  return { pair, rest };
 }

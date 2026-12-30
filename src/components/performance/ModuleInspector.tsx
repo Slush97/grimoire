@@ -68,6 +68,8 @@ interface Props {
   component: CompLockComponent;
   variant: CompLockVariant;
   installed?: CompLockInstalled;
+  conflict?: boolean;
+  vram?: number | null;
   visuals: ReturnType<typeof moduleVisuals>;
 }
 
@@ -98,29 +100,32 @@ function Visuals({ component, variant, visuals: { pair, rest } }: Props) {
   );
 }
 
-export default function ModuleInspector({ component, variant, installed, visuals }: Props) {
+export default function ModuleInspector({ component, variant, installed, visuals, conflict, vram }: Props) {
   const { t } = useTranslation();
   const navigate = useNavigate();
   const builder = component.id === 'hpbars' || component.id === 'hitsounds';
   const hasVariants = component.variants.length > 1;
   const showVariant = hasVariants || hasMeasurements(variant.benchmark);
   return (
-    <div className="space-y-3 border-t border-border bg-bg-primary/40 p-4 text-xs leading-relaxed text-text-secondary">
+    <div className="space-y-3 border-t border-hl/5 bg-bg-primary/40 px-5 py-4 text-xs leading-relaxed text-text-secondary">
       <Visuals component={component} variant={variant} visuals={visuals} />
-      {(component.id === 'gameinfo' || component.patchFragility !== 'fragile') && (
-        <p className="flex flex-wrap items-center gap-2">
+      <p className="flex flex-wrap items-center gap-2">
           {component.id === 'gameinfo' && <code className="rounded-sm bg-hl/5 px-1.5 font-mono text-2xs">
             {t('performance.module.configFile')}
           </code>}
-          {component.patchFragility !== 'fragile' && t(`performance.fragility.${component.patchFragility}`)}
-        </p>
-      )}
+          {t(`performance.fragility.${component.patchFragility}`)}
+          {conflict && <span className="text-state-warning">{t('performance.module.overlap')}</span>}
+          {component.id === 'lowdetailmap' && vram != null && vram >= 8192 &&
+            <span>{t('performance.module.highMemory', { count: Math.round(vram / 1024) })}</span>}
+      </p>
+      {component.description && <p>{component.description}</p>}
       {variant.description && <p className="text-text-primary">{variant.description}</p>}
       {component.details && <p>{component.details}</p>}
       {component.warning && <p className="text-state-warning">{component.warning}</p>}
       {component.points && <ul className="list-disc space-y-1 pl-4">
         {component.points.map((point, i) => <li key={i}>{point}</li>)}
       </ul>}
+      {component.updated?.long && <p>{component.updated.long}</p>}
       {component.updated && <a className={link} href={component.updated.href} target="_blank" rel="noreferrer noopener">
         {t('performance.module.changelog', { date: component.updated.date, text: component.updated.text })}
       </a>}

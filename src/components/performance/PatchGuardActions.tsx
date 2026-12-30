@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { launchModded, previewPausedComplockModules } from '../../lib/api';
+import { waitForPendingPerformanceWrite } from '../../lib/performanceWrites';
 import { useAppStore } from '../../stores/appStore';
 import { useComplockStore } from '../../stores/complockStore';
 import { useGameinfoStore } from '../../stores/gameinfoStore';
@@ -35,14 +36,14 @@ export default function PatchGuardActions({ review, ids, disabled }: {
   const busy = disabled || checking || review.busy || launching;
   const play = async () => {
     setLaunching(true);
-    try { await launchModded(); }
+    try { if (await waitForPendingPerformanceWrite()) await launchModded(); }
     catch { showToast(t('performance.patch.launchFailed'), { tone: 'error' }); }
     finally { setLaunching(false); }
   };
   return (
     <div data-patch-actions="" className="flex flex-wrap items-center gap-2">
       <Button variant="update" size="sm" data-patch-restore="" disabled={busy} isLoading={checking}
-        onClick={() => void review.updates(ids, true)}>
+        onClick={() => void review.updates(ids, true, true)}>
         {t('performance.patch.restore')}
       </Button>
       <Button variant="secondary" size="sm" data-patch-play="" disabled={busy} isLoading={launching} onClick={() => void play()}>

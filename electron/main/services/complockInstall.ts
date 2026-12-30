@@ -24,7 +24,7 @@ import type { Mod } from './mods';
 
 type PreviewMode = 'install' | 'adopt' | 'standalone' | 'update' | 'restore';
 interface PreviewOptions {
-    mode?: PreviewMode | 'resume';
+    mode?: PreviewMode | 'resume' | 'enable';
     pack?: CompLockPack;
     ledgerToken?: string;
     replaceChanged?: boolean;
@@ -200,14 +200,18 @@ async function stageComponent(plan: Prepared, resolved: ResolvedComponent, mode:
     } satisfies CompatibilityCandidate;
 }
 
-/** Resume only the installed bytes. No catalog upgrade, policy change or
- * engine reapply is implicit in overriding a pause for the current build. */
-async function stagePaused(plan: Prepared, componentId: string): Promise<CompatibilityCandidate> {
+/** Resume or enable the installed bytes without upgrading the catalog revision.
+ * Only a patch override preserves the already active engine settings. */
+async function stageInstalled(plan: Prepared, componentId: string): Promise<CompatibilityCandidate> {
     const { batch, preview, catalog } = plan;
     const { library } = batch;
     const current = currentComponent(library, componentId);
-    if (!current?.mod || current.mod.enabled || !current.info.wantedEnabled ||
-        current.info.pauseState !== 'paused-patch') throw new Error('COMPLOCK_NOT_PAUSED');
+    const resume = plan.options.mode === 'resume';
+    if (!current?.mod || current.mod.enabled || (resume
+        ? !current.info.wantedEnabled || current.info.pauseState !== 'paused-patch'
+        : current.info.wantedEnabled || current.info.pauseState !== 'disabled' || current.info.customVariant)) {
+        throw new Error(resume ? 'COMPLOCK_NOT_PAUSED' : 'COMPLOCK_STALE');
+    }
     const { mod, info, byteHash } = current;
     if (info.externallyManaged || info.detected) throw new Error('COMPLOCK_EXTERNAL');
     if (info.locallyModified || !byteHash || info.installedByteSha256 !== byteHash) throw new Error('COMPLOCK_LOCALLY_MODIFIED');
@@ -265,7 +269,8 @@ function adoptionSelections(library: CompLockLibrary, catalog: VerifiedCatalog |
 async function prepare(root: string, client: CompLockCatalogClient, catalog: VerifiedCatalog | undefined,
     request: CompLockInstallRequest, options: PreviewOptions = {}) {
     const mode = options.mode ?? 'install';
-    if (mode !== 'resume' && mode !== 'adopt' && !catalog) throw new Error('COMPLOCK_OFFLINE');
+    const installedOnly = mode === 'resume' || mode === 'enable';
+    if (!installedOnly && mode !== 'adopt' && !catalog) throw new Error('COMPLOCK_OFFLINE');
     const library = await readComplockLibrary(root, catalog);
     if (library.externallyManaged && mode !== 'adopt') throw new Error('COMPLOCK_EXTERNAL');
     if (mode === 'adopt') {
@@ -278,7 +283,7 @@ async function prepare(root: string, client: CompLockCatalogClient, catalog: Ver
     if ((!ids.length && mode !== 'adopt') || ids.length > 128 || new Set(ids).size !== ids.length) {
         throw new Error('COMPLOCK_INVALID_SELECTION');
     }
-    const resolved = catalog && mode !== 'resume' ? selections.map(s => resolveComplockComponent(catalog, s)) : [];
+    const resolved = catalog && !installedOnly ? selections.map(s => resolveComplockComponent(catalog, s)) : [];
     const preview: CompLockPreview = {
         id: randomUUID(), selections: resolved.map(r => r.selection), builderLink: options.pack?.builderLink,
         ...(mode === 'adopt' && { adoption: { revision: catalog?.revision } }),
@@ -300,11 +305,11 @@ async function prepare(root: string, client: CompLockCatalogClient, catalog: Ver
         }
         if (preview.builderLink) library.state.builderLink = preview.builderLink;
         const candidates: CompatibilityCandidate[] = [];
-        if (mode === 'resume') {
+        if (installedOnly) {
             for (const { componentId } of selections) {
                 if (componentId === 'hud' && request.hudOwnership === 'keep-existing') {
                     preview.changes.push({ componentId, action: 'keep-existing' });
-                } else candidates.push(await stagePaused(plan, componentId));
+                } else candidates.push(await stageInstalled(plan, componentId));
             }
         } else {
             let total = 0;
@@ -353,6 +358,13 @@ async function prepare(root: string, client: CompLockCatalogClient, catalog: Ver
 
 export async function previewComplockInstall(root: string, client: CompLockCatalogClient, request: CompLockInstallRequest,
     mode: PreviewMode = 'install') {
+    if (request.installedOnly) {
+        if (mode !== 'install' || request.disable || request.performance || request.hudOwnership ||
+            request.selections.length !== 1 || request.selections[0].variantId != null || request.selections[0].fov != null) {
+            throw new Error('COMPLOCK_INVALID_SELECTION');
+        }
+        return prepare(root, client, client.cached(), request, { mode: 'enable' });
+    }
     return prepare(root, client, await client.load(), request, { mode });
 }
 
@@ -440,7 +452,8 @@ export async function setComplockEnabledUnlocked(root: string, componentId: stri
     if (current.info.externallyManaged) throw new Error('COMPLOCK_EXTERNAL');
     const batch = new CompLockBatch(library);
     const moved = await stageEnabled(batch, current, enabled);
-    await batch.commit(false, batch.performance()?.preview.planId);
+    // Keep the offline toggle, any paired ConVars and HUD moves in one Undo.
+    await batch.commit(true, batch.performance()?.preview.planId);
     return moved;
 }
 

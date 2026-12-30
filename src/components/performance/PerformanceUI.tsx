@@ -1,22 +1,9 @@
 import { useId, useLayoutEffect, useState, type ReactNode } from 'react';
-import { useTranslation } from 'react-i18next';
 import { ChevronDown } from 'lucide-react';
 import { Modal, ModalBody, ModalFooter } from '../common/Modal';
-import { ModalHeader, Toggle } from '../common/ui';
-import { quietFocus, tuningSwitch, valueBadge } from './performanceStyles';
+import { ModalHeader } from '../common/ui';
+import { quietFocus, valueBadge } from './performanceStyles';
 import { usePerformanceToast } from './usePerformanceToast';
-
-export function ExactConfigToggle({ checked, disabled, onChange }: {
-  checked: boolean; disabled?: boolean; onChange: (value: boolean) => void;
-}) {
-  const { t } = useTranslation();
-  return (
-    <div data-performance-exact="">
-      <Toggle checked={checked} disabled={disabled} onChange={onChange} className={tuningSwitch}
-        label={t('performance.shield.label')} description={t('performance.shield.description')} />
-    </div>
-  );
-}
 
 export function PerformanceDialog({ title, subtitle, children, footer, onClose, busy, size = 'md', name }: {
   title: string;
@@ -84,18 +71,15 @@ export function Disclosure({ title, children, initial = false, meta, quiet = fal
   );
 }
 
-export function Attention({ children, actions, warning, name, className = '' }: {
+export function Notice({ children, actions, warning, name }: {
   children: ReactNode;
   actions?: ReactNode;
   warning?: boolean;
   name?: string;
-  className?: string;
 }) {
   return (
-    <div data-attention={name} className={`flex flex-wrap items-center justify-between gap-x-4 gap-y-2 rounded-sm border px-4 py-3 text-sm text-text-primary ${
-      warning ? 'border-state-warning/35 bg-state-warning/5' : 'border-border bg-bg-secondary'
-    } ${className}`}>
-      <div className="min-w-0 flex-1 basis-64">{children}</div>
+    <div data-attention={name} className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b border-hl/5 px-5 py-3 text-sm">
+      <div className={`min-w-0 flex-1 basis-64 ${warning ? 'text-state-warning' : 'text-text-primary'}`}>{children}</div>
       {actions && <div className="flex flex-wrap gap-2">{actions}</div>}
     </div>
   );

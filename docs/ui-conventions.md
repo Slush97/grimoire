@@ -92,7 +92,7 @@ Primitives live in `src/components/common/` (`ui.tsx`, `forms.tsx`, `PageCompone
 
 ### Modals
 
-Use `PerformanceDialog` and `SetupDiagnosticsModal` in `src/components/performance/` as examples.
+Use `PerformanceDialog` and `ComplockConfirmModal` in `src/components/performance/` as examples.
 
 1. **Fit the task.** Start with `Modal size="md"` (`max-w-lg`, 512px). Reserve 576px for dense lists and diffs. Use `size="none" panelClassName="max-w-xl"` on the shared `Modal` or `size="lg"` on `PerformanceDialog`. The shared `Modal` preset `lg` is 672px.
 2. **Anchor the header and footer.** Give `ModalHeader` a short Reaver title, a one-line `subtitle` and `border-b border-border/70 pb-3.5`. Keep the description out of the scrolling `ModalBody` (`px-5 py-4 space-y-3.5`). Let content set the height. Use `ModalFooter` with `flex-wrap bg-shade/20` for a recessed bar with a top border, `px-5 py-3` and right-aligned actions separated by `gap-2`. Put any short hint on the left.

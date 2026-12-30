@@ -1,4 +1,3 @@
-export const panel = 'rounded-sm border border-border bg-bg-secondary';
 export const modalWell = 'overflow-hidden rounded-sm border border-border/80 bg-bg-primary/55';
 export const modalDisclosures = `${modalWell} divide-y divide-border/60 px-4`;
 export const modalHeading = 'text-sm font-medium text-text-primary';

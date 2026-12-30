@@ -6,10 +6,10 @@ import type { PerformanceSetupImport } from '../../types/performance';
 import { useComplockStore } from '../../stores/complockStore';
 import { Button } from '../common/ui';
 import { FormField, Textarea } from '../common/forms';
-import { Disclosure, PerformanceDialog, ValueRow } from './PerformanceUI';
+import { Disclosure, ValueRow } from './PerformanceUI';
 import { modalDescription, modalHeading, modalWell, valueTable } from './performanceStyles';
 import { HeldBackList } from './PerformancePlanDetails';
-import { importedDraft } from './performanceDraft';
+import { importedSetup } from './performanceChoices';
 import { componentName, selectedVariantName } from './complockMessages';
 
 function ImportSummary({ result, title }: { result: PerformanceSetupImport; title: string }) {
@@ -62,15 +62,18 @@ function ImportSummary({ result, title }: { result: PerformanceSetupImport; titl
   );
 }
 
-export default function PerformanceShareModal({ onClose, onLoad, label, pending }: {
-  onClose: () => void;
-  onLoad: (result: PerformanceSetupImport) => void;
+export default function ShareSetup({ revision, onApply, label, disabled }: {
+  revision: number;
+  onApply: (result: PerformanceSetupImport) => void;
   label: (id: string) => string;
-  pending: boolean;
+  disabled: boolean;
 }) {
   const { t } = useTranslation();
   const [code, setCode] = useState('');
-  const [result, setResult] = useState<PerformanceSetupImport>();
+  // A local pin, HUD or installed revision may have changed during review.
+  // Keep the pasted code but require a new preview after a setup refresh.
+  const [review, setReview] = useState<{ revision: number; result: PerformanceSetupImport }>();
+  const result = review?.revision === revision ? review.result : undefined;
   const [busy, setBusy] = useState<'copy' | 'preview'>();
   const [error, setError] = useState<string>();
   const [copied, setCopied] = useState(false);
@@ -89,43 +92,44 @@ export default function PerformanceShareModal({ onClose, onLoad, label, pending 
     setBusy('preview');
     setError(undefined);
     try {
-      setResult(await previewPerformanceSetupImport(code.trim()));
+      setReview({ revision, result: await previewPerformanceSetupImport(code.trim()) });
     } catch (e) {
       setError(String(e).includes('PERFORMANCE_INVALID_CODE') ? 'performance.share.invalid' : 'performance.share.failed');
     } finally { setBusy(undefined); }
   };
-  const draft = result && importedDraft(result);
-  const canLoad = draft && (draft.engine || Object.keys(draft.edits).length > 0);
+  const imported = result && importedSetup(result);
+  const canApply = !!imported && (!!imported.engine || imported.selections.length > 0);
   return (
-    <PerformanceDialog name="share" title={t('performance.share.title')} subtitle={t('performance.share.privacy')} onClose={onClose}
-      footer={<>
-        <Button variant="ghost" onClick={onClose}>{t('common.actions.close')}</Button>
-        {!result ? (
-          <Button disabled={!!busy || !code.trim()} isLoading={busy === 'preview'} onClick={() => void preview()}>
-            {t('performance.share.preview')}
-          </Button>
-        ) : (
-          <Button data-performance-load-setup="" disabled={!canLoad || !!busy} onClick={() => onLoad(result)}>{t('performance.share.load')}</Button>
-        )}
-      </>}>
-      <div className={`${modalWell} flex flex-wrap items-center justify-between gap-3 px-4 py-3`}>
+    <section id="settings-performance-share" tabIndex={-1} className="space-y-3 border-t border-hl/5 px-5 py-4">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="min-w-0 flex-1 basis-52 space-y-0.5">
-          <h3 className={modalHeading}>{t('performance.share.current')}</h3>
-          <p className={modalDescription}>{t('performance.share.export')}</p>
+          <h4 className={modalHeading}>{t('performance.hub.share')}</h4>
+          <p className={modalDescription}>{t('performance.share.privacy')}</p>
         </div>
-        <Button size="sm" variant="secondary" icon={Copy} onClick={() => void copy()} isLoading={busy === 'copy'} disabled={!!busy}>
+        <Button size="sm" variant="secondary" icon={Copy} onClick={() => void copy()} isLoading={busy === 'copy'} disabled={!!busy || disabled}>
           {t(copied ? 'performance.share.copied' : 'performance.share.copy')}
         </Button>
       </div>
       <FormField label={t('performance.share.input')}>
-        <Textarea value={code} spellCheck={false} disabled={!!busy} maxLength={24576}
-          className="block min-h-20 bg-bg-sunken! font-mono text-xs! break-all" placeholder={t('performance.share.placeholder')}
-          onChange={e => { setCode(e.target.value); setResult(undefined); setError(undefined); }} />
+        <Textarea value={code} spellCheck={false} disabled={!!busy || disabled} maxLength={24576}
+          className="block min-h-16 bg-bg-sunken! font-mono text-xs! break-all" placeholder={t('performance.share.placeholder')}
+          onChange={e => { setCode(e.target.value); setReview(undefined); setError(undefined); setCopied(false); }} />
       </FormField>
-      {error && <p role="alert" className={`${modalWell} px-4 py-3 text-xs text-state-danger`}>{t(error)}</p>}
+      {error && <p role="alert" className="text-xs text-state-danger">{t(error)}</p>}
       {result && <ImportSummary result={result} title={label(result.setup.presetId)} />}
-      {canLoad && pending && <p className={`${modalWell} px-4 py-3 text-xs text-state-warning`}>{t('performance.share.replaceDraft')}</p>}
-      {result && !canLoad && <p role="status" className={`${modalWell} px-4 py-3 text-xs`}>{t('performance.share.nothing')}</p>}
-    </PerformanceDialog>
+      {result && !canApply && <p role="status" className="text-xs text-text-secondary">{t('performance.share.nothing')}</p>}
+      {!result ? (
+        <Button variant="secondary" size="sm" disabled={!!busy || disabled || !code.trim()}
+          isLoading={busy === 'preview'} onClick={() => void preview()}>
+          {t('performance.share.preview')}
+        </Button>
+      ) : (
+        <Button size="sm" data-performance-load-setup="" disabled={!canApply || !!busy || disabled || !!result.performance.blockers?.length}
+          onClick={() => { onApply(result); setReview(undefined); }}>{t('performance.share.load')}</Button>
+      )}
+      {result?.performance.blockers?.map(key => (
+        <p role="alert" key={key} className="text-xs text-state-warning">{t(`performance.warning.${key}`)}</p>
+      ))}
+    </section>
   );
 }

@@ -121,6 +121,30 @@ describe('CompLock IPC boundary', () => {
         await invoke('cancel-complock-plan', disable.id);
     });
 
+    it('limits offline enable previews to a single disabled managed module at its installed revision', async () => {
+        const request = { selections: [{ componentId: 'soundcap' }] };
+        const offline = { ...request, installedOnly: true };
+        for (const extra of [
+            { installedOnly: 'yes' }, { selections: [] }, { selections: [...request.selections, { componentId: 'cloth' }] },
+            { selections: [{ componentId: 'soundcap', variantId: 'default' }] },
+            { selections: [{ componentId: 'soundcap', fov: '0' }] },
+            { performance: { presetId: 'grimoire-clean' } }, { disable: ['cloth'] }, { hudOwnership: 'switch-to-complock' },
+        ]) {
+            await expect(invoke('preview-complock-install', { ...offline, ...extra })).rejects.toThrow();
+        }
+        const first = await invoke('preview-complock-install', request) as CompLockPreview;
+        await invoke('commit-complock-plan', first.id);
+        await expect(invoke('preview-complock-install', offline)).rejects.toThrow('COMPLOCK_STALE');
+        const off = await invoke('set-complock-enabled', 'soundcap', false) as CompLockSetup;
+        const count = h.feed!.state.requests.length;
+        const preview = await invoke('preview-complock-install', offline) as CompLockPreview;
+        expect(preview.changes).toEqual([{ componentId: 'soundcap', action: 'enable' }]);
+        const on = await invoke('commit-complock-plan', preview.id) as CompLockSetup;
+        expect(on.installed[0]).toMatchObject({ enabled: true, catalogRevision: off.installed[0].catalogRevision });
+        expect(on.rollbackId).not.toBe(off.rollbackId);
+        expect(h.feed!.state.requests).toHaveLength(count);
+    });
+
     it('accepts only component ids for paused previews and valid rollback tokens', async () => {
         for (const invalid of [[], ['../../hud'], [{ componentId: 'hud', path: 'other' }], Array(129).fill('hud')]) {
             await expect(invoke('preview-paused-complock-modules', invalid)).rejects.toThrow();

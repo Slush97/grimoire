@@ -41,7 +41,7 @@ function preset(
     settingCount: 100,
     upstream: {
       url: `https://github.com/${author}/configs`,
-      repo: `${author}/configs`,
+      repo: author === 'Sqooky' ? 'Sqooky/OptimizationLock' : `${author}/configs`,
       ref: releases[0].ref,
       refKind: 'tag',
       commit: releases[0].commit,
@@ -65,7 +65,7 @@ export const PRESETS = [
   ULTRA,
   preset('grimoire-clean', 'Clean FPS', 'clean', 'Grimoire', { isDefault: true }),
   preset('complock-only', 'Internal preset', 'clean', 'CompLock'),
-  preset('eskay', 'Eskay', 'balanced', 'Eskay'),
+  preset('eskay', "Eskay's Config", 'light', 'Eskay'),
   preset('optilock-max', 'OptiLock Max FPS', 'maximum', 'dacooder'),
   preset('sqooky-default', "Sqooky's Default", 'balanced', 'Sqooky'),
   preset('kaizu-min-spec', 'kaizuchanerus Minimum Spec', 'potato', 'kaizuchanerus'),
@@ -163,7 +163,7 @@ export function component(id: string, title: string, variants = ['stock'],
 }
 
 export const catalog: CompLockCatalog = {
-  checkedAt: 1780000000000, revision: 17, credits: ['HoppCX', 'jcStani'], offline: true,
+  checkedAt: 1780000000000, revision: 17, credits: ['HoppCX', 'jcStani', 'BreadRollius'], offline: true,
   digest: 'catalog-digest', game: 'Deadlock', groups: [], components: [
     component('particles', 'Particle Pruning', ['stock', 'reduced'], {
       before: 'https://deadlockconfig.com/before.webp', after: 'https://deadlockconfig.com/after.webp',

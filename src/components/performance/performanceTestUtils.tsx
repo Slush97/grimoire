@@ -9,7 +9,7 @@ import { useComplockStore } from '../../stores/complockStore';
 import { useModUpdatesStore } from '../../stores/modUpdatesStore';
 import type { AppSettings } from '../../types/mod';
 import type {
-  CompLockPreview, CompLockUpdate, PerformanceDiagnostic, PerformanceHistoryEntry, PerformancePlanRequest, PerformanceSetupImport,
+  CompLockPreview, CompLockUpdate, PerformanceConfigStatus, PerformanceDiagnostic, PerformanceHistoryEntry, PerformancePlanRequest, PerformanceSetupImport,
 } from '../../types/electron';
 import i18n from '../../i18n';
 import { applied, batch, catalog, hardware, NO_LATEST, NOT_APPLIED, plan, PRESETS, setup } from './performanceFixtures';
@@ -23,8 +23,11 @@ afterEach(() => {
 });
 
 export function mockPerformance(settings: Partial<AppSettings> = {}) {
+  let status = NOT_APPLIED;
+  const requests = new Map<string, PerformancePlanRequest>();
+  const write = (next: PerformanceConfigStatus) => (status = next);
   const api = {
-    getPerformanceConfigStatus: vi.fn(async () => NOT_APPLIED),
+    getPerformanceConfigStatus: vi.fn(async () => status),
     listPerformancePresets: vi.fn(async () => PRESETS),
     getHardwareProfile: vi.fn(async () => hardware),
     getPerformanceHistory: vi.fn(async (): Promise<PerformanceHistoryEntry[]> => []),
@@ -35,18 +38,39 @@ export function mockPerformance(settings: Partial<AppSettings> = {}) {
       addedCount: 5, changedCount: 2, removedCount: 1, riskHighlights: plan().heldBack,
       preview: plan({ planId: 'reviewed-upstream', version: '3.0', presetId: 'sqooky-default' }),
     })),
-    previewPerformancePlan: vi.fn(async (request: PerformancePlanRequest) => plan({
-      presetId: request.presetId, version: request.version ?? '2.9',
-      allowDisplayOverrides: request.allowDisplayOverrides,
-    })),
-    previewExactPerformancePlan: vi.fn(async () => plan({ planId: 'exact', heldBack: [] })),
-    commitPerformancePlan: vi.fn(async () => applied('grimoire-clean', '2.9', { changeId: 'apply-change' })),
-    removePerformanceConfig: vi.fn(async () => NOT_APPLIED),
+    previewPerformancePlan: vi.fn(async (request: PerformancePlanRequest) => {
+      const planId = 'preview-' + requests.size;
+      requests.set(planId, request);
+      return plan({
+        planId, presetId: request.presetId, version: request.version ?? '2.9',
+        allowDisplayOverrides: request.allowDisplayOverrides,
+        heldBack: plan().heldBack.filter(item => !request.allowedKeys?.includes(item.id)),
+        layerSummaries: plan().layerSummaries.map(item => ({
+          ...item, enabled: request.layers?.[item.layer] ?? item.enabled,
+        })),
+      });
+    }),
+    previewExactPerformancePlan: vi.fn(async (id: string) => {
+      const request = requests.get(id);
+      requests.set('exact', { ...request, safetyShield: false });
+      return plan({ planId: 'exact', presetId: request?.presetId, version: request?.version ?? '2.9', heldBack: [] });
+    }),
+    commitPerformancePlan: vi.fn(async (id: string) => {
+      const request = requests.get(id);
+      const { safetyShield, allowDisplayOverrides, layers, allowedKeys } = request ?? {};
+      return write(applied(request?.presetId ?? 'grimoire-clean', request?.version ?? '2.9', {
+        changeId: 'apply-change', appliedOptIns: request?.optIns, appliedVideoVariant: request?.videoVariant ?? undefined,
+        policy: { safetyShield, allowDisplayOverrides, layers, allowedKeys }, pinnedConvars: status.pinnedConvars,
+      }));
+    }),
+    removePerformanceConfig: vi.fn(async () => write({ ...NOT_APPLIED, changeId: 'remove-change' })),
     undoLastPerformanceChange: vi.fn(async () => NOT_APPLIED),
     restorePerformanceHistoryEntry: vi.fn(async () => NOT_APPLIED),
     restoreLastWorkingPerformanceSetup: vi.fn(async () => NOT_APPLIED),
     reapplyWipedPerformanceConfig: vi.fn(async () => NOT_APPLIED),
     restorePerformanceConfigBackup: vi.fn(async () => NOT_APPLIED),
+    listEditorCandidates: vi.fn<Window['electronAPI']['listEditorCandidates']>().mockResolvedValue([]),
+    showOpenDialog: vi.fn<Window['electronAPI']['showOpenDialog']>().mockResolvedValue(null),
     openPerformanceConfigFile: vi.fn(),
     launchWithoutPerformance: vi.fn(),
     launchModded: vi.fn(),
@@ -56,14 +80,14 @@ export function mockPerformance(settings: Partial<AppSettings> = {}) {
     getComplockSetup: vi.fn(async () => setup()),
     getComplockCatalog: vi.fn(async () => catalog),
     checkComplockUpdates: vi.fn(async (): Promise<CompLockUpdate[]> => []),
-    previewComplockInstall: vi.fn(async () => batch()),
+    previewComplockInstall: vi.fn<Window['electronAPI']['previewComplockInstall']>().mockResolvedValue(batch()),
     previewPausedComplockModules: vi.fn(async () => batch()),
     previewComplockUpdates: vi.fn(async (): Promise<CompLockPreview | null> => batch()),
     commitComplockPlan: vi.fn(async () => setup()),
     cancelComplockPlan: vi.fn(async () => undefined),
-    chooseComplockHud: vi.fn(async () => batch()),
-    importComplockPackZip: vi.fn(async () => batch()),
-    adoptComplockInstall: vi.fn(async () => batch()),
+    chooseComplockHud: vi.fn<Window['electronAPI']['chooseComplockHud']>().mockResolvedValue(batch()),
+    importComplockPackZip: vi.fn<Window['electronAPI']['importComplockPackZip']>().mockResolvedValue(batch()),
+    adoptComplockInstall: vi.fn<Window['electronAPI']['adoptComplockInstall']>().mockResolvedValue(batch()),
     archiveExternalComplockLedger: vi.fn(async () => setup()),
     setComplockEnabled: vi.fn(async () => setup()),
     pinComplockRevision: vi.fn(async () => setup()),
@@ -82,7 +106,7 @@ export function mockPerformance(settings: Partial<AppSettings> = {}) {
   useGameinfoStore.setState({ gameinfo: null, perfWiped: false, fixing: false, recheck });
   useComplockStore.setState(useComplockStore.getInitialState());
   useModUpdatesStore.setState(useModUpdatesStore.getInitialState());
-  return { ...api, saveSettings, recheck };
+  return { ...api, saveSettings, recheck, setStatus: write, requests };
 }
 
 export async function mountAt(route = '/settings/performance', content: ReactNode = <PerformanceConfigCard />) {
@@ -102,20 +126,26 @@ export function button(name: string | RegExp): HTMLButtonElement {
   return screen.getByRole<HTMLButtonElement>('button', { name });
 }
 
-export const reviewApply = () => within(screen.getByRole('dialog')).getByRole<HTMLButtonElement>('button', { name: /^Apply( auto-tuned)?$/ });
+export const reviewApply = () => element('[data-complock-confirm]') as HTMLButtonElement;
+export const master = () => element('[data-performance-status] input') as HTMLInputElement;
+export const preset = (id: string) => element(`[data-preset="${id}"] input`) as HTMLInputElement;
+export const moduleSwitch = (id: string) => element(`[data-complock-module="${id}"] input[role="switch"]`) as HTMLInputElement;
+export const toggleAdapt = () => element('[data-performance-adapt] input') as HTMLInputElement;
+export const toast = () => useToastStore.getState().toasts.at(-1)!;
 
 export async function click(target: HTMLElement | string | RegExp) {
   const node = target instanceof HTMLElement ? target : button(target);
   await act(async () => { fireEvent.click(node); });
 }
 
-export const tab = (name: string | RegExp) => click(screen.getByRole('tab', { name }));
-
-export async function openWorkbench(view: 'Community presets' | 'Custom layers') {
-  const disclosure = element('[data-performance-presets]');
+export async function openAdvanced() {
+  const disclosure = element('[data-performance-advanced]');
   if (disclosure.getAttribute('aria-expanded') === 'false') await click(disclosure);
-  const segment = screen.getByRole('tab', { name: view });
-  if (segment.getAttribute('aria-selected') === 'false') await click(segment);
+}
+
+export async function choose(trigger: HTMLElement, name: string | RegExp) {
+  await click(trigger);
+  await click(screen.getByRole('option', { name }));
 }
 
 export const cancelDialog = () => click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Cancel' }));

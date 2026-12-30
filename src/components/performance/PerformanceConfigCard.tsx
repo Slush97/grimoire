@@ -1,45 +1,34 @@
-import { useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { ChevronDown } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
+import { ChevronRight, Loader2 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { useLocation, useNavigate } from 'react-router-dom';
-import { adoptComplockInstall, commitPerformancePlan, previewComplockInstall, removePerformanceConfig, undoLastPerformanceChange } from '../../lib/api';
+import { previewComplockInstall } from '../../lib/api';
 import { getInstallationScope } from '../../lib/appSettings';
-import { canAllow, exactChoice } from '../../lib/performanceSelection';
 import { useAppStore } from '../../stores/appStore';
 import { useComplockStore } from '../../stores/complockStore';
-import { useGameinfoStore } from '../../stores/gameinfoStore';
-import { usePerformanceDraftStore, type PerformanceApplyResult } from '../../stores/performanceDraftStore';
-import type { HudOwnership, PerformanceDiagnostic, PerformancePlanPreview, PerformancePresetSummary, PerformanceSetupImport } from '../../types/electron';
+import type { PerformanceDiagnostic, PerformanceSetupImport } from '../../types/electron';
 import { useContentFilter } from '../common/contentFilter';
 import { LoadingState } from '../common/PageComponents';
-import { Button, SegmentedControl } from '../common/ui';
-import CommunityPresets from './CommunityPresets';
-import ComplockTab from './ComplockTab';
+import { Button, Card, Toggle } from '../common/ui';
+import ComplockCard from './ComplockCard';
 import CustomLayers from './CustomLayers';
-import FeaturedPresets from './FeaturedPresets';
-import SetupTools from './SetupTools';
-import PendingChanges from './PendingChanges';
-import PatchGuardActions, { PatchGuardMessage } from './PatchGuardActions';
+import PCAdaptation from './PCAdaptation';
 import PerformanceHistory from './PerformanceHistory';
-import PerformancePlanReviewModal, { TuningFilterModal, UpstreamDiffModal } from './PerformancePlanReviewModal';
-import PerformanceShareModal from './PerformanceShareModal';
-import { ConfigNotices, MaintenanceNotices, PerformanceStatus, SessionNotice } from './PerformanceStatus';
-import { Attention } from './PerformanceUI';
-import { joined, panel } from './performanceStyles';
-import SetupDiagnosticsModal from './SetupDiagnosticsModal';
-import {
-  choosePreset, featuredPresets, importedDraft, moduleRequest,
-  type EngineChoice, type ModuleEdits, type PresetView,
-} from './performanceDraft';
-import { componentName } from './complockMessages';
-import { useComplockReview, type CompLockJob } from './useComplockReview';
-import { useEngineReview, usePlanPreview } from './usePlanPreview';
-import { rememberChoice, usePerformanceSetup } from './usePerformanceSetup';
+import { ConfigNotices, Hardware, MaintenanceNotice, SessionNotice, VideoNotice } from './PerformanceStatus';
+import { Notice } from './PerformanceUI';
+import PresetGrid from './PresetGrid';
+import { PresetOptions, PresetSource } from './PresetOptions';
+import SetupDiagnostics from './SetupDiagnostics';
+import ShareSetup from './ShareSetup';
+import UpstreamNotice from './UpstreamNotice';
+import { choosePreset, importedSetup, selectedPreset } from './performanceChoices';
+import { quietFocus, tuningSwitch } from './performanceStyles';
+import { useComplockReview } from './useComplockReview';
+import { usePerformanceSetup } from './usePerformanceSetup';
 import { PerformanceToastContext, usePerformanceToast } from './usePerformanceToast';
+import { usePlanPreview } from './usePlanPreview';
+import { usePresetActions } from './usePresetActions';
 import { usePresetUpdate } from './usePresetUpdate';
-
-type Section = 'setup' | 'history';
-type Dialog = 'shield' | 'diagnostics' | 'share';
 
 export default function PerformanceConfigCard() {
   const scope = useAppStore(s => getInstallationScope(s.settings));
@@ -47,304 +36,154 @@ export default function PerformanceConfigCard() {
   return <PerformanceToastContext value={toast}><PerformanceHub key={scope} /></PerformanceToastContext>;
 }
 
+const advancedTargets = ['tools', 'layers', 'pins', 'share', 'history', 'guard', 'recovery'];
+
+function focusControl(selector: string) {
+  const element = document.querySelector<HTMLElement>(selector);
+  element?.focus({ preventScroll: true });
+  element?.scrollIntoView?.({ block: 'center' });
+}
+
 function PerformanceHub() {
   const { t } = useTranslation();
-  const { show, dismiss } = usePerformanceToast();
-  const mounted = useRef(false);
-  useLayoutEffect(() => {
-    mounted.current = true;
-    return () => { mounted.current = false; dismiss(); };
-  }, [dismiss]);
-  const navigate = useNavigate();
   const { key, search } = useLocation();
+  const navigate = useNavigate();
   const params = new URLSearchParams(search);
-  const requested = params.get('tab');
   const filter = useContentFilter().childrenFilter;
-  const [dismissedFilter, setDismissedFilter] = useState<typeof filter>();
-  const target = filter && filter !== dismissedFilter && [...filter.matches].find(id => id.startsWith('settings-performance-'));
-  const openModules = target ? target === 'settings-performance-complock' : requested === 'complock';
-  const showTools = target ? !openModules && target !== 'settings-performance-fps' : requested === 'history';
-  const tab: Section = showTools ? 'history' : 'setup';
+  const target = filter && [...filter.matches].find(id => id.startsWith('settings-performance-'))?.slice('settings-performance-'.length);
+  const historyLink = !target && params.get('tab') === 'history';
   const focused = target ? undefined : params.get('module') ?? undefined;
-  const selectTab = (value: Section | 'complock', id?: string) => {
-    const query = new URLSearchParams();
-    if (value !== 'setup') query.set('tab', value);
-    if (id) query.set('module', id);
-    setDismissedFilter(filter);
-    navigate({ pathname: '/settings/performance', search: query.toString() }, { replace: true });
-  };
+  const destination = key + (target ?? '');
+  const [panel, setPanel] = useState<{ destination: string; open: boolean }>();
+  const [focus, setFocus] = useState<{ selector: string }>();
+  const advanced = panel?.destination === destination ? panel.open : historyLink || !!target && advancedTargets.includes(target);
+  const setOpen = (open: boolean) => setPanel({ destination, open });
   const settings = useAppStore(s => s.settings);
+  const setup = useComplockStore(s => s.setup);
   const data = usePerformanceSetup();
-  const { presets, status, hardware, history, refresh, run } = data;
-  const { setup, catalog } = useComplockStore();
-  const guard = useGameinfoStore(s => s.gameinfo?.patchGuard);
-  const complock = useComplockReview(() => void refresh(), () => selectTab('complock'));
-  const engineReview = useEngineReview();
-  const [dialog, setDialog] = useState<Dialog>();
-  const [view, setView] = useState<PresetView>();
-  const [engine, setEngine] = useState<EngineChoice | null>(null);
-  const [edits, setEdits] = useState<ModuleEdits>({});
-  const applied = status?.state === 'applied' && status.appliedPresetId !== 'complock-only';
-  const active = applied ? presets?.find(p => p.id === status.appliedPresetId) : undefined;
-  const selected = active ?? presets?.find(p => p.id === settings?.performanceConfigPresetId)
-    ?? presets?.find(p => p.isDefault) ?? presets?.[0];
-  const current = useMemo(() => selected ? choosePreset(selected, settings, status ?? null) : null, [selected, settings, status]);
-  const choice = engine ?? current;
-  const featured = featuredPresets.some(item => item.id === choice?.presetId);
-  const presetView = view ?? (featured ? 'featured' : 'community');
-  const advanced = presetView !== 'featured';
-  const preset = presets?.find(p => p.id === choice?.presetId);
+  const { status, presets, history, refresh, run } = data;
+  const actions = usePresetActions(data);
+  const [clothConflict, setClothConflict] = useState<number>();
+  const review = useComplockReview(refresh, () => setClothConflict(data.revision));
+  const selected = status && presets && selectedPreset(presets, settings, status);
+  const verified = useMemo(() => selected && status ? choosePreset(selected, settings, status) : null, [selected, settings, status]);
+  // Reflect the latest click immediately. Only verified state feeds the planner.
+  const choice = verified && data.pending.reduce((base, job) => job.project?.(base) ?? base, verified);
+  const preset = presets?.find(item => item.id === choice?.presetId);
   const upstream = usePresetUpdate(preset, status);
-  const busy = data.busy || complock.busy || upstream.busy || engineReview.busy;
-  const editingModules = Object.keys(edits).length > 0;
-  const pending = !!engine || editingModules;
-  const launchRequested = usePerformanceDraftStore(s => s.pending && !!s.launchRequested);
-  useLayoutEffect(() => {
-    if (pending || launchRequested) dismiss();
-  }, [engine, edits, pending, launchRequested, dismiss]);
-  const canReviewUpdate = !editingModules && !status?.canRestoreBackup;
-  const reviewUpdate = () => { if (canReviewUpdate) void upstream.open(engine ?? undefined); };
-  const preview = usePlanPreview(engine || status?.policyWithheld?.length || preset?.tier !== 'clean' ||
-    presetView === 'custom' || dialog === 'shield' ? choice : null);
-  const installed = setup?.installed ?? [];
-  const paused = setup ? installed.filter(m => m.pauseState === 'paused-patch').map(m => m.componentId)
-    : guard?.findings.filter(item => item.paused).map(item => item.componentId) ?? [];
-  const activeModules = installed.filter(m => m.enabled && !m.externallyManaged && !m.detected && m.pauseState === 'active').length;
-  const moduleUndo = setup?.rollbackHistoryId === (history[0]?.id ?? null) && setup.rollbackId;
-  const undoEngine = (id?: string) => void run(() => undoLastPerformanceChange(id)).then(done => {
-    if (done) show(t('performance.hub.undone'), { tone: 'success' });
-  });
-  const undo = () => moduleUndo ? void complock.rollback(moduleUndo) : undoEngine();
-  const canUndo = !!moduleUndo || !!history[0]?.canUndo;
-  const close = () => setDialog(undefined);
-  const discard = () => { dismiss(); setEngine(null); setEdits({}); };
-  const label = (id: string) => id === 'complock-only' ? t('performance.share.modulesOnly')
-    : presets?.find(p => p.id === id)?.name ?? id;
-  const remember = (request: EngineChoice) => {
-    const target = presets?.find(p => p.id === request.presetId);
-    if (target) void rememberChoice(target, request.version, request.optIns, request.videoVariant)
-      .catch(() => show(t('performance.hub.saveFailed'), { tone: 'warning' }));
-  };
+  const preview = usePlanPreview(status?.canRestoreBackup || status?.state === 'error' ? null : verified);
+  const ready = !!preset && !!status;
+  useEffect(() => {
+    if (!historyLink || !ready) return;
+    focusControl('#settings-performance-recovery');
+  }, [historyLink, key, ready]);
+  useEffect(() => {
+    if (focus) focusControl(focus.selector);
+  }, [focus]);
 
   if (!presets || !status) return <LoadingState />;
-  if (!preset || !choice || !current) return (
-    <Attention warning actions={<Button variant="secondary" onClick={() => void refresh()}>{t('common.actions.retry')}</Button>}>
+  if (!preset || !choice) return (
+    <Notice warning actions={<Button variant="secondary" onClick={() => void refresh()}>{t('common.actions.retry')}</Button>}>
       {t('performance.statusReadError')}
-    </Attention>
+    </Notice>
   );
-  const release = (status.appliedPresetId === preset.id && status.appliedVersion === choice.version && status.appliedRelease)
+  const active = data.pending.reduce((on, job) => job.key === 'remove' ? false : !!job.project || on,
+    status.state === 'applied' && status.appliedPresetId !== 'complock-only');
+  const release = (active && status.appliedPresetId === preset.id && status.appliedRelease)
     || preset.versions.find(v => v.version === choice.version) || preset.versions[0];
-  const changeExact = (exact: boolean) => {
-    setEngine(exact ? exactChoice(choice, preview.current?.heldBack ?? [])
-      : { ...choice, safetyShield: true, allowedKeys: [] });
-  };
-  const selectPreset = (item: PerformancePresetSummary, version?: string) => {
-    if (!version && choice.presetId === item.id) {
-      // A click on the preselected card explicitly includes the preset in a module draft.
-      setEngine(choice);
-      return;
-    }
-    const next = choosePreset(item, settings, status, version);
-    setEngine({ ...next, pinnedUpdates: engine?.pinnedUpdates });
-  };
-  const commit = async (plan: PerformancePlanPreview, request: EngineChoice): Promise<PerformanceApplyResult> => {
-    const result = await run(() => commitPerformancePlan(plan.planId));
-    if (!mounted.current || getInstallationScope(settings) !== getInstallationScope(useAppStore.getState().settings)) return 'failed';
-    engineReview.close();
-    upstream.close();
-    if (!result || result.state !== 'applied') return 'failed';
-    discard();
-    remember({ ...request, version: plan.version });
-    show(t('performance.switched', { preset: label(plan.presetId) }), { tone: 'success', duration: 8000,
-      ...(result.changeId && { actionLabel: t('common.actions.undo'), onAction: () => undoEngine(result.changeId) }) });
-    return 'applied';
-  };
-  const applyExact = (plan: PerformancePlanPreview, request: EngineChoice) => {
-    upstream.close();
-    return engineReview.prepare(exactChoice(request, plan.heldBack), commit, plan.planId);
-  };
-  const moduleJob = (config: EngineChoice | null, hudOwnership?: HudOwnership): CompLockJob => ({
-    load: () => previewComplockInstall({ ...moduleRequest(edits, config), ...(hudOwnership && { hudOwnership }) }),
-    exact: config && config.safetyShield !== false
-      ? (plan, hud) => moduleJob(exactChoice(config, plan.heldBack), hud) : undefined,
-    after: () => {
-      if (config) remember(config);
-      discard();
-    },
-  });
-  const actionableSkipped = preview.current?.heldBack.filter(canAllow).length ?? 0;
-  const submit = async (action: 'review' | 'apply' | 'enable'): Promise<PerformanceApplyResult> => {
-    if (busy || status.canRestoreBackup) return 'failed';
-    const direct = action !== 'review';
-    if (editingModules && setup?.externallyManaged) {
-      if (complock.recovery) {
-        selectTab('complock');
-        return 'failed';
-      }
-      return complock.prepare({ load: adoptComplockInstall });
-    }
-    if (editingModules) return complock.prepare(moduleJob(action === 'enable' ? choice : engine), direct);
-    return engineReview.prepare(choice, direct ? commit : undefined);
-  };
-  const repair = () => {
-    close();
-    const layers = { ...current.layers };
-    if (layers['textures-memory']) delete layers['textures-memory'];
-    const request = { ...current, safetyShield: true, allowDisplayOverrides: false, layers, allowedKeys: [] };
-    setEngine(request);
-    void engineReview.prepare(request);
-  };
-  const loadShared = (result: PerformanceSetupImport) => {
-    const draft = importedDraft(result);
-    setEngine(draft.engine);
-    setEdits(draft.edits);
-    const customized = Object.keys(draft.engine?.layers ?? {}).length || Object.keys(draft.engine?.pinnedUpdates ?? {}).length;
-    setView(draft.engine ? customized ? 'custom' : 'community' : undefined);
-    selectTab(draft.engine ? 'setup' : 'complock');
-    close();
+  const disabled = !!status.canRestoreBackup || status.state === 'error';
+  const busy = data.busy || review.busy;
+  const rollback = setup?.rollbackHistoryId === (history[0]?.id ?? null) && setup.rollbackId;
+  const undo = rollback ? () => void review.rollback(rollback) : history[0]?.canUndo ? () => void actions.undo() : undefined;
+  const showSettings = (cloth = false) => {
+    setOpen(true);
+    setFocus({ selector: cloth && status.pinnedConvars?.cloth_update?.enabled
+      ? '[data-convar-pin="cloth_update"] input' : cloth
+        ? '[data-layer="particles-physics"] input' : '#settings-performance-layers' });
   };
   const goToFinding = (item: PerformanceDiagnostic) => {
-    close();
-    if (item.action === 'inspect-overlap') selectTab('complock', item.componentId);
-    else if (item.action === 'review-companion') {
+    if (item.action === 'inspect-overlap' && item.componentId) {
+      navigate('/settings/performance?tab=complock&module=' + encodeURIComponent(item.componentId));
+    } else if (item.action === 'review-companion') {
       useAppStore.getState().setBrowseUi({
         section: 'Mod', search: t('performance.check.lightFix'), submitter: undefined,
-        heroCategoryId: 'all', categoryId: 'all', onlyNsfw: false,
+        heroCategoryId: 'all', onlyNsfw: false,
       });
       navigate('/browse');
-    }
-    else if (item.action === 'review-setting') setDialog('shield');
-    else {
-      selectTab('setup');
-      setView('custom');
-    }
+    } else showSettings();
   };
-  // Compare against this release's own defaults. Switching authors alone isn't a gameplay edit.
-  const gameplayChanged = engine &&
-    engine.optIns.join() !== choosePreset(preset, settings, status, engine.version).optIns.join();
-  const summary = [
-    engine && (engine.version === preset.version ? preset.name
-      : t('performance.plan.release', { name: preset.name, version: engine.version })),
-    engine && engine.safetyShield === false && t('performance.shield.off'),
-    engine?.allowDisplayOverrides && t('performance.hub.displayOverrides'),
-    engine && Object.values(engine.layers ?? {}).includes(false) && t('performance.hub.disabledLayers', {
-      count: Object.values(engine.layers ?? {}).filter(value => !value).length,
-    }),
-    engine?.pinnedUpdates && !!Object.keys(engine.pinnedUpdates).length &&
-      t('performance.hub.changedPins', { count: Object.keys(engine.pinnedUpdates).length }),
-    engine?.safetyShield !== false && !!engine?.allowedKeys?.length && t('performance.hub.exceptions', { count: engine.allowedKeys.length }),
-    gameplayChanged &&
-      (engine.optIns.length ? t('performance.hub.gameplay', { count: engine.optIns.length }) : t('performance.hub.gameplayOff')),
-    ...Object.keys(edits).map(id => {
-      const name = componentName(t, id, catalog, setup);
-      return edits[id] ? name : t('performance.hub.disable', { name });
-    }),
-  ].filter(Boolean).join(t('performance.hub.separator'));
-
+  const applyShared = (result: PerformanceSetupImport) => {
+    const { selections, engine } = importedSetup(result);
+    if (!selections.length) {
+      if (engine) void actions.change(() => engine, 'share');
+      return;
+    }
+    void review.prepare({
+      load: () => previewComplockInstall({ selections, ...(engine && { performance: engine }) }),
+      after: engine ? () => actions.remember(engine) : undefined,
+    }, true);
+  };
+  const reviewUpdate = () => {
+    void upstream.open(choice).then(() => setFocus({ selector: '[data-attention="upstream"] button' }));
+  };
+  const manualUpdate = advanced && upstream.manual;
+  const updateNotice = !disabled && <UpstreamNotice upstream={upstream} disabled={busy} onReview={reviewUpdate}
+    onUpdate={plan => {
+      upstream.close();
+      void actions.update(async () => plan ?? (await upstream.load(choice))?.preview, choice);
+    }} />;
   return (
-    <section aria-label={t('performance.hub.title')} data-performance-hub="" className="max-w-5xl space-y-3 text-sm text-text-primary">
-      <PerformanceStatus hardware={hardware} status={status} label={active?.name ?? preset.name}
-        applied={applied} busy={busy}
-        onToggle={enabled => enabled ? submit('enable') : void run(removePerformanceConfig)}
-        undo={canUndo ? undo : undefined} />
-      <ConfigNotices status={status} disabled={busy || pending} onRun={action => void run(action)} />
-      {upstream.available && (
-        <Attention name="upstream" actions={
-          <Button variant="update" size="sm" disabled={busy || !canReviewUpdate} onClick={reviewUpdate}>
-            {t('performance.update')}
-          </Button>
-        }>{t(editingModules ? 'performance.hub.finishModules' : 'performance.notice.update')}</Attention>
-      )}
-      {paused.length > 0 && (
-        <Attention warning name="patch" actions={<PatchGuardActions ids={paused} disabled={busy} review={complock} />}>
-          <PatchGuardMessage ids={paused} activeModules={activeModules} />
-        </Attention>
-      )}
-      <SegmentedControl<Section> variant="underline" panelId="performance-section"
-        label={t('performance.hub.sections')} value={tab} onChange={value => selectTab(value)}
-        options={[
-          { value: 'setup', label: <>{t('performance.hub.setup')}{paused.length > 0 && (
-            <span data-paused-count="" className="rounded-full bg-hl/10 px-1.5 text-2xs tabular-nums">{paused.length}</span>
-          )}</> },
-          { value: 'history', label: t('performance.hub.tools') },
-        ]} />
-      <div role="tabpanel" id="performance-section" aria-labelledby={`performance-section-tab-${tab}`}
-        className="[&_button]:scroll-mb-28 [&_input]:scroll-mb-28 [&_select]:scroll-mb-28 [&_a]:scroll-mb-28 [&_figure]:scroll-mb-28 [&_li]:scroll-mb-28">
-        {tab === 'setup' ? (
-          <div className="@container space-y-8" data-performance-view="setup">
-            <section id="settings-performance-fps" tabIndex={-1} aria-labelledby="performance-fps-title" className="space-y-2">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <h3 id="performance-fps-title" className="text-base font-medium">{t('performance.hub.fps')}</h3>
-                {!advanced && !featured && <span className="rounded-sm bg-hl/5 px-2 py-1 text-xs text-text-secondary">
-                  {preset.name}
-                </span>}
-                <Button data-performance-presets="" variant="ghost" size="sm" className="ml-auto"
-                  aria-controls="performance-presets" aria-expanded={advanced}
-                  onClick={() => { dismiss(); setView(advanced ? 'featured' : 'community'); }}>
-                  {t('performance.hub.allPresets')}
-                  <ChevronDown aria-hidden className={`size-4 ${advanced ? 'rotate-180' : ''}`} />
-                </Button>
+    <div className="space-y-6" data-performance-hub="">
+      <Card title={t('performance.presetsLabel')} description={t('performance.description')} accentEdge="none"
+        contentClassName="p-0!" action={
+          <div className="flex items-center gap-2" data-performance-status={active ? 'active' : 'inactive'}>
+            {data.busy && <Loader2 aria-hidden className="size-3.5 text-text-secondary motion-safe:animate-spin" />}
+            <Toggle checked={active} aria-label={t('performance.presetsLabel')} label={t(active ? 'performance.on' : 'performance.off')}
+              disabled={disabled} className={`${tuningSwitch} flex-row-reverse items-center!`}
+              onChange={on => on ? void actions.pick(preset) : void actions.remove()} />
+          </div>
+        }>
+        <ConfigNotices status={status} disabled={busy} onRetry={() => void refresh()} onRun={action => void run(action)} />
+        {!disabled && <>
+          {!manualUpdate && updateNotice}
+          <VideoNotice status={status} disabled={busy} onReapply={() => void actions.change(base => base)} />
+          <SetupDiagnostics items={data.diagnostics} onReview={goToFinding} inspect={data.inspect} searching={target === 'diagnostics'} />
+        </>}
+        <PresetGrid presets={presets} selected={preset.id} active={active} disabled={disabled} pending={data.pending.map(job => job.key)}
+          onPick={actions.pick} />
+        <PCAdaptation choice={choice} plan={verified?.presetId === choice.presetId ? preview.current : undefined}
+          disabled={disabled} onChange={actions.change} />
+        <div className="border-t border-hl/5">
+          <button type="button" data-performance-advanced="" aria-expanded={advanced} aria-controls="performance-advanced"
+            id="settings-performance-tools" onClick={() => setOpen(!advanced)}
+            className={`${quietFocus} flex w-full cursor-pointer items-center gap-2 px-5 py-3 text-left text-sm text-text-secondary hover:bg-hl/5 hover:text-text-primary focus-visible:ring-inset`}>
+            <ChevronRight aria-hidden className={`size-4 ${advanced ? 'rotate-90' : ''}`} />{t('performance.advanced')}
+          </button>
+          <div id="performance-advanced" hidden={!advanced} className="@container">
+            {advanced && <>
+              <div className="space-y-3 px-5 pb-4">
+                <Hardware hardware={data.hardware} />
+                <PresetOptions choice={choice} status={status} preset={preset} release={release} upstream={upstream}
+                  onPick={actions.pick} onChange={actions.change} onReview={reviewUpdate} disabled={disabled} />
               </div>
-              <div id="performance-presets" className="space-y-3" data-start={presetView}>
-                {advanced && <div className="flex flex-wrap items-center gap-3">
-                  <SegmentedControl<'community' | 'custom'> variant="joined" size="sm" className={joined}
-                    label={t('performance.hub.fps')} value={presetView} onChange={value => { dismiss(); setView(value); }}
-                    options={[
-                      { value: 'community', label: t('performance.hub.community') },
-                      { value: 'custom', label: t('performance.hub.custom') },
-                    ]} />
-                  {presetView === 'custom' && <span className="text-xs text-text-secondary">
-                    {t('performance.hub.editing', { name: preset.name })}
-                  </span>}
-                </div>}
-                {presetView === 'featured' && <FeaturedPresets presets={presets} selected={preset.id}
-                  active={active?.id} disabled={busy} onPick={selectPreset} />}
-                {presetView === 'community' && <CommunityPresets presets={presets} preset={preset} choice={choice}
-                  release={release} status={status} disabled={busy} latest={canReviewUpdate ? upstream.latest : null}
-                  tracking={upstream.tracking} onTrack={upstream.setTracking}
-                  onCheck={() => void upstream.check()} onReview={reviewUpdate} onChange={setEngine} onExactChange={changeExact}
-                  tuningBusy={preview.busy} onPick={selectPreset} onComplock={() => selectTab('complock', 'gameinfo')} />}
-                {presetView === 'custom' && <CustomLayers choice={choice} preview={preview} release={release} status={status}
-                  draft={!!engine} disabled={busy} onChange={setEngine} />}
-              </div>
-            </section>
-            <ComplockTab key={openModules || focused ? key : 'inline'} review={complock} focused={focused} scrollToSection={openModules}
-              disabled={busy} edits={edits} setEdits={setEdits} vram={hardware?.gpu.vramMB} onChanged={() => void refresh()} />
+              {manualUpdate && updateNotice}
+              {!upstream.available && !disabled && <MaintenanceNotice status={status} disabled={busy}
+                onReapply={() => void actions.change(base => base)} />}
+              <CustomLayers choice={choice} status={status} release={release} preview={preview} disabled={disabled}
+                onChange={actions.change} />
+              <ShareSetup revision={data.revision} label={actions.label} onApply={applyShared} disabled={busy || disabled} />
+              {undo && <SessionNotice latest={history[0]} status={status} disabled={busy} undo={undo} />}
+              <PerformanceHistory entries={history} disabled={busy} undo={undo} label={actions.label}
+                onRun={action => void run(action)} onLaunch={() => void data.launch()} onRefresh={() => void refresh()} />
+              <PresetSource preset={preset} release={release} />
+            </>}
           </div>
-        ) : (
-          <div className="space-y-4" data-performance-view="history">
-            <SetupTools disabled={busy} blocked={!!status.canRestoreBackup} onOpen={setDialog}
-              exact={choice.safetyShield === false} skipped={actionableSkipped} review={complock} />
-            <MaintenanceNotices status={status} disabled={busy || pending} onReapply={() => submit('review')} />
-            <SessionNotice latest={history[0]} status={status} disabled={busy || pending} undo={undo} />
-            <PerformanceHistory entries={history} disabled={busy} undo={canUndo ? undo : undefined}
-              onRun={action => void run(action)} onLaunch={() => void data.launch()} label={label} onRefresh={() => void refresh()} />
-          </div>
-        )}
-      </div>
-      {pending ? <PendingChanges summary={summary} busy={busy} canApply={!busy && !status.canRestoreBackup}
-        exact={engine?.safetyShield === false} offerExact={!!engine && actionableSkipped > 0}
-        onExactChange={changeExact} discard={discard} submit={submit} />
-        : tab === 'setup' && !applied && !status.canRestoreBackup && (status.state === 'not-applied' || status.state === 'applied') && (
-          <div className={`${panel} @container sticky bottom-0 z-30 flex items-center justify-between gap-3 px-4 py-2 [anchor-name:--sticky-page-actions]`}>
-            <span className="hidden text-xs text-text-secondary @min-[32rem]:inline">{t('performance.hub.protected')}</span>
-            <Button data-guided-apply="" className="ml-auto w-full @min-[32rem]:w-auto" disabled={busy} onClick={() => submit('apply')}>
-              {t('performance.hub.turnOn', { name: preset.name })}
-            </Button>
-          </div>
-        )}
-      {engineReview.review && <PerformancePlanReviewModal preview={engineReview.review} label={label(engineReview.review.request.presetId)}
-        loading={engineReview.busy} busy={data.busy} onClose={engineReview.close} onCommit={commit}
-        onPreview={request => void engineReview.prepare(request)} onExact={applyExact} />}
-      {dialog === 'shield' && <TuningFilterModal choice={choice} preview={preview} onClose={close}
-        onStage={setEngine} onExactChange={changeExact}
-        repair={status.needsSafetyReview && !pending ? repair : undefined} />}
-      {dialog === 'diagnostics' && <SetupDiagnosticsModal onClose={close} onReview={goToFinding} />}
-      {dialog === 'share' && <PerformanceShareModal onClose={close} onLoad={loadShared} label={label} pending={pending} />}
-      {upstream.review && <UpstreamDiffModal diff={upstream.review} busy={data.busy} onClose={upstream.close}
-        onCommit={plan => void commit(plan, choice)}
-        onExact={plan => applyExact(plan, { ...choice, version: plan.version, allowedKeys: [], allowDisplayOverrides: false })} />}
-      {complock.dialog}
-    </section>
+        </div>
+      </Card>
+      <ComplockCard key={key} review={review} focused={focused} showCatalog={target === 'import' || target === 'complock'}
+        scrollToSection={!target && params.get('tab') === 'complock'} vram={data.hardware?.gpu.vramMB}
+        onFixCloth={clothConflict === data.revision ? () => showSettings(true) : undefined} />
+      {review.dialog}
+    </div>
   );
 }

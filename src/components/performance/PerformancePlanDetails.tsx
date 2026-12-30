@@ -1,14 +1,13 @@
 import { useTranslation } from 'react-i18next';
 import type { HeldBackEntry, PerformanceLayer, PerformancePlanPreview } from '../../types/performance';
-import { ChevronDown } from 'lucide-react';
 import { Disclosure, ValueRow } from './PerformanceUI';
-import { checkbox, modalDescription, modalDisclosures, modalHeading, modalWell, quietFocus, valueBadge, valueTable } from './performanceStyles';
+import { checkbox, modalDescription, modalDisclosures, modalHeading, modalWell, valueBadge, valueTable } from './performanceStyles';
 import { canAllow } from '../../lib/performanceSelection';
 
-type Exceptions = { allowed: string[]; onChange: (allowed: string[]) => void; busy?: boolean };
+type Exceptions = { allowed: string[]; onChange: (id: string, on: boolean) => void; busy?: boolean };
 
-export function HeldBackList({ entries, exceptions, released = [], compact = true }: {
-  entries: HeldBackEntry[]; exceptions?: Exceptions; released?: string[]; compact?: boolean;
+export function HeldBackList({ entries, exceptions, released = [] }: {
+  entries: HeldBackEntry[]; exceptions?: Exceptions; released?: string[];
 }) {
   const { t } = useTranslation();
   const choice = (id: string) => {
@@ -19,17 +18,16 @@ export function HeldBackList({ entries, exceptions, released = [], compact = tru
       <label className="flex shrink-0 cursor-pointer items-center gap-2 rounded-sm px-2 py-1.5 text-text-primary hover:bg-hl/5">
         <input type="checkbox" className={checkbox} disabled={busy} checked={checked}
           aria-label={t('performance.plan.allowKey', { key: id })}
-          onChange={event => onChange(event.target.checked ? [...allowed, id] : allowed.filter(key => key !== id))} />
+          onChange={event => onChange(id, event.target.checked)} />
         {t(checked ? 'performance.plan.allowed' : 'performance.plan.allow')}
       </label>
     );
   };
-  const row = `flex items-center justify-between gap-4 px-4 ${compact ? 'py-2' : 'py-3'}`;
   const setting = `${valueBadge} mt-1 block w-fit max-w-full font-mono break-all`;
   return (
     <ul className="divide-y divide-border/60 text-xs">
       {entries.map((item, index) => (
-        <li key={item.id + index} className={row}>
+        <li key={item.id + index} className="flex items-center justify-between gap-4 px-4 py-2">
           <div className="min-w-0">
             <p className={modalHeading}>{t(`performance.guardrail.${item.reason}`)}</p>
             <code className={setting}>
@@ -40,7 +38,7 @@ export function HeldBackList({ entries, exceptions, released = [], compact = tru
         </li>
       ))}
       {released.map(id => (
-        <li key={id} className={row}>
+        <li key={id} className="flex items-center justify-between gap-4 px-4 py-2">
           <code className={`${valueBadge} min-w-0 font-mono break-all`}>{id}</code>
           {choice(id)}
         </li>
@@ -49,9 +47,7 @@ export function HeldBackList({ entries, exceptions, released = [], compact = tru
   );
 }
 
-export function TuningList({ entries, exceptions, review = false }: {
-  entries: HeldBackEntry[]; exceptions?: Exceptions; review?: boolean;
-}) {
+function TuningList({ entries }: { entries: HeldBackEntry[] }) {
   const { t } = useTranslation();
   const actionable: HeldBackEntry[] = [];
   const otherPlatform: HeldBackEntry[] = [];
@@ -61,37 +57,16 @@ export function TuningList({ entries, exceptions, review = false }: {
     else if (['platform', 'renderer', 'vendor'].includes(item.reason)) otherPlatform.push(item);
     else unchanged.push(item);
   }
-  // A previous exception can become inapplicable after a GPU or renderer change.
-  const skipped = new Set(entries.map(item => item.id.toLowerCase()));
-  const released = exceptions?.allowed.filter(id => !skipped.has(id.toLowerCase())) ?? [];
-  const choices = <HeldBackList entries={actionable} exceptions={exceptions} released={released} compact={review} />;
-  const disclosure = (items: HeldBackEntry[], name: 'other' | 'unchanged') => items.length > 0 && (
-    <details data-tuning-group={name} className={review ? 'group' : `group ${modalWell}`}>
-      <summary className={`${quietFocus} flex cursor-pointer list-none items-center gap-2 py-3 text-xs text-text-secondary hover:text-text-primary focus-visible:ring-inset ${review ? '' : 'px-4'}`}>
-        <ChevronDown aria-hidden className="size-4 shrink-0 -rotate-90 group-open:rotate-0" />
-        {t(`performance.shield.${name}`, { count: items.length })}
-      </summary>
-      <div className="border-t border-border/60 bg-bg-sunken/50">
-        <HeldBackList entries={items} />
-      </div>
-    </details>
+  const group = (items: HeldBackEntry[], key: string) => items.length > 0 && (
+    <Disclosure title={t(key, { count: items.length })}>
+      <div className="rounded-sm bg-bg-sunken/50"><HeldBackList entries={items} /></div>
+    </Disclosure>
   );
   return (
     <>
-      {(actionable.length > 0 || released.length > 0) && (review ? (
-        <Disclosure title={actionable.length ? t('performance.plan.held', { count: actionable.length }) : t('performance.shield.title')}>
-          <div className="rounded-sm bg-bg-sunken/50">{choices}</div>
-        </Disclosure>
-      ) : (
-        <div className={`${modalWell} divide-y divide-border/60`}>
-          {actionable.length > 0 && <h3 className="px-4 py-3 text-xs text-text-secondary">
-            {t('performance.shield.count', { count: actionable.length })}
-          </h3>}
-          {choices}
-        </div>
-      ))}
-      {disclosure(unchanged, 'unchanged')}
-      {disclosure(otherPlatform, 'other')}
+      {group(actionable, 'performance.plan.held')}
+      {group(unchanged, 'performance.shield.unchanged')}
+      {group(otherPlatform, 'performance.shield.other')}
     </>
   );
 }
@@ -148,9 +123,8 @@ function SourceConflicts({ plan }: { plan: PerformancePlanPreview }) {
   );
 }
 
-export default function PerformancePlanDetails({ plan, exceptions, engine = false, riskHighlights }: {
+export default function PerformancePlanDetails({ plan, engine = false, riskHighlights }: {
   plan: PerformancePlanPreview;
-  exceptions?: Exceptions;
   engine?: boolean;
   riskHighlights?: HeldBackEntry[];
 }) {
@@ -185,7 +159,7 @@ export default function PerformancePlanDetails({ plan, exceptions, engine = fals
             <ChangeGroups plan={plan} />
           </Disclosure>
         )}
-        <TuningList entries={heldBack} exceptions={exceptions} review />
+        <TuningList entries={heldBack} />
         {conflicts.length > 0 && (
           <Disclosure title={t('performance.plan.conflicts')} meta={conflicts.length}>
             <SourceConflicts plan={plan} />

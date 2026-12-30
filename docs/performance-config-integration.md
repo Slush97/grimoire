@@ -228,22 +228,27 @@ This also handles authors reusing a version label for a different commit.
 The bundled-only option keeps offline reviews independent of the update cache.
 Clean FPS never checks a remote feed.
 
-Setup keeps the FPS preset, custom layers and CompLock selections in one local draft.
-The four featured cards use the same preset IDs as **All presets & custom**.
-The latter also exposes version selection, tracking and the layer editor.
-The exact author option changes the draft until the player chooses **Apply**.
-**Tools** holds the PC tuning filter and optional review of an existing config.
+The Performance config card shows all nine bundled presets. Selecting a preset
+enables it immediately. The master switch enables the saved choice or Clean
+FPS with hardware adaptation on, and removing the preset keeps CompLock
+modules active. Each engine edit reads the last verified state at the head
+of a per-installation queue. A background preview supplies counts only.
+**Advanced** contains release tracking, video options, layer controls, pins,
+the editor, setup codes, Recovery, Patch Guard and recent history.
 
-**Check my setup** ignores unchanged ConVars from the first-edit
+Grimoire runs local diagnostics on load and after changes. Actionable findings
+appear inline with source-specific instructions. **Check my setup** in
+Settings search also shows informational findings. The check ignores unchanged ConVars from the first-edit
 `gameinfo.gi.grimoire-bak` snapshot, falling back to `gameinfo.gi.grimoire-backup`.
 It also recognizes Valve's stock defaults, including newer timing values than
 the pinned generator fixture. Both checks apply to `gameinfo.gi` only.
 Explicit `autoexec.cfg` and launch overrides still appear in the diagnostic.
 
 `getPerformanceUpstreamDiff(presetId, bundledOnly, draft?)` can carry the
-draft's layers, opt-ins and pins into a review with PC tuning on. It resets display
-consent, per-key exceptions and texture-cut consent. A draft with module
-edits uses the combined CompLock review instead. `replaceLayers` clears old
+current layers, opt-ins and pins into an inline update review with PC tuning
+on. It resets display consent, per-key exceptions and texture-cut consent.
+A setup code that also changes modules commits a combined CompLock plan.
+`replaceLayers` clears old
 layer choices before applying the requested ones. The renderer groups
 changes by the planner's `operationLayers` and displays any `blockers`
 before enabling commit. The main process also enforces the No Cloth
@@ -278,11 +283,13 @@ settings. A stale ID fails without committing. Legacy apply uses the same
 planner. `policyWithheld` and disabled-layer omissions are recorded
 separately from user omissions in `overridesByPreset`.
 
-The Auto-tuned count includes only settings with an Allow control in the
-current draft. Exact author config sets `safetyShield: false` and adds the
-available hardware exceptions. It keeps the platform, renderer, display
-and hard limits in force. From a review, `previewExactPerformancePlan(planId)`
-verifies the original source and draft before issuing a fresh plan ID.
+**See skipped** counts only settings that have an **Allow** control. Each
+exception applies immediately. Turning **Adapt config to this PC** off
+previews the current source and passes its plan ID to
+`previewExactPerformancePlan(planId)`. Main verifies that source again,
+sets `safetyShield: false` and adds eligible hardware exceptions before
+issuing a fresh plan ID. Platform, renderer, display and hard limits still
+apply. Turning adaptation on clears author exceptions.
 An engine write returns a `changeId` for the Undo toast. Passing that ID
 to `undoLastPerformanceChange` prevents an old toast undoing a later edit.
 

@@ -147,6 +147,41 @@ describe('CompLock mixed library transactions', () => {
         expect((await setup()).installed.map(c => c.componentId)).toEqual(['soundcap']);
     });
 
+    it('binds removal Undo to the history record and leaves independently installed modules in place', async () => {
+        await install('soundcap');
+        const previous = applyPerformanceConfig(h.root, { presetId: 'grimoire-clean' });
+        const removed = removePerformanceConfig(h.root);
+        expect(removed.changeId).toBeTruthy();
+        expect(removed.changeId).toBe(getPerformanceHistory(h.root)[0].id);
+        expect(undoLastPerformanceChange(h.root, previous.changeId).state).toBe('error');
+        expect(undoLastPerformanceChange(h.root, removed.changeId).appliedPresetId).toBe('grimoire-clean');
+        expect((await component('soundcap')).enabled).toBe(true);
+    });
+
+    it.each(['soundcap', 'cloth', 'gameinfo'])('persists both directions of an offline %s toggle with a fresh Undo', async id => {
+        const first = await install(id);
+        const original = await component(id);
+        const enabledConfig = read();
+        const disabled = await setComplockEnabled(h.root, id, false);
+        expect(disabled.rollbackId).toBeTruthy();
+        expect(disabled.rollbackId).not.toBe(first.rollbackId);
+        expect((await setup()).rollbackId).toBe(disabled.rollbackId);
+        expect(disabled.rollbackHistoryId).toBe(getPerformanceHistory(h.root)[0]?.id ?? null);
+        await expect(rollbackComplockUpdate(h.root, first.rollbackId)).rejects.toThrow('COMPLOCK_ROLLBACK_STALE');
+        await rollbackComplockUpdate(h.root, disabled.rollbackId);
+        expect(await component(id)).toMatchObject({ enabled: true, variantId: original.variantId, catalogRevision: original.catalogRevision });
+        expect(read()).toBe(enabledConfig);
+        const off = await setComplockEnabled(h.root, id, false);
+        const disabledConfig = read();
+        const on = await setComplockEnabled(h.root, id, true);
+        expect(on.rollbackId).toBeTruthy();
+        expect(on.rollbackId).not.toBe(off.rollbackId);
+        expect(on.installed[0]).toMatchObject({ enabled: true, variantId: original.variantId, catalogRevision: original.catalogRevision });
+        await rollbackComplockUpdate(h.root, on.rollbackId);
+        expect(await component(id)).toMatchObject({ enabled: false, wantedEnabled: false, variantId: original.variantId });
+        expect(read()).toBe(disabledConfig);
+    });
+
     it('never restores an old hard-blocked engine override with a combined Undo', async () => {
         expect(applyPerformanceConfig(h.root, { presetId: 'grimoire-clean' }).state).toBe('applied');
         const old = read().replace(/(MinStreamingPoolSizeMB\s+"\d+".*)/,
@@ -823,6 +858,44 @@ describe('CompLock mixed library transactions', () => {
         await resolveHudOwnership(h.root, fixture.client, 'keep-existing');
         await resolveHudOwnership(h.root, fixture.client, 'switch-to-complock');
         expect(await component('hud')).toMatchObject({ variantId: 'hidden', enabled: true });
+    });
+
+    it('previews a disabled HUD offline, retaining its pinned revision through consent, cancellation and Undo', async () => {
+        fixture.state.feed = fixtureFeed(2, 1, undefined, '$.Msg("hello");');
+        fixture.state.now += 24 * 60 * 60_000;
+        putMod('pak02_dir.vpk', vpk({ [layout]: '<root>QOL</root>' }), 'QOL Lock');
+        const first = await review([{ componentId: 'hud', variantId: 'hidden' }]);
+        await commit(await chooseComplockHud(h.root, first.id, 'switch-to-complock'));
+        await pinComplockRevision(h.root, 'hud', true);
+        const disabled = await setComplockEnabled(h.root, 'hud', false);
+        const enabledNames = async () => (await mods()).filter(m => m.enabled).map(m => getModMetadata(m.metaKey)?.modName);
+        expect(await enabledNames()).toEqual(['QOL Lock']);
+        await rollbackComplockUpdate(h.root, disabled.rollbackId);
+        expect((await setup()).canRestoreHud).toBe(true);
+        await setComplockEnabled(h.root, 'hud', false);
+        const previous = await component('hud');
+        h.trusted.clear();
+        deploy(previous.catalogRevision + 1, 2);
+        const requests = fixture.state.requests.length;
+        const enable = () => previewComplockInstall(h.root, fixture.client, { installedOnly: true, selections: select('hud') });
+        const conflict = await enable();
+        expect(conflict.blockers).toContain('COMPLOCK_HUD_CHOICE');
+        expect(conflict.compatibility).toContainEqual(expect.objectContaining({ name: 'QOL Lock', kind: 'coupled-hud' }));
+        const proposal = await chooseComplockHud(h.root, conflict.id, 'switch-to-complock');
+        expect(proposal.safety[0].trusted).toBe(false);
+        expect(await enabledNames()).toEqual(['QOL Lock']);
+        cancelComplockPlan(proposal.id);
+        await expect(commitComplockPlan(h.root, proposal.id)).rejects.toThrow('COMPLOCK_STALE');
+        expect(await enabledNames()).toEqual(['QOL Lock']);
+        const confirmed = await chooseComplockHud(h.root, (await enable()).id, 'switch-to-complock');
+        const result = await commit(confirmed);
+        expect(await component('hud')).toMatchObject({
+            enabled: true, variantId: 'hidden', pinnedRevision: previous.catalogRevision,
+            catalogRevision: previous.catalogRevision, installedByteSha256: previous.installedByteSha256,
+        });
+        expect(fixture.state.requests).toHaveLength(requests);
+        await rollbackComplockUpdate(h.root, result.rollbackId);
+        expect(await enabledNames()).toEqual(['QOL Lock']);
     });
 
     it('distinguishes identical, unsupported, unknown and changed resources', async () => {

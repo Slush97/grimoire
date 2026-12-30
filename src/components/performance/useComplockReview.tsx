@@ -1,42 +1,42 @@
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
-  adoptComplockInstall, archiveExternalComplockLedger, cancelComplockPlan, chooseComplockHud, commitComplockPlan, previewComplockUpdates,
-  importComplockPackZip, rollbackComplockUpdate,
-  updateAndRestorePatchPausedModules, updateComplockComponents,
+  adoptComplockInstall, archiveExternalComplockLedger, cancelComplockPlan, chooseComplockHud, commitComplockPlan,
+  importComplockPackZip, previewComplockInstall, previewComplockUpdates, resolveHudOwnership, rollbackComplockUpdate,
+  setComplockEnabled, updateAndRestorePatchPausedModules, updateComplockComponents,
 } from '../../lib/api';
 import { getInstallationScope } from '../../lib/appSettings';
+import { performanceScope, queuePerformanceWrite } from '../../lib/performanceWrites';
+import { showToast } from '../../stores/toastStore';
 import { useAppStore } from '../../stores/appStore';
 import { useComplockStore } from '../../stores/complockStore';
 import { useGameinfoStore } from '../../stores/gameinfoStore';
 import { useModUpdatesStore } from '../../stores/modUpdatesStore';
-import type { PerformanceApplyResult } from '../../stores/performanceDraftStore';
-import type { CompLockPreview, CompLockSetup, HudOwnership } from '../../types/complock';
-import type { PerformancePlanPreview } from '../../types/performance';
-import { approvedFiles } from './performanceDraft';
+import type { CompLockPreview, CompLockSelection, CompLockSetup, ModCompatibilityFinding } from '../../types/complock';
+import { approvedFiles, reviewBlocked } from './performanceChoices';
 import { componentName, complockIssue, selectedVariantName } from './complockMessages';
-import HudOwnershipModal from './HudOwnershipModal';
-import ComplockReviewModal from './ComplockReviewModal';
+import ComplockConfirmModal from './ComplockConfirmModal';
 import { usePerformanceToast } from './usePerformanceToast';
 
-type Load = () => Promise<CompLockPreview | null>;
-export interface CompLockJob {
-  load: Load;
-  after?: () => void;
-  kind?: 'update' | 'restore';
+interface CompLockJob {
+  load: () => Promise<CompLockPreview | CompLockSetup | null>;
+  after?: () => Promise<void>;
+  kind?: 'update' | 'restore' | 'import';
   emptyMessage?: string;
-  exact?: (plan: PerformancePlanPreview, hud?: HudOwnership) => CompLockJob;
+  message?: string;
+  componentId?: string;
+  selection?: CompLockSelection | null;
 }
 
-interface Review {
+interface Decision {
   preview: CompLockPreview;
-  job: CompLockJob;
-  direct: boolean;
-  hud?: HudOwnership;
+  switching: ModCompatibilityFinding[];
+  update: boolean;
+  resolve: (fingerprints: string[] | null) => void;
 }
 
-function discard(id: string) {
-  void cancelComplockPlan(id).catch(() => { /* A consumed or expired token is already gone. */ });
+async function discard(id: string) {
+  await cancelComplockPlan(id).catch(() => { /* Already consumed or expired. */ });
 }
 
 export async function refreshAfterComplock(setup: CompLockSetup) {
@@ -48,183 +48,164 @@ export async function refreshAfterComplock(setup: CompLockSetup) {
   await useComplockStore.getState().refreshSetup();
 }
 
-/** One owner per pending token. Close, navigation and late async results all
- * release staged files. Only an exact-config retry can reuse explicitly
- * approved fingerprints, and only if the files still match. */
-export function useComplockReview(onChanged?: () => void, onRecovery?: () => void) {
+export function useComplockReview(onChanged?: () => void | Promise<void>, onClothConflict?: () => void) {
   const { t } = useTranslation();
   const toast = usePerformanceToast();
-  const [review, setReview] = useState<Review>();
-  const [running, setRunning] = useState(false);
+  const [decision, setDecision] = useState<Decision>();
+  const [publishing, setPublishing] = useState(false);
+  const [pending, setPending] = useState<CompLockJob[]>([]);
   const [failedLedger, setFailedLedger] = useState<string>();
-  const sequence = useRef(0);
-  const pendingId = useRef<string | null>(null);
+  const cancel = useRef<(() => void) | null>(null);
+  const lifetime = useRef(0);
   const scope = useAppStore(state => getInstallationScope(state.settings));
-  const [reviewScope, setReviewScope] = useState(scope);
   const updating = useModUpdatesStore(state => state.state.updatingComplockIds);
   const catalog = useComplockStore(s => s.catalog);
   const setup = useComplockStore(s => s.setup);
   const ledger = setup?.externalLedger;
-  const recovery = ledger && (ledger.state !== 'ready' || ledger.token === failedLedger) ? ledger : undefined;
-  const busy = running || updating !== undefined;
-
-  // The Installed page and patch banner can survive an installation switch.
-  // Remove the old dialog immediately, then release its token in cleanup.
-  if (scope !== reviewScope) {
-    setReviewScope(scope);
-    setRunning(false);
-    setReview(undefined);
-    setFailedLedger(undefined);
-  }
+  const recovery = ledger && (ledger.state === 'changed' || ledger.state === 'unrecognized' ||
+    ledger.token === failedLedger) ? ledger : undefined;
+  const busy = pending.length > 0 || updating !== undefined;
+  const current = () => scope === performanceScope();
 
   useEffect(() => {
-    const pending = sequence;
+    const generation = lifetime;
     return () => {
-      pending.current++;
-      if (pendingId.current) discard(pendingId.current);
-      pendingId.current = null;
+      generation.current++;
+      cancel.current?.();
+      cancel.current = null;
     };
   }, [scope]);
 
-  const close = () => {
-    sequence.current++;
-    if (pendingId.current) discard(pendingId.current);
-    pendingId.current = null;
-    setReview(undefined);
-    setRunning(false);
-  };
+  const rollback = (id: string) => prepare({
+    load: () => rollbackComplockUpdate(id), message: t('performance.history.rolledBack'),
+  }, true);
 
-  const prepare = async (job: CompLockJob, direct = false, choice?: HudOwnership,
-    approved: string[] = []): Promise<PerformanceApplyResult> => {
-    const seq = ++sequence.current;
-    const previous = pendingId.current;
-    toast.dismiss();
-    setRunning(true);
+  // An approval belongs to exactly one preview. Re-preparing a stale plan
+  // remounts the dialog and does not inherit any earlier decisions.
+  const publish = async (initial: CompLockPreview, job: CompLockJob, direct: boolean, generation: number) => {
+    let preview = initial;
+    let consumed = false;
+    const hud = (plan: CompLockPreview) => plan.compatibility.filter(item => item.kind === 'coupled-hud');
+    let switching = hud(preview);
     try {
-      const preview = choice && previous ? await chooseComplockHud(previous, choice) : await job.load();
-      if (sequence.current !== seq) {
-        if (preview) discard(preview.id);
-        return 'failed';
+      if (!current()) return;
+      if (preview.blockers.includes('COMPLOCK_HUD_CHOICE')) {
+        if (generation !== lifetime.current) return;
+        preview = await chooseComplockHud(preview.id, 'switch-to-complock');
+        if (!current()) return;
+        if (hud(preview).length) switching = hud(preview);
+        if (!switching.length) throw new Error('COMPLOCK_STALE');
       }
-      if (previous && !choice) discard(previous);
-      pendingId.current = preview?.id ?? null;
-      if (!preview) {
-        setReview(undefined);
-        if (job.emptyMessage) toast.show(job.emptyMessage);
-        return 'failed';
-      }
-      if (direct && preview.blockers.some(reason => complockIssue(reason) === 'performance.issue.external')) {
-        return prepare({ load: adoptComplockInstall });
-      }
+      if (preview.performance?.blockers?.includes('clothConflict')) throw new Error('COMPLOCK_CLOTH_CONFLICT');
       useComplockStore.setState({ overlaps: preview.compatibility });
-      const next = { preview, job, direct, hud: choice };
-      const fingerprints = approvedFiles(preview, new Set(approved));
-      if (direct && fingerprints && !preview.adoption && !preview.changes.some(change => change.action === 'adopt')) {
-        return apply(next, fingerprints);
+      const update = job.kind === 'restore' || job.kind === 'update';
+      let approved = approvedFiles(preview, new Set());
+      const adopting = preview.adoption || preview.changes.some(change => change.action === 'adopt' || change.action === 'replace');
+      if (direct && reviewBlocked(preview)) {
+        throw new Error(preview.blockers[0] ?? 'COMPLOCK_SAFETY_INCOMPLETE');
       }
-      setReview(next);
-      return 'dialog';
-    } catch (error) {
-      if (sequence.current !== seq) return 'failed';
-      close();
-      if (complockIssue(error) === 'performance.issue.external' && job.load !== adoptComplockInstall) {
-        // The preview discovered a ledger after the draft was started. Leave
-        // the draft intact while the user decides whether to adopt those files.
-        return prepare({ load: adoptComplockInstall });
+      if (!direct || !approved || switching.length || adopting) {
+        if (generation !== lifetime.current) return;
+        approved = await new Promise<string[] | null>(resolve => {
+          cancel.current = () => resolve(null);
+          setDecision({ preview, switching, update, resolve });
+        });
+        cancel.current = null;
+        if (!approved || generation !== lifetime.current || !current()) return;
+        setPublishing(true);
       }
-      if (onRecovery && complockIssue(error) === 'performance.issue.externalChanged') {
-        const revision = sequence.current;
-        await useComplockStore.getState().refreshSetup();
-        if (revision !== sequence.current) return 'failed';
-        const ledger = useComplockStore.getState().setup?.externalLedger;
-        if (ledger) {
-          setFailedLedger(ledger.token);
-          onRecovery();
-          return 'failed';
-        }
-      }
-      toast.show(t(complockIssue(error)), { tone: 'error' });
-      return 'failed';
+      if (!approved || reviewBlocked(preview)) return;
+      const token = { planId: preview.id, approvedFingerprints: approved };
+      const result = job.kind === 'restore' ? await updateAndRestorePatchPausedModules(token)
+        : job.kind === 'update' ? await updateComplockComponents(token)
+        : await commitComplockPlan(preview.id, approved);
+      consumed = true;
+      return result;
     } finally {
-      if (sequence.current === seq) setRunning(false);
+      if (!consumed) await discard(preview.id);
+      setDecision(existing => existing?.preview.id === preview.id ? undefined : existing);
+      setPublishing(false);
     }
   };
 
-  const archiveLedger = async (token: string) => {
-    if (scope !== getInstallationScope(useAppStore.getState().settings)) return;
-    setRunning(true);
+  const prepare = async (job: CompLockJob, direct = false) => {
+    const generation = lifetime.current;
+    setPending(jobs => [...jobs, job]);
     toast.dismiss();
     try {
-      const next = await archiveExternalComplockLedger(token);
-      if (scope !== getInstallationScope(useAppStore.getState().settings)) return;
-      useComplockStore.getState().changed(next);
-      setFailedLedger(undefined);
-      await useComplockStore.getState().refreshSetup();
-      toast.show(t('performance.catalog.archived'), { tone: 'success' });
-    } catch (error) {
-      await useComplockStore.getState().refreshSetup();
-      toast.show(t(complockIssue(error)), { tone: 'error' });
-    } finally { setRunning(false); }
+      await queuePerformanceWrite(scope, async () => {
+        const previous = useComplockStore.getState().setup?.rollbackId;
+        try {
+          let next: CompLockSetup | undefined;
+          for (let attempt = 0; attempt < 2; attempt++) {
+            if (!current() || (!direct && generation !== lifetime.current)) return;
+            const result = await job.load();
+            if (!result) {
+              if (job.emptyMessage && current()) toast.show(job.emptyMessage);
+              return;
+            }
+            try {
+              next = 'installed' in result ? result : await publish(result, job, direct, generation);
+              break;
+            } catch (error) {
+              if (attempt || job.kind === 'import' || !String(error).includes('COMPLOCK_STALE')) throw error;
+            }
+          }
+          if (!next || !current()) return;
+          await refreshAfterComplock(next);
+          if (!current()) return;
+          await onChanged?.();
+          if (!current()) return;
+          const id = next.rollbackId !== previous ? next.rollbackId : undefined;
+          toast.show(job.message ?? t('performance.install.success'), { tone: 'success', duration: 8000,
+            ...(id && { actionLabel: t('common.actions.undo'), onAction: () => void rollback(id) }) });
+          await job.after?.().catch(() => showToast(t('performance.hub.saveFailed'), { tone: 'warning' }));
+        } catch (error) {
+          if (!current()) return;
+          await useComplockStore.getState().refreshSetup();
+          if (!current()) return;
+          const reason = complockIssue(error);
+          const token = useComplockStore.getState().setup?.externalLedger?.token;
+          if (reason === 'performance.issue.externalChanged' && token) {
+            setFailedLedger(token);
+            return;
+          }
+          if (reason === 'performance.issue.cloth' && onClothConflict) onClothConflict();
+          else toast.show(t(reason), { tone: 'error' });
+        }
+      });
+    } finally { setPending(jobs => jobs.filter(item => item !== job)); }
   };
 
-  const rollback = async (id: string) => {
-    if (scope !== getInstallationScope(useAppStore.getState().settings)) return;
-    setRunning(true);
-    try {
-      const previous = await rollbackComplockUpdate(id);
-      if (scope !== getInstallationScope(useAppStore.getState().settings)) return;
-      await refreshAfterComplock(previous);
-      onChanged?.();
-      toast.show(t('performance.history.rolledBack'), { tone: 'success' });
-    } catch (error) {
-      toast.show(t(complockIssue(error)), { tone: 'error' });
-    } finally { setRunning(false); }
+  const change = (componentId: string, selection: CompLockSelection | null, variant = false) => {
+    const name = componentName(t, componentId, catalog, setup);
+    const message = t(!selection ? 'performance.module.turnedOff' :
+      variant ? 'performance.module.changed' : 'performance.module.turnedOn', { name });
+    return prepare({ componentId, selection, message, load: async () => {
+      const installed = useComplockStore.getState().setup?.installed.find(item =>
+        item.componentId === componentId && !item.customVariant);
+      if (installed?.externallyManaged || installed?.detected) throw new Error('COMPLOCK_EXTERNAL');
+      if (!selection) return installed?.wantedEnabled ? setComplockEnabled(componentId, false) : null;
+      if (installed && !variant) {
+        if (installed.wantedEnabled) return null;
+        if (componentId === 'hud' || installed.safetyProfile?.verdict === 'requires-trust') {
+          return previewComplockInstall({ installedOnly: true, selections: [{ componentId }] });
+        }
+        return setComplockEnabled(componentId, true);
+      }
+      return previewComplockInstall({ selections: [selection] });
+    } }, true);
   };
 
-  const apply = async ({ preview, job }: Review, approvedFingerprints: string[]): Promise<PerformanceApplyResult> => {
-    if (pendingId.current !== preview.id) return 'failed';
-    const token = { planId: preview.id, approvedFingerprints };
-    const seq = ++sequence.current;
-    pendingId.current = null;
-    setRunning(true);
-    try {
-      const next = job.kind === 'restore' ? await updateAndRestorePatchPausedModules(token)
-        : job.kind === 'update' ? await updateComplockComponents(token)
-        : await commitComplockPlan(preview.id, approvedFingerprints);
-      if (scope !== getInstallationScope(useAppStore.getState().settings)) return 'failed';
-      await refreshAfterComplock(next);
-      if (seq !== sequence.current) return 'failed';
-      setReview(undefined);
-      job.after?.();
-      onChanged?.();
-      const id = next.rollbackId !== setup?.rollbackId ? next.rollbackId : undefined;
-      toast.show(t('performance.install.success'), { tone: 'success', duration: 8000,
-        ...(id && { actionLabel: t('common.actions.undo'), onAction: () => void rollback(id) }) });
-      return 'applied';
-    } catch (error) {
-      discard(preview.id);
-      if (seq !== sequence.current) return 'failed';
-      setReview(undefined);
-      if (String(error).includes('COMPLOCK_STALE')) return prepare(job);
-      toast.show(t(complockIssue(error)), { tone: 'error' });
-      return 'failed';
-    } finally {
-      if (seq === sequence.current) setRunning(false);
-    }
-  };
-
-  const updates = (ids: string[], restore = false) => prepare({
+  const updates = (ids: string[], restore = false, direct = false) => prepare({
     kind: restore ? 'restore' : 'update',
     emptyMessage: restore ? t('performance.patch.notReady', {
       count: ids.length, name: componentName(t, ids[0], catalog, setup),
     }) : t('performance.install.current'),
     load: async () => {
       if (restore) {
-        const seq = sequence.current;
         const checked = await useComplockStore.getState().checkUpdates(true);
-        if (seq !== sequence.current || scope !== getInstallationScope(useAppStore.getState().settings)) return null;
-        // A publisher can validate the same files for a new game build.
-        // The main process checks the actual variant and build again in preview.
+        if (!current()) return null;
         const selected = checked.filter(item => ids.includes(item.componentId));
         if (!selected.some(item => item.state === 'available' || item.state === 'current')) {
           if (selected.length && selected.every(item => item.state === 'pinned')) throw new Error('COMPLOCK_PINNED');
@@ -236,20 +217,20 @@ export function useComplockReview(onChanged?: () => void, onRecovery?: () => voi
       }
       return previewComplockUpdates(ids, restore);
     },
-  });
-  const preview = review?.preview;
-  const exact = review?.job.exact;
-  const performance = preview?.performance;
-  const dialog = review && preview && (preview.blockers.includes('COMPLOCK_HUD_CHOICE') ? (
-    <HudOwnershipModal findings={preview.compatibility} onChoose={choice => void prepare(review.job, review.direct, choice)}
-      onClose={close} busy={running} />
-  ) : (
-    <ComplockReviewModal key={preview.id} preview={preview} update={!!review.job.kind} busy={busy}
-      variantFor={(id, variant) => selectedVariantName(t, id, variant, catalog, setup)}
-      nameFor={id => componentName(t, id, catalog, setup)} onClose={close} onCommit={ids => void apply(review, ids)}
-      onExact={exact && performance
-        ? ids => void prepare(exact(performance, review.hud), true, undefined, ids) : undefined} />
-  ));
-  const importPack = () => prepare({ load: () => importComplockPackZip() });
-  return { busy, updating, dialog, updates, prepare, rollback, archiveLedger, recovery, importPack };
+  }, direct && ids.length === 1);
+
+  const dialog = decision && <ComplockConfirmModal key={decision.preview.id} preview={decision.preview}
+    switching={decision.switching} update={decision.update} busy={publishing}
+    variantFor={(id, variant) => selectedVariantName(t, id, variant, catalog, setup)}
+    nameFor={id => componentName(t, id, catalog, setup)}
+    onClose={() => decision.resolve(null)} onCommit={decision.resolve} />;
+  const importPack = () => prepare({ kind: 'import', load: () => importComplockPackZip() });
+  const archiveLedger = (token: string) => prepare({
+    load: () => archiveExternalComplockLedger(token), message: t('performance.catalog.archived'),
+  }, true);
+  const adopt = (token?: string) => prepare({ load: token ? () => adoptComplockInstall(undefined, token) : adoptComplockInstall });
+  const switchBack = () => prepare({ load: () => resolveHudOwnership('keep-existing'),
+    message: t('performance.module.turnedOff', { name: t('performance.component.hud') }) }, true);
+  return { busy, pending, updating, dialog, updates, prepare, change, rollback, archiveLedger, recovery,
+    adopt, importPack, switchBack };
 }

@@ -1,8 +1,6 @@
-import { useEffect, useRef, useState } from 'react';
-import { previewExactPerformancePlan, previewPerformancePlan } from '../../lib/api';
-import type { PerformanceApplyResult } from '../../stores/performanceDraftStore';
+import { useEffect, useState } from 'react';
+import { previewPerformancePlan } from '../../lib/api';
 import type { PerformancePlanPreview, PerformancePlanRequest } from '../../types/performance';
-import type { EngineChoice } from './performanceDraft';
 
 interface Result {
   request: PerformancePlanRequest;
@@ -10,7 +8,7 @@ interface Result {
   error?: string;
 }
 
-function previewError(error: unknown) {
+export function previewError(error: unknown) {
   const message = String(error);
   if (message.includes('STALE')) return 'performance.error.stale';
   if (message.includes('INVALID_PIN')) return 'performance.error.pinInvalid';
@@ -19,49 +17,7 @@ function previewError(error: unknown) {
   return 'performance.hub.previewFailed';
 }
 
-export interface EngineReview extends Result {
-  request: EngineChoice;
-}
-
-/** A click always requests a fresh token, independent of the background counts.
- * A failed or blocked preview stays available for inspection without writing. */
-export function useEngineReview() {
-  const [review, setReview] = useState<EngineReview>();
-  const [busy, setBusy] = useState(false);
-  const sequence = useRef(0);
-  useEffect(() => {
-    const current = sequence;
-    return () => { current.current++; };
-  }, []);
-  const close = () => {
-    sequence.current++;
-    setReview(undefined);
-    setBusy(false);
-  };
-  const prepare = async (request: EngineChoice,
-    apply?: (plan: PerformancePlanPreview, request: EngineChoice) => Promise<PerformanceApplyResult>,
-    exactFrom?: string): Promise<PerformanceApplyResult> => {
-    const seq = ++sequence.current;
-    setBusy(true);
-    if (!apply) setReview({ request, plan: review?.plan });
-    try {
-      const plan = await (exactFrom ? previewExactPerformancePlan(exactFrom) : previewPerformancePlan(request));
-      if (seq !== sequence.current) return 'failed';
-      if (apply && !plan.blockers?.length) return await apply(plan, request);
-      setReview({ request, plan });
-      return 'dialog';
-    } catch (error) {
-      if (seq !== sequence.current) return 'failed';
-      setReview({ request, error: previewError(error) });
-      return 'dialog';
-    } finally {
-      if (seq === sequence.current) setBusy(false);
-    }
-  };
-  return { review, busy, prepare, close };
-}
-
-/** Never enable an apply button using the previous selection's token. */
+/** Counts and inline details only. A click always obtains its own verified plan. */
 export function usePlanPreview(request: PerformancePlanRequest | null) {
   const [result, setResult] = useState<Result>();
   useEffect(() => {

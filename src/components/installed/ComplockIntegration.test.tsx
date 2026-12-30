@@ -66,9 +66,8 @@ describe('GameinfoBanner patch recovery', () => {
     await mountAt('/', <GameinfoBanner />);
     await click('Enable anyway');
     expect(api.commitComplockPlan).not.toHaveBeenCalled();
-    expect(button('Apply').disabled).toBe(true);
-    await click(within(screen.getByRole('dialog')).getByRole('checkbox'));
-    await click('Apply');
+    expect(within(screen.getByRole('dialog')).queryByRole('checkbox')).toBeNull();
+    await click('Trust scripts & enable');
     expect(api.commitComplockPlan).toHaveBeenCalledWith('reviewed-pack', [safety.report.fingerprint]);
   });
 
@@ -128,10 +127,8 @@ describe('GameinfoBanner patch recovery', () => {
     await mountAt('/', <GameinfoBanner />);
     await click('Update & restore');
     expect(api.previewComplockUpdates).toHaveBeenCalledExactlyOnceWith(['hud'], true);
-    expect(button('Apply reviewed update').disabled).toBe(true);
     expect(api.commitComplockPlan).not.toHaveBeenCalled();
-    await click(screen.getByLabelText('Allow HUD++ scripts to run'));
-    await click('Apply reviewed update');
+    await click('Trust scripts & apply');
     expect(api.commitComplockPlan).toHaveBeenCalledExactlyOnceWith('reviewed-pack', [safety.report.fingerprint]);
   });
 
@@ -151,7 +148,7 @@ describe('GameinfoBanner patch recovery', () => {
     expect(useToastStore.getState().toasts).toHaveLength(0);
   });
 
-  it('combines gameinfo and performance recovery with a separately reviewed update and restore', async () => {
+  it('combines gameinfo and performance recovery with immediate restore of a clean update', async () => {
     api.checkComplockUpdates.mockResolvedValue([{ ...update, componentId: 'hud', variantId: 'stock' }]);
     const fix = vi.fn(async () => ({ perfRestored: true, perfError: null }));
     useGameinfoStore.setState({ fix, perfWiped: true, gameinfo: { ...gameinfo, configured: false, reason: 'mods-not-loaded' } });
@@ -164,8 +161,7 @@ describe('GameinfoBanner patch recovery', () => {
     await click('Update & restore');
     expect(api.checkComplockUpdates).toHaveBeenCalledExactlyOnceWith(true);
     expect(api.previewComplockUpdates).toHaveBeenCalledWith(['hud'], true);
-    expect(api.commitComplockPlan).not.toHaveBeenCalled();
-    await click('Apply reviewed update');
+    expect(screen.queryByRole('dialog')).toBeNull();
     expect(api.commitComplockPlan).toHaveBeenCalledWith('reviewed-pack', []);
   });
 
@@ -322,9 +318,8 @@ describe('ModUpdatesModal with CompLock', () => {
     expect(props.onUpdate).toHaveBeenCalledWith(['skin']);
     await click('Review update for Particle Pruning');
     expect(api.previewComplockUpdates).toHaveBeenCalledWith(['particles'], false);
-    expect(button('Apply reviewed update').disabled).toBe(true);
-    await click(screen.getByRole('checkbox'));
-    await click('Apply reviewed update');
+    expect(api.commitComplockPlan).not.toHaveBeenCalled();
+    await click('Trust scripts & apply');
     expect(api.commitComplockPlan).toHaveBeenCalledWith('reviewed-pack', [safety.report.fingerprint]);
     expect(props.onUpdate).toHaveBeenCalledOnce();
   });
@@ -369,11 +364,11 @@ describe('ModUpdatesModal with CompLock', () => {
     api.checkComplockUpdates.mockResolvedValue([update]);
     await openUpdates([particles]);
     await click('Review update for Particle Pruning');
-    expect(element('[data-performance-dialog="complock-review"]')).toBeTruthy();
+    expect(element('[data-performance-dialog="complock-confirm"]')).toBeTruthy();
     await act(async () => useAppStore.setState(state => ({
       settings: { ...state.settings!, devMode: true, devDeadlockPath: '/fixture/second' },
     })));
-    expect(document.querySelector('[data-performance-dialog="complock-review"]')).toBeNull();
+    expect(document.querySelector('[data-performance-dialog="complock-confirm"]')).toBeNull();
     expect(api.cancelComplockPlan).toHaveBeenCalledWith('reviewed-pack');
     expect(api.commitComplockPlan).not.toHaveBeenCalled();
   });

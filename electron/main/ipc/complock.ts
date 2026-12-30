@@ -23,6 +23,7 @@ const install = z.object({
         componentId: component, variantId: component.optional(), fov: z.string().max(12).optional(),
     }).strict()).max(128),
     disable: z.array(component).max(128).optional(),
+    installedOnly: z.boolean().optional(),
     performance: performanceRequest.optional(),
     hudOwnership: ownership.optional(),
 }).strict();
