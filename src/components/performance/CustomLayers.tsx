@@ -50,23 +50,30 @@ export default function CustomLayers({ choice, preview, status, release, draft, 
 
   return (
     <div className="space-y-4">
-      <div className={`${panel} px-4`} data-state={applied ? 'active' : 'inactive'} aria-busy={busy}>
-        {busy && !plan && <p className="py-3 text-sm text-text-secondary" role="status">{t('performance.plan.loading')}</p>}
-        {error && <p role="alert" className="py-3 text-sm text-state-danger">{t(error)}</p>}
+      <div className={panel} data-state={applied ? 'active' : 'inactive'} aria-busy={busy}>
+        {busy && !plan && <p className="px-4 py-3 text-sm text-text-secondary" role="status">{t('performance.plan.loading')}</p>}
+        {error && <p role="alert" className="px-4 py-3 text-sm text-state-danger">{t(error)}</p>}
         <div className="divide-y divide-border">
           {plan?.layerSummaries.map(item => {
             const skipped = plan.heldBack.filter(entry => entry.layer === item.layer && canAllow(entry)).length;
+            const summary = [
+              item.applied && t(active && !draft ? 'performance.layers.applied' : 'performance.layers.settings', { count: item.applied }),
+              item.skipped && t('performance.layers.omitted', { count: item.skipped }),
+            ].filter(Boolean).join(t('performance.hub.separator'));
+            const name = t(`performance.layers.${item.layer}`);
             return (
-              <div key={item.layer} className="flex flex-wrap items-center justify-between gap-2 py-3" data-layer={item.layer}>
-                <Toggle checked={choice.layers?.[item.layer] !== false} label={t(`performance.layers.${item.layer}`)}
-                  className={tuningSwitch}
+              <div key={item.layer} className="flex flex-wrap items-center justify-between gap-2 px-4 py-3" data-layer={item.layer}>
+                <Toggle checked={choice.layers?.[item.layer] !== false} label={name} aria-label={name}
+                  description={t(`performance.layers.description.${item.layer}`)}
+                  className={`${tuningSwitch} min-w-0 flex-1 basis-60 items-center!`}
                   onChange={on => editLayer(item.layer, on)} disabled={disabled} />
-                <span className="text-xs text-text-secondary tabular-nums">
-                  {busy ? t('performance.plan.loading') : [
-                    item.applied && t(active && !draft ? 'performance.layers.applied' : 'performance.layers.settings', { count: item.applied }),
-                    skipped && t('performance.layers.skipped', { count: skipped }),
-                    item.skipped && t('performance.layers.omitted', { count: item.skipped }),
-                  ].filter(Boolean).join(t('performance.hub.separator')) || t('performance.layers.unchanged')}
+                <span className="ml-auto flex flex-wrap items-center justify-end gap-2 text-xs text-text-secondary tabular-nums">
+                  {busy ? t('performance.plan.loading') : <>
+                    {summary || (skipped === 0 && t('performance.layers.unchanged'))}
+                    {skipped > 0 && <span className="rounded-sm bg-hl/5 px-1.5 py-0.5 text-2xs">
+                      {t('performance.layers.skipped', { count: skipped })}
+                    </span>}
+                  </>}
                 </span>
               </div>
             );

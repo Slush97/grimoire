@@ -60,7 +60,7 @@ describe('Check my setup', () => {
     await click('Check my setup');
     await click('Inspect overlap');
     expect(button('Inspect HUD++').getAttribute('aria-expanded')).toBe('true');
-    expect(screen.getByRole<HTMLInputElement>('checkbox', { name: 'Select HUD++' }).checked).toBe(false);
+    expect(screen.getByRole<HTMLInputElement>('switch', { name: 'Select HUD++' }).checked).toBe(false);
     expect(api.previewComplockInstall).not.toHaveBeenCalled();
   });
 

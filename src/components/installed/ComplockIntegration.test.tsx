@@ -196,26 +196,49 @@ describe('Installed CompLock collection', () => {
     expect(collectComplockEntries(entries, true)).toEqual({ ...entries, components: [] });
   });
 
-  it('keeps a single collapsed card with per-component enable, pin, update, and navigation controls', async () => {
+  it('keeps updates and navigation available while collapsed, then exposes named pin and enable controls', async () => {
     const onUpdates = vi.fn();
     useComplockStore.setState({ updates: [update] });
-    await mountAt('/', <><ComplockCollection mods={[particles, paused, pinned]} searching={false} onUpdates={onUpdates} /><Location /></>);
+    await mountAt('/', <><ComplockCollection mods={[particles, pinned]} searching={false} onUpdates={onUpdates} /><Location /></>);
     expect(screen.queryByText('Particle Pruning')).toBeNull();
-    await click(element('[data-complock-collection] [aria-expanded]'));
+    expect(screen.getByText('CompLock (2)')).toBeTruthy();
+    expect(screen.getByText('2 active')).toBeTruthy();
+    expect(screen.getByText('1 update')).toBeTruthy();
+    const header = element('[data-complock-collection] [aria-expanded]');
+    expect(header.getAttribute('aria-expanded')).toBe('false');
+    await click(element('[data-complock-check-updates]'));
+    expect(onUpdates).toHaveBeenCalledOnce();
+    expect(button('Open Performance').textContent).toBe('Performance');
+    await click(header);
     expect(element('[data-installed-component="particles"]').textContent).toContain('Particle Pruning');
-    expect(screen.getByText('Paused after game patch')).toBeTruthy();
-    expect(screen.getByText('Version locked')).toBeTruthy();
+    expect(button('Unlock version for No Cloth').getAttribute('aria-pressed')).toBe('true');
+    expect(button('Unlock version for No Cloth').title).toBe('Unlock version');
+    expect(button('Lock version for Particle Pruning').getAttribute('aria-pressed')).toBe('false');
     expect(screen.getByText('Update available')).toBeTruthy();
-    await click(within(element('[data-installed-component="particles"]')).getByRole('switch'));
+    await click(within(element('[data-installed-component="particles"]')).getByRole('switch', { name: 'Particle Pruning' }));
     expect(api.setComplockEnabled).toHaveBeenCalledWith('particles', false);
     await click('Lock version for Particle Pruning');
     expect(api.pinComplockRevision).toHaveBeenCalledWith('particles', true);
     await click('Unlock version for No Cloth');
     expect(api.pinComplockRevision).toHaveBeenCalledWith('cloth', false);
-    await click('Check updates');
-    expect(onUpdates).toHaveBeenCalledOnce();
     await click('Open Performance');
     expect(screen.getByText('/settings/performance?tab=complock')).toBeTruthy();
+  });
+
+  it('opens for a paused module and keeps the restore choice separate from immediate restore', async () => {
+    api.checkComplockUpdates.mockResolvedValue([{ ...update, componentId: 'hud', variantId: 'stock' }]);
+    await mountAt('/', <ComplockCollection mods={[particles, paused]} searching={false} onUpdates={vi.fn()} />);
+    const header = element('[data-complock-collection] [aria-expanded]');
+    expect(header.getAttribute('aria-expanded')).toBe('true');
+    expect(screen.getByText('1 paused')).toBeTruthy();
+    expect(screen.getByText('Paused after game patch')).toBeTruthy();
+    expect(screen.getByRole<HTMLInputElement>('switch', { name: 'Restore HUD++ when compatible' }).checked).toBe(true);
+    await click(header);
+    expect(screen.queryByText('Paused after game patch')).toBeNull();
+    await click(header);
+    await click('Restore');
+    expect(api.previewComplockUpdates).toHaveBeenCalledWith(['hud'], true);
+    expect(api.setComplockEnabled).not.toHaveBeenCalled();
   });
 
   it('uses cached variant titles and moves revisions into tooltips without fetching the catalog', async () => {
@@ -236,7 +259,7 @@ describe('Installed CompLock collection', () => {
     const toggleMod = vi.fn();
     useAppStore.setState({ toggleMod });
     await mountAt('/', <ComplockCollection mods={[custom]} searching onUpdates={vi.fn()} />);
-    expect(screen.queryByText('Lock version')).toBeNull();
+    expect(screen.queryByRole('button', { name: /Lock version/ })).toBeNull();
     await click(screen.getByRole('switch'));
     expect(toggleMod).toHaveBeenCalledWith('custom');
     expect(api.setComplockEnabled).not.toHaveBeenCalled();

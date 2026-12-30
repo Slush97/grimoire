@@ -13,7 +13,7 @@ let api: ReturnType<typeof mockPerformance>;
 beforeEach(() => { api = mockPerformance(); });
 
 const preset = (id: string) => click(element(`[data-preset="${id}"] input`));
-const master = () => screen.getAllByRole<HTMLInputElement>('switch')[0];
+const master = () => screen.getByRole<HTMLInputElement>('switch', { name: 'Performance' });
 const remote = {
   ...NO_LATEST, presetId: 'sqooky-default', version: '3.0', commit: 'next-release',
   ref: 'v3.0', date: '2026-11-01', matchesBundled: null,
@@ -28,6 +28,7 @@ describe('Performance Hub', () => {
     await mountAt();
     expect(screen.getByText('Performance off')).toBeTruthy();
     expect(button('Turn on Higher FPS')).toBeTruthy();
+    expect(screen.getByText('Ready to apply Higher FPS')).toBeTruthy();
     expect(button('Review')).toBeTruthy();
     expect(screen.queryByText('Pending changes')).toBeNull();
     expect(screen.getByText('1 CompLock module active')).toBeTruthy();
@@ -39,6 +40,14 @@ describe('Performance Hub', () => {
     expect(element('[data-goal="higher"]').getAttribute('aria-pressed')).toBe('true');
     expect(element('[data-goal="higher"]').className).toContain('border-accent');
     expect(element('[data-goal="higher"]').textContent).toContain('Selected');
+    for (const [goal, preset, tier] of [
+      ['smoother', 'Clean FPS', 'Light'], ['higher', 'Clean FPS', 'Balanced'],
+      ['clearer', 'OptiLock FPS', 'Competitive'], ['maximum', "boot's Max FPS", 'Max'],
+    ]) {
+      const card = element(`[data-goal="${goal}"]`);
+      expect(card.textContent).toContain(preset);
+      expect(card.textContent).toContain(tier);
+    }
     expect(element('[data-state="inactive"]').className).not.toContain('grayscale');
     expect(api.checkPerformanceLatest).not.toHaveBeenCalled();
     expect(api.getPerformanceLatestInfo).not.toHaveBeenCalled();
@@ -107,6 +116,26 @@ describe('Performance Hub', () => {
     await mountAt();
     expect(screen.getByText('Hardware details unavailable')).toBeTruthy();
     expect(master().disabled).toBe(false);
+  });
+
+  it('moves and wraps focus on the section tabs without losing the Setup draft', async () => {
+    await mountAt();
+    await click(element('[data-goal="clearer"]'));
+    let current = element('#performance-section-tab-setup');
+    for (const [key, target] of [
+      ['ArrowRight', 'complock'], ['End', 'history'], ['ArrowRight', 'setup'],
+      ['ArrowLeft', 'history'], ['Home', 'setup'],
+    ]) {
+      fireEvent.keyDown(current, { key });
+      expect(current.tabIndex).toBe(-1);
+      current = element(`#performance-section-tab-${target}`);
+      expect(document.activeElement).toBe(current);
+      expect(current.tabIndex).toBe(0);
+      expect(current.getAttribute('aria-selected')).toBe('true');
+      expect(element('#performance-section').getAttribute('aria-labelledby')).toBe(current.id);
+    }
+    expect(element('[data-goal="clearer"]').getAttribute('aria-pressed')).toBe('true');
+    expect(api.commitPerformancePlan).not.toHaveBeenCalled();
   });
 
   it('offers keyboard navigation, community credits and no internal module preset', async () => {
@@ -218,7 +247,7 @@ describe('Performance Hub', () => {
 
   it('keeps the default goal in the summary when adding its optional module first', async () => {
     await mountAt();
-    await click(screen.getByRole('checkbox'));
+    await click(screen.getByRole('switch', { name: 'Add Ragdolls off from CompLock' }));
     const pending = element('[data-performance-pending]');
     expect(pending.textContent).toContain('Higher FPS · Clean FPS');
     expect(pending.textContent).not.toContain('layer off');
@@ -234,7 +263,7 @@ describe('Performance Hub', () => {
     await mountAt();
     await click(element('[data-goal="smoother"]'));
     expect(api.previewComplockInstall).not.toHaveBeenCalled();
-    await click(screen.getByRole('checkbox'));
+    await click(screen.getByRole('switch', { name: 'Add Sound stack update cap from CompLock' }));
     await click('Review');
     expect(api.previewComplockInstall).toHaveBeenCalledWith({
       performance: expect.objectContaining({
@@ -515,10 +544,14 @@ describe('Community versions and Custom layers', () => {
     expect(screen.getByText("Editing: Sqooky's Default")).toBeTruthy();
     expect(document.querySelectorAll('[data-layer]')).toHaveLength(8);
     const engine = within(element('[data-layer="cpu-engine"]'));
-    expect(engine.getByText('1 applied · 1 skipped for your PC')).toBeTruthy();
+    expect(engine.getByText('1 applied')).toBeTruthy();
+    expect(engine.getByText('1 skipped for your PC')).toBeTruthy();
+    expect(engine.getByText(/CPU cores and prepares frames/)).toBeTruthy();
+    expect(screen.queryByText('0 skipped for your PC')).toBeNull();
     expect(within(element('[data-layer="audio"]')).getByText('No changes')).toBeTruthy();
     await click(engine.getByRole('switch'));
-    expect(engine.getByText('1 setting · 1 skipped for your PC')).toBeTruthy();
+    expect(engine.getByText('1 setting')).toBeTruthy();
+    expect(engine.getByText('1 skipped for your PC')).toBeTruthy();
     await click(screen.getByLabelText('citadel_trooper_glow_disabled'));
     expect(element('[data-performance-pending]').textContent).toContain('2 gameplay settings on');
     fireEvent.change(screen.getByPlaceholderText('r_shadows'), { target: { value: 'r_shadows' } });
@@ -594,7 +627,7 @@ describe('Community versions and Custom layers', () => {
     expect(screen.getByText('Pending changes')).toBeTruthy();
     expect(api.commitPerformancePlan).not.toHaveBeenCalled();
     await tab('CompLock');
-    await click(screen.getByRole('checkbox', { name: 'Select No Cloth' }));
+    await click(screen.getByRole('switch', { name: 'Select No Cloth' }));
     expect(button('Review update').disabled).toBe(true);
     expect(screen.getByText(/Apply or discard your module changes/)).toBeTruthy();
   });

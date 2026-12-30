@@ -252,7 +252,7 @@ function PerformanceHub() {
         </Attention>
       )}
       <SessionNotice latest={history[0]} status={status} disabled={busy || pending} undo={undo} />
-      <SegmentedControl<Section> variant="joined" className={joined} size="sm" panelId="performance-section"
+      <SegmentedControl<Section> variant="underline" panelId="performance-section"
         label={t('performance.hub.sections')} value={tab} onChange={value => selectTab(value)}
         options={[
           { value: 'setup', label: t('performance.hub.setup') },
@@ -277,7 +277,7 @@ function PerformanceHub() {
             </div>
             <div role="tabpanel" id="performance-start" data-start={startingPoint}
               aria-labelledby={`performance-start-tab-${startingPoint}`}>
-              {startingPoint === 'guided' && <GuidedSetup applied={applied && !engine} disabled={busy} selected={goal ?? selectedGoal(choice)}
+              {startingPoint === 'guided' && <GuidedSetup presets={presets} applied={applied && !engine} disabled={busy} selected={goal ?? selectedGoal(choice)}
                 onStart={!applied && !pending && !status.canRestoreBackup && status.state !== 'error' ? submit : undefined}
                 edits={edits} onGoal={selectGoal} onEdits={next => {
                   if (!applied && !engine) {

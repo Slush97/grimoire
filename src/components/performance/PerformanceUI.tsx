@@ -33,7 +33,7 @@ export function PerformanceDialog({ title, children, footer, onClose, busy, size
       <ModalBody className="space-y-4 text-sm text-text-secondary">
         <div className="space-y-4" data-performance-dialog={name}>{children}</div>
       </ModalBody>
-      {footer && <ModalFooter className="flex-wrap">{footer}</ModalFooter>}
+      {footer && <ModalFooter className="flex-wrap bg-shade/15">{footer}</ModalFooter>}
     </Modal>
   );
 }

@@ -1,31 +1,56 @@
-import { useEffect, useId, useRef } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { ChevronDown } from 'lucide-react';
+import {
+  ChevronDown, Crosshair, Heart, Layers, Map, Shirt, SlidersHorizontal, Sparkles, Sun,
+  UserRoundMinus, Volume2, type LucideIcon,
+} from 'lucide-react';
 import type { CompLockComponent, CompLockInstalled, CompLockSelection, CompLockUpdate } from '../../types/complock';
 import { useConflictsStore } from '../../stores/conflictsStore';
 import { useComplockStore } from '../../stores/complockStore';
 import { useAppStore } from '../../stores/appStore';
-import { Button, CheckboxMark, Tag } from '../common/ui';
+import { Button, Tag, Toggle } from '../common/ui';
 import { Select } from '../common/forms';
 import ModuleInspector from './ModuleInspector';
 import { variantName } from './complockMessages';
-import { checkbox, quietFocus } from './performanceStyles';
+import { moduleVisuals } from './moduleVisuals';
+import { quietFocus, tuningSwitch } from './performanceStyles';
 
-function impact(id: string) {
+function moduleStyle(id: string) {
   switch (id) {
-    case 'particles': return 'effects';
+    case 'particles': return { impact: 'effects', Icon: Sparkles };
     case 'soundcap':
-    case 'hitsounds': return 'sound';
-    case 'gameinfo': return 'engine';
-    case 'cloth': return 'models';
-    case 'ragdolls': return 'deaths';
-    case 'brighterlighting': return 'lighting';
-    case 'lowdetailmap': return 'map';
+    case 'hitsounds': return { impact: 'sound', Icon: Volume2 };
+    case 'gameinfo': return { impact: 'engine', Icon: SlidersHorizontal };
+    case 'cloth': return { impact: 'models', Icon: Shirt };
+    case 'ragdolls': return { impact: 'deaths', Icon: UserRoundMinus };
+    case 'brighterlighting': return { impact: 'lighting', Icon: Sun };
+    case 'lowdetailmap': return { impact: 'map', Icon: Map };
     case 'hpbars':
-    case 'ticklines':
-    case 'hud': return 'hud';
-    default: return 'other';
+    case 'ticklines': return { impact: 'hud', Icon: Heart };
+    case 'hud': return { impact: 'hud', Icon: Crosshair };
+    default: return { impact: 'other', Icon: Layers };
   }
+}
+
+function ModulePreview({ src, compare, Icon }: { src?: string; compare: boolean; Icon: LucideIcon }) {
+  const { t } = useTranslation();
+  const [failed, setFailed] = useState(false);
+  if (!src || failed) return (
+    <span aria-hidden className="grid shrink-0 place-items-center @min-[40rem]:w-24">
+      <span className="grid size-10 place-items-center rounded-sm border border-hl/10 bg-bg-tertiary text-text-secondary">
+        <Icon className="size-5" />
+      </span>
+    </span>
+  );
+  return (
+    <span aria-hidden className="always-dark relative aspect-video w-24 shrink-0 overflow-hidden rounded-sm border border-border bg-bg-sunken">
+      <img src={src} alt="" loading="lazy" decoding="async" draggable={false} onError={() => setFailed(true)}
+        className="size-full object-cover" />
+      {compare && <span className="absolute right-1 bottom-1 rounded-sm bg-shade/80 px-1.5 py-0.5 text-2xs text-text-primary backdrop-blur-xs">
+        {t('performance.compare.label')}
+      </span>}
+    </span>
+  );
 }
 
 function HardwareHint({ id, vram }: { id: string; vram?: number | null }) {
@@ -101,61 +126,69 @@ export default function ComplockModuleRow({ item, installed, edit, update, expan
     : item.by ?? t('performance.module.contributors');
   const description = item.description ?? variant.description ?? item.details ??
     t([`performance.effect.${item.id}`, 'performance.effect.other']);
+  const { impact, Icon } = moduleStyle(item.id);
+  const visuals = useMemo(() => moduleVisuals(item, variant), [item, variant]);
+  const highlighted = on || edit !== undefined;
   return (
-    <li ref={row} data-complock-module={item.id} data-pending={edit !== undefined || undefined}>
-      <div className="flex flex-wrap items-start gap-3 p-4">
-        <label className="flex h-7 w-6 shrink-0 cursor-pointer items-center justify-center has-disabled:cursor-not-allowed">
-          <input type="checkbox" className={disabled && on ? 'sr-only' : checkbox} checked={on} disabled={disabled}
-            aria-label={t('performance.module.select', { name: title })}
-            onChange={event => onEdit(event.target.checked ? selection : null)} />
-          {disabled && on && <CheckboxMark variant="menu" checked className="opacity-80 grayscale" />}
-        </label>
+    <li ref={row} data-complock-module={item.id} data-pending={edit !== undefined || undefined}
+      className={`rounded-sm border bg-bg-secondary transition-colors motion-reduce:transition-none ${
+        highlighted ? 'border-accent/40' : expanded ? 'border-hl/25' : 'border-border hover:border-hl/25'
+      }`}>
+      <div className={`flex flex-wrap items-center gap-x-4 gap-y-3 px-4 py-3 ${highlighted ? 'bg-accent/[0.03]' : ''}`}>
         <button type="button" aria-expanded={expanded} aria-controls={regionId}
           aria-label={t('performance.module.inspect', { name: title })} onClick={onExpand}
-          className={`${quietFocus} group min-w-0 flex-1 basis-64 cursor-pointer text-left`}>
-          <span className="flex min-h-7 flex-wrap items-center gap-x-2 gap-y-1">
-            <ChevronDown className={`size-4 shrink-0 text-text-secondary group-hover:text-text-primary ${expanded ? '' : '-rotate-90'}`} aria-hidden />
-            <span className="font-mod-title text-base text-text-primary">{title}</span>
-            {byline && <span className="text-xs text-text-secondary">{byline}</span>}
-            {!!conflict && <Tag tone="warning">{t('performance.module.overlap')}</Tag>}
-            {paused ? <Tag tone="warning">{t('performance.module.paused')}</Tag> : installed &&
-              <span className="text-xs text-text-secondary">{t(installed.detected || installed.externallyManaged
-                ? 'performance.module.external' : installed.enabled ? 'performance.module.installed' : 'performance.module.disabled')}</span>}
-            {installed?.customVariant && <span className="text-xs">{t('performance.module.customVariant')}</span>}
-            {pinned && <span className="text-xs text-text-secondary">{t('performance.module.pinned')}</span>}
-            {updateable && <Tag tone="update">{t('performance.module.update')}</Tag>}
-            {edit !== undefined && <span className="text-xs text-accent">{t('performance.hub.pending')}</span>}
-          </span>
-          <span className="mt-1 block text-sm text-text-primary">{description}</span>
-          <span className="mt-1 flex flex-wrap gap-x-3 gap-y-1 text-xs text-text-secondary tabular-nums">
-            <span>{t(`performance.impact.${impact(item.id)}`)}</span>
-            <span><HardwareHint id={item.id} vram={vram} /></span>
-            {item.patchFragility === 'fragile' && <span className="rounded-sm bg-hl/5 px-1.5">
-              {t('performance.fragility.fragile')}
-            </span>}
+          className={`${quietFocus} group flex min-w-0 flex-1 basis-80 cursor-pointer items-center gap-3 text-left`}>
+          <ChevronDown className={`size-4 shrink-0 text-text-secondary group-hover:text-text-primary ${expanded ? '' : '-rotate-90'}`} aria-hidden />
+          <ModulePreview key={visuals.thumbnail} src={visuals.thumbnail} compare={!!visuals.pair} Icon={Icon} />
+          <span className="min-w-0 flex-1 break-words">
+            <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
+              <span className="font-mod-title text-base text-text-primary">{title}</span>
+              {byline && <span className="text-xs text-text-secondary">{byline}</span>}
+              {!!conflict && <Tag tone="warning">{t('performance.module.overlap')}</Tag>}
+              {paused ? <Tag tone="warning">{t('performance.module.paused')}</Tag> : installed &&
+                <span className="text-xs text-text-secondary">{t(installed.detected || installed.externallyManaged
+                  ? 'performance.module.external' : installed.enabled ? 'performance.module.installed' : 'performance.module.disabled')}</span>}
+              {installed?.customVariant && <span className="text-xs">{t('performance.module.customVariant')}</span>}
+              {pinned && <span className="text-xs text-text-secondary">{t('performance.module.pinned')}</span>}
+              {updateable && <Tag tone="update">{t('performance.module.update')}</Tag>}
+              {edit !== undefined && <span className="text-xs font-medium text-accent light:text-text-primary">{t('performance.hub.pending')}</span>}
+            </span>
+            <span className="mt-1 block text-xs leading-relaxed text-pretty text-text-secondary">{description}</span>
+            <span className="mt-1 flex flex-wrap gap-x-3 gap-y-1 text-2xs text-text-tertiary tabular-nums">
+              <span>{t(`performance.impact.${impact}`)}</span>
+              <span><HardwareHint id={item.id} vram={vram} /></span>
+              {item.patchFragility === 'fragile' && <span className="rounded-sm bg-hl/5 px-1.5 text-text-secondary">
+                {t('performance.fragility.fragile')}
+              </span>}
+            </span>
           </span>
         </button>
-        {(item.variants.length > 1 || item.fov || paused || updateable) && (
-          <div className="w-full max-w-[15rem] space-y-2">
-            {item.variants.length > 1 && <Select inputSize="sm"
-              className="min-w-[11rem] max-w-[15rem] truncate pr-8!" title={variantTitle(variant.id, variant.title)}
-              aria-label={t('performance.module.variant', { name: title })} value={variant.id}
-              disabled={disabled || pinned || paused}
-              onChange={event => onEdit({ ...selection, variantId: event.target.value })}>
-              {item.variants.map(v => <option key={v.id} value={v.id}>{variantTitle(v.id, v.title)}</option>)}
-            </Select>}
-            {item.fov && fov != null && <FovPicker fov={item.fov} value={fov} disabled={disabled || pinned || paused}
-              onChange={value => onEdit({ ...selection, fov: value })} />}
-            {(updateable || paused) &&
-              <Button variant="ghost" size="sm" disabled={busy || pinned || update?.state === 'incompatible'}
-                onClick={() => onUpdate(paused)}>
-                {t(paused ? 'performance.patch.restore' : 'performance.install.review')}
-              </Button>}
-          </div>
-        )}
+        <div className="ml-auto flex min-w-0 max-w-full items-center gap-3">
+          {(item.variants.length > 1 || item.fov || paused || updateable) && (
+            <div className="w-56 min-w-0 space-y-2 text-right">
+              {item.variants.length > 1 && <Select inputSize="sm"
+                className="truncate pr-8! text-xs!" title={variantTitle(variant.id, variant.title)}
+                aria-label={t('performance.module.variant', { name: title })} value={variant.id}
+                disabled={disabled || pinned || paused}
+                onChange={event => onEdit({ ...selection, variantId: event.target.value })}>
+                {item.variants.map(v => <option key={v.id} value={v.id}>{variantTitle(v.id, v.title)}</option>)}
+              </Select>}
+              {item.fov && fov != null && <FovPicker fov={item.fov} value={fov} disabled={disabled || pinned || paused}
+                onChange={value => onEdit({ ...selection, fov: value })} />}
+              {(updateable || paused) &&
+                <Button variant="ghost" size="sm" disabled={busy || pinned || update?.state === 'incompatible'}
+                  onClick={() => onUpdate(paused)}>
+                  {t(paused ? 'performance.patch.restore' : 'performance.install.review')}
+                </Button>}
+            </div>
+          )}
+          <Toggle checked={on} disabled={disabled} className={`${tuningSwitch} shrink-0`}
+            aria-label={t('performance.module.select', { name: title })}
+            onChange={checked => onEdit(checked ? selection : null)} />
+        </div>
       </div>
       <div hidden={!expanded} id={regionId}>
-        {expanded && <ModuleInspector component={item} installed={installed} variant={variant} />}
+        {expanded && <ModuleInspector component={item} installed={installed} variant={variant} visuals={visuals} />}
       </div>
     </li>
   );

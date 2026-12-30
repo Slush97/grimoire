@@ -107,19 +107,22 @@ export default function PerformanceHistory({ entries, disabled, undo, onRun, onL
       <section className="space-y-3">
         <h3 className="text-base font-medium text-text-primary">{t('performance.history.title')}</h3>
         {!entries.length && <p className="text-sm text-text-secondary">{t('performance.history.empty')}</p>}
-        <ol className="divide-y divide-border">
+        <ol className="ml-1.5 space-y-3 border-l border-border pl-4">
           {entries.map((entry, index) => {
             const name = entry.presetId ? label(entry.presetId) : t('performance.history.stock');
             const date = new Date(entry.createdAt).toLocaleString(i18n.resolvedLanguage);
             return (
-              <li key={entry.id} className="flex flex-wrap items-center justify-between gap-3 py-3" data-history-entry={entry.id}>
+              <li key={entry.id} className="relative flex flex-wrap items-center justify-between gap-3" data-history-entry={entry.id}>
+                <span aria-hidden className="absolute top-1.5 -left-4 -translate-x-1/2 rounded-sm bg-bg-primary ring-4 ring-bg-primary">
+                  <span className={`block size-2 rounded-sm ${index === 0 ? 'bg-accent' : 'bg-hl/25'}`} />
+                </span>
                 <div className="min-w-0 space-y-1">
                   <p className="flex flex-wrap items-center gap-2 text-sm text-text-primary tabular-nums">
-                    <span>{t(`performance.history.action.${entry.action}`, { name })}</span>
-                    {entry.version && <span className="text-xs text-text-secondary">{entry.version}</span>}
+                    <span className="font-medium">{t(`performance.history.action.${entry.action}`, { name })}</span>
+                    {entry.version && <span className="rounded-sm bg-hl/5 px-1.5 py-0.5 text-2xs text-text-secondary">{entry.version}</span>}
                     {entry.working && <span className="text-xs text-text-secondary">{t('performance.history.confirmed')}</span>}
                   </p>
-                  <time className="block text-xs text-text-secondary tabular-nums" dateTime={entry.createdAt} title={entry.revision}>{date}</time>
+                  <time className="block text-xs text-text-tertiary tabular-nums" dateTime={entry.createdAt} title={entry.revision}>{date}</time>
                 </div>
                 {entry.approvedDigest && index > 0 && <Button size="sm" variant="ghost" disabled={locked}
                   aria-label={t('performance.history.restoreEntry', { name, date })}

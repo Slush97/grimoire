@@ -11,12 +11,57 @@ import BeforeAfterCompare from './BeforeAfterCompare';
 
 const route = '/settings/performance?tab=complock';
 const row = (id: string) => within(element(`[data-complock-module="${id}"]`));
-const select = (id: string) => click(row(id).getByRole('checkbox'));
+const select = (id: string) => click(row(id).getByRole('switch'));
 const importPack = () => click(/^Import pack/);
 let api: ReturnType<typeof mockPerformance>;
 beforeEach(() => { api = mockPerformance(); });
 
 describe('CompLock catalog', () => {
+  it('offers comparison on the preview, keeps inspection independent and stages via a named switch', async () => {
+    await mountAt(route);
+    const inspect = button('Inspect Particle Pruning');
+    const image = inspect.querySelector('img')!;
+    expect(image.getAttribute('src')).toBe(catalog.components[0].after);
+    expect(within(inspect).getByText('Compare')).toBeTruthy();
+    expect(button('Inspect Sound stack update cap').querySelector('img')).toBeNull();
+    const control = row('particles').getByRole<HTMLInputElement>('switch', { name: 'Select Particle Pruning' });
+    await click(image);
+    expect(row('particles').getByRole('slider')).toBeTruthy();
+    expect(control.checked).toBe(false);
+    await click(control);
+    expect(control.checked).toBe(true);
+    expect(element('[data-complock-module="particles"]').dataset.pending).toBe('true');
+    expect(inspect.getAttribute('aria-expanded')).toBe('true');
+  });
+
+  it('follows the selected variant poster, falls back to a shared shot and survives broken images', async () => {
+    const fixture = structuredClone(catalog);
+    const hud = fixture.components.find(item => item.id === 'hud')!;
+    hud.visuals = [{ clip: { poster: 'shared.webp' }, alt: 'Shared HUD preview' }];
+    hud.variants[1].visuals = [
+      { area: 'before', clip: { webm: 'before.webm', poster: 'hud.webp' } },
+      { area: 'after', clip: { webm: 'after.webm' } },
+    ];
+    api.getComplockCatalog.mockResolvedValue(fixture);
+    await mountAt(route);
+    const inspect = button('Inspect HUD++');
+    expect(inspect.querySelector('img')?.getAttribute('src')).toBe('shared.webp');
+    expect(within(inspect).queryByText('Compare')).toBeNull();
+    fireEvent.change(row('hud').getByRole('combobox'), { target: { value: 'small' } });
+    const poster = inspect.querySelector('img')!;
+    expect(poster.getAttribute('src')).toBe('hud.webp');
+    expect(within(inspect).getByText('Compare')).toBeTruthy();
+    expect(document.querySelector('video')).toBeNull();
+    fireEvent.error(poster);
+    expect(inspect.querySelector('img')).toBeNull();
+    await click(inspect);
+    expect(row('hud').getByRole('slider')).toBeTruthy();
+    fireEvent.change(row('hud').getByRole('combobox'), { target: { value: 'stock' } });
+    expect(inspect.querySelector('img')?.getAttribute('src')).toBe('shared.webp');
+    expect(row('hud').getByRole('img', { name: 'Shared HUD preview' }).getAttribute('src')).toBe('shared.webp');
+    expect(row('hud').queryByRole('slider')).toBeNull();
+  });
+
   it.each([true, false])('scrolls the comparison into view once on expand (reduced motion %s)', async reduced => {
     vi.stubGlobal('matchMedia', () => ({ matches: reduced }));
     api.getComplockCatalog.mockResolvedValue({ ...catalog, credits: ['HoppCX', 'jcStani', 'BreadRollius'] });
@@ -75,7 +120,7 @@ describe('CompLock catalog', () => {
     await mountAt(route);
     await click('Inspect Particle Pruning');
     const inspector = row('particles');
-    expect(inspector.getByRole<HTMLInputElement>('checkbox').checked).toBe(false);
+    expect(inspector.getByRole<HTMLInputElement>('switch').checked).toBe(false);
     expect(inspector.getByRole('slider')).toBeTruthy();
     await click(/CompLock benchmark · Stock/);
     for (const value of ['+5.25%', 'Not measured', 'Ryzen 5 5600X', 'DX11', '1734', 'Stock with shadows']) {
@@ -93,7 +138,7 @@ describe('CompLock catalog', () => {
     expect(within(screen.getByRole('dialog')).getByText('Reduced tracers')).toBeTruthy();
     await click('Cancel');
     expect(api.cancelComplockPlan).toHaveBeenCalledWith('reviewed-pack');
-    expect(inspector.getByRole<HTMLInputElement>('checkbox').checked).toBe(true);
+    expect(inspector.getByRole<HTMLInputElement>('switch').checked).toBe(true);
     await select('particles');
     expect(screen.queryByText('Pending changes')).toBeNull();
   });
@@ -121,7 +166,7 @@ describe('CompLock catalog', () => {
     })] }));
     await mountAt(route + '&module=cloth');
     expect(row('cloth').getByText(/cloth_update/)).toBeTruthy();
-    expect(row('hpbars').getByRole<HTMLInputElement>('checkbox').disabled).toBe(true);
+    expect(row('hpbars').getByRole<HTMLInputElement>('switch').disabled).toBe(true);
     expect(screen.getByRole('link', { name: 'HP Bar Builder' }).getAttribute('href')).toContain('/docs/hpbars/');
     expect(screen.getByRole('link', { name: 'Hitsound Builder' }).getAttribute('href')).toContain('/docs/hitsound/');
     expect(screen.getByText('Local builder connection off')).toBeTruthy();
@@ -240,7 +285,7 @@ describe('CompLock review and ownership', () => {
     api.chooseComplockHud.mockResolvedValue(batch({ id: 'chosen-hud', safety: [safety], performance: plan() }));
     await mountAt(route);
     await select('hud');
-    await click(screen.getByRole('switch'));
+    await click(screen.getByRole('switch', { name: 'Performance' }));
     expect(api.previewComplockInstall).toHaveBeenCalledWith(expect.objectContaining({
       performance: expect.objectContaining({ presetId: 'grimoire-clean' }),
     }));
@@ -307,7 +352,7 @@ describe('CompLock review and ownership', () => {
     expect(screen.getByText('Manage in Grimoire')).toBeTruthy();
     await click('Cancel');
     expect(element('[data-performance-pending]')).toBeTruthy();
-    expect(row('particles').getByRole<HTMLInputElement>('checkbox').checked).toBe(true);
+    expect(row('particles').getByRole<HTMLInputElement>('switch').checked).toBe(true);
   });
 
   it.each([
@@ -435,7 +480,7 @@ describe('CompLock review and ownership', () => {
     expect(screen.getByText('Found CompLock files installed outside Grimoire. Manage them here to toggle or update them.')).toBeTruthy();
     expect(row('particles').getByText('Installed outside Grimoire')).toBeTruthy();
     expect(row('particles').queryByText('Already installed')).toBeNull();
-    expect(row('particles').getByRole<HTMLInputElement>('checkbox').disabled).toBe(true);
+    expect(row('particles').getByRole<HTMLInputElement>('switch').disabled).toBe(true);
     await click('Manage in Grimoire');
     expect(api.adoptComplockInstall).toHaveBeenCalledOnce();
     expect(within(screen.getByRole('dialog')).getByText('Manage in Grimoire')).toBeTruthy();

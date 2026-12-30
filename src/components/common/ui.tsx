@@ -1,4 +1,4 @@
-import { Children, Fragment, isValidElement, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { Children, Fragment, isValidElement, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { Archive, Check, Loader2, X, type LucideIcon } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import Tx from '../translation/Tx';
@@ -325,6 +325,7 @@ export function ProgressBar({ value, max, label, indeterminate = false, classNam
 
 interface ToggleProps {
     id?: string;
+    'aria-label'?: string;
     checked: boolean;
     onChange: (checked: boolean) => void;
     label?: ReactNode;
@@ -358,11 +359,13 @@ export function ToggleIndicator({ checked, disabled, className = '' }: ToggleInd
     );
 }
 
-export function Toggle({ id, checked, onChange, label, description, className = '', disabled }: ToggleProps) {
+export function Toggle({ id, checked, onChange, label, description, className = '', disabled, 'aria-label': ariaLabel }: ToggleProps) {
     const { visible } = useContentFilter(id);
+    const descriptionId = useId();
     if (!visible) return null;
     return (
-        <label id={id} className={`flex items-start gap-3 group ${disabled ? 'cursor-not-allowed opacity-50' : 'cursor-pointer'} ${className}`}>
+        <label id={id} title={label ? undefined : ariaLabel}
+            className={`flex items-start gap-3 group ${disabled ? 'cursor-not-allowed opacity-50' : 'cursor-pointer'} ${className}`}>
             <div className="relative shrink-0">
                 <input
                     type="checkbox"
@@ -371,6 +374,8 @@ export function Toggle({ id, checked, onChange, label, description, className = 
                     onChange={(e) => !disabled && onChange(e.target.checked)}
                     disabled={disabled}
                     role="switch"
+                    aria-label={ariaLabel}
+                    aria-describedby={ariaLabel && description ? descriptionId : undefined}
                     aria-checked={checked}
                 />
                 <ToggleIndicator
@@ -379,11 +384,11 @@ export function Toggle({ id, checked, onChange, label, description, className = 
                     className="peer-focus-visible:ring-2 peer-focus-visible:ring-accent/70 peer-focus-visible:ring-offset-2 peer-focus-visible:ring-offset-bg-primary peer-disabled:cursor-not-allowed"
                 />
             </div>
-            <div>
+            {(label || description) && <div>
                 {/* The first line matches the switch height and trims to cap height, so the letters sit on the switch's center. */}
                 {label && <span className="flex min-h-6 items-center text-sm font-medium text-text-primary group-hover:text-text-primary transition-colors"><span className="text-trim-cap">{label}</span></span>}
-                {description && <p className="text-xs text-text-secondary mt-0.5">{description}</p>}
-            </div>
+                {description && <p id={descriptionId} className="text-xs text-text-secondary mt-0.5">{description}</p>}
+            </div>}
         </label>
     );
 }
@@ -726,7 +731,7 @@ interface SegmentedControlProps<T extends string> {
      *  leaves dimming to the caller so the control's label can dim alongside it;
      *  `joined` dims its own segments. */
     disabled?: boolean;
-    variant?: 'default' | 'joined';
+    variant?: 'default' | 'joined' | 'underline';
     framed?: boolean;
     size?: 'sm' | 'md';
     panelId?: string;
@@ -740,6 +745,7 @@ export function SegmentedControl<T extends string>({
     const containerRef = useRef<HTMLDivElement>(null);
     const indicatorRef = useRef<HTMLDivElement>(null);
     const joined = variant === 'joined';
+    const underline = variant === 'underline';
     const activeIndex = options.findIndex(option => option.value === value);
     const optionKey = options.map(option => option.value).join('|');
 
@@ -776,9 +782,18 @@ export function SegmentedControl<T extends string>({
             if (!options[next].disabled) { select(next); return; }
         }
     };
+    const container = underline ? 'flex w-full items-center gap-6 border-b border-border'
+        : joined ? 'relative flex rounded-lg p-1 ' + (framed ? 'border border-border bg-bg-secondary/90' : '') + (fill ? ' w-full' : ' w-fit')
+        : 'flex gap-1.5 ' + (fill ? 'w-full' : 'flex-wrap');
+    const tabStyle = (active: boolean) => {
+        const ink = active ? 'text-text-primary' : 'text-text-secondary hover:text-text-primary';
+        if (underline) return 'relative py-2.5 text-sm focus-visible:ring-inset disabled:opacity-40 ' + ink;
+        if (joined) return 'relative z-10 rounded-md text-xs disabled:opacity-40 ' + (size === 'sm' ? 'h-7 px-2.5 ' : 'h-10 px-3 ') + ink;
+        return 'rounded-sm border px-2.5 py-1 text-xs ' + (active ? 'border-accent/70 bg-accent/15 ' : 'border-border bg-bg-tertiary hover:border-accent/40 ') + ink;
+    };
     return (
         <div ref={containerRef} role="tablist" aria-label={label}
-            className={`${joined ? 'relative flex rounded-lg p-1 ' + (framed ? 'border border-border bg-bg-secondary/90' : '') : 'flex gap-1.5'} ${fill ? 'w-full' : joined ? 'w-fit' : 'flex-wrap'} ${className}`}>
+            className={`${container} ${className}`}>
             {joined && <div ref={indicatorRef} aria-hidden data-segment-indicator
                 className="pointer-events-none absolute left-0 top-0 rounded-md border border-accent/60 bg-accent/15 opacity-0 transition-[transform,width,height] duration-200 ease-out motion-reduce:transition-none" />}
             {options.map((opt, i) => {
@@ -800,10 +815,9 @@ export function SegmentedControl<T extends string>({
                                 if (next !== undefined) select(next);
                             }
                         }}
-                        className={`inline-flex min-w-0 items-center justify-center gap-1.5 whitespace-nowrap text-xs font-medium transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-default ${fill ? 'flex-1' : ''} ${joined
-                            ? 'relative z-10 rounded-md disabled:opacity-40 ' + (size === 'sm' ? 'h-7 px-2.5 ' : 'h-10 px-3 ') + (active ? 'text-text-primary' : 'text-text-secondary hover:text-text-primary')
-                            : 'rounded-sm border px-2.5 py-1 ' + (active ? 'border-accent/70 bg-accent/15 text-text-primary' : 'border-border bg-bg-tertiary text-text-secondary hover:border-accent/40 hover:text-text-primary')} ${unavailable ? '' : 'cursor-pointer'}`}>
+                        className={`inline-flex min-w-0 items-center justify-center gap-1.5 whitespace-nowrap font-medium transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-default ${fill ? 'flex-1' : ''} ${tabStyle(active)} ${unavailable ? '' : 'cursor-pointer'}`}>
                         {opt.label}
+                        {underline && active && <span aria-hidden className="absolute inset-x-0 -bottom-px h-0.5 bg-accent" />}
                     </button>
                 );
             })}

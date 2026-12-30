@@ -6,6 +6,7 @@ import { Button } from '../common/ui';
 import BeforeAfterCompare from './BeforeAfterCompare';
 import { Disclosure } from './PerformanceUI';
 import { link } from './performanceStyles';
+import type { moduleVisuals } from './moduleVisuals';
 
 const builders = {
   hpbars: 'https://deadlockconfig.com/docs/hpbars/',
@@ -63,29 +64,14 @@ function hasMeasurements(data: CompLockBenchmark) {
   return data.avgPct !== null || data.onePercentLowPct !== null;
 }
 
-function visualPair(items: CompLockVisual[]) {
-  // The catalog can mark the side in the area field, or use a shared area
-  // and label the two views by title. Never mix areas, clips and stills.
-  const isClip = (item: CompLockVisual) => !!(item.clip?.mp4 || item.clip?.webm);
-  for (const before of items) {
-    const marked = before.area?.toLowerCase() === 'before';
-    if (!marked && before.title?.trim().toLowerCase() !== 'before') continue;
-    const after = items.find(v => isClip(v) === isClip(before) && (marked
-      ? v.area?.toLowerCase() === 'after'
-      : v.area === before.area && v.title?.trim().toLowerCase() === 'after'));
-    if (after) return { before, after };
-  }
+interface Props {
+  component: CompLockComponent;
+  variant: CompLockVariant;
+  installed?: CompLockInstalled;
+  visuals: ReturnType<typeof moduleVisuals>;
 }
 
-function Visuals({ component, variant }: { component: CompLockComponent; variant: CompLockVariant }) {
-  const usable = (v: CompLockVisual) => v.src || v.clip?.mp4 || v.clip?.webm;
-  const selected = variant.visuals.filter(usable);
-  const common = component.visuals.filter(usable);
-  const stills: CompLockVisual[] = [];
-  if (component.before) stills.push({ area: 'before', src: component.before, alt: component.alt });
-  if (component.after) stills.push({ area: 'after', src: component.after, alt: component.alt });
-  const pair = visualPair(selected) ?? visualPair(stills) ?? visualPair(common);
-  const rest = [...selected, ...common, ...stills].filter(v => v !== pair?.before && v !== pair?.after);
+function Visuals({ component, variant, visuals: { pair, rest } }: Props) {
   const title = (visual: CompLockVisual) => visual.alt ?? visual.title ?? component.title;
   return (
     <>
@@ -112,11 +98,7 @@ function Visuals({ component, variant }: { component: CompLockComponent; variant
   );
 }
 
-export default function ModuleInspector({ component, variant, installed }: {
-  component: CompLockComponent;
-  variant: CompLockVariant;
-  installed?: CompLockInstalled;
-}) {
+export default function ModuleInspector({ component, variant, installed, visuals }: Props) {
   const { t } = useTranslation();
   const navigate = useNavigate();
   const builder = component.id === 'hpbars' || component.id === 'hitsounds';
@@ -124,7 +106,7 @@ export default function ModuleInspector({ component, variant, installed }: {
   const showVariant = hasVariants || hasMeasurements(variant.benchmark);
   return (
     <div className="space-y-3 border-t border-border bg-bg-primary/40 p-4 text-xs leading-relaxed text-text-secondary">
-      <Visuals component={component} variant={variant} />
+      <Visuals component={component} variant={variant} visuals={visuals} />
       {(component.id === 'gameinfo' || component.patchFragility !== 'fragile') && (
         <p className="flex flex-wrap items-center gap-2">
           {component.id === 'gameinfo' && <code className="rounded-sm bg-hl/5 px-1.5 font-mono text-2xs">

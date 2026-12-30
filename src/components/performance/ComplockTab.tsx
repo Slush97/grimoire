@@ -113,7 +113,7 @@ export default function ComplockTab({ review, edits, setEdits, disabled, vram, f
             {t('performance.catalog.builder')}
           </a>}
         </div>
-        <ul aria-label={t('performance.catalog.modules')} className={`${panel} divide-y divide-border`}>
+        <ul aria-label={t('performance.catalog.modules')} className="@container space-y-2.5">
           {catalog.components.map(item => {
             const installed = managed.find(m => m.componentId === item.id && !m.customVariant) ??
               managed.find(m => m.componentId === item.id);

@@ -1,4 +1,4 @@
-import { ChevronRight } from 'lucide-react';
+import { Check, ChevronRight, SlidersHorizontal } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router-dom';
 import { useAppStore, type BrowseArtistRef } from '../../stores/appStore';
@@ -72,8 +72,8 @@ export default function CommunityPresets({
     navigate('/browse');
   };
   return (
-    <div className="space-y-4">
-      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+    <div className="@container space-y-4">
+      <div className="grid gap-3 @min-[32rem]:grid-cols-2 @min-[45rem]:grid-cols-3">
         <div role="radiogroup" aria-label={t('performance.presetsLabel')} data-state={applied ? 'active' : 'inactive'}
           className="contents">
           {presets.map(item => {
@@ -81,23 +81,29 @@ export default function CommunityPresets({
             const avatar = AUTHOR_AVATARS[item.author];
             return (
               <label key={item.id} data-preset={item.id} data-selected={checked || undefined}
-                className={`flex min-w-0 cursor-pointer flex-col gap-2 rounded-sm border p-4 transition-colors motion-reduce:transition-none has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-accent ${
+                className={`flex min-w-0 cursor-pointer flex-col gap-3 rounded-sm border p-4 transition-colors motion-reduce:transition-none has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-accent ${
                   checked ? selectedCard : 'border-border bg-bg-secondary hover:border-hl/30'
                 } ${disabled ? 'cursor-not-allowed' : ''}`}>
-                <span className="flex flex-wrap items-center gap-2">
+                <span className="flex items-start gap-2">
                   <input type="radio" className="sr-only" checked={checked} name="performance-preset"
                     disabled={disabled} onChange={() => onPick(item)} />
-                  {avatar ? <img alt="" src={avatar} className="size-6 rounded-full" /> :
-                    <span aria-hidden className="grid size-6 place-items-center rounded-full bg-bg-tertiary text-xs text-text-secondary">
+                  {avatar ? <img alt="" src={avatar} className="size-7 shrink-0 rounded-full object-cover ring-1 ring-hl/10" /> :
+                    <span aria-hidden className="grid size-7 shrink-0 place-items-center rounded-full bg-bg-tertiary text-xs font-medium text-text-secondary ring-1 ring-hl/10">
                       {item.author.charAt(0)}
                     </span>}
-                  <span className="text-sm font-medium text-text-primary">{item.name}</span>
-                  {item.isDefault && <span className="text-xs text-text-secondary">{t('performance.preset.recommended')}</span>}
-                  {item.unstable && <span className="text-xs text-state-warning">{t('performance.preset.experimental')}</span>}
+                  <span className="min-w-0 flex-1 self-center font-mod-title text-sm leading-tight text-balance break-words text-text-primary">{item.name}</span>
+                  <span className={`mt-1 rounded-sm px-1.5 py-0.5 text-2xs ${
+                    item.isDefault ? 'bg-accent/15 text-accent light:text-text-primary' : item.unstable
+                      ? 'bg-state-warning/10 text-state-warning' : 'bg-hl/5 text-text-secondary'
+                  }`}>
+                    {t(item.isDefault ? 'performance.preset.recommended' : item.unstable
+                      ? 'performance.preset.experimental' : `performance.preset.tier.${item.tier}`)}
+                  </span>
                 </span>
-                <span className="text-xs text-text-secondary">{t(`performance.preset.tierBlurb.${item.tier}`)}</span>
-                <span className="mt-auto text-xs text-text-secondary">
-                  {t('performance.hub.authorTier', { name: item.author, tier: t(`performance.preset.tier.${item.tier}`) })}
+                <span className="text-xs leading-relaxed text-pretty text-text-secondary">{t(`performance.preset.tierBlurb.${item.tier}`)}</span>
+                <span className="mt-auto flex items-center justify-between gap-2 border-t border-border/40 pt-2.5 text-2xs text-text-tertiary">
+                  {item.author}
+                  {checked && <Check aria-hidden className="size-3.5 text-accent" />}
                 </span>
               </label>
             );
@@ -105,12 +111,15 @@ export default function CommunityPresets({
         </div>
         <button type="button" data-preset="complock" disabled={disabled} onClick={onComplock}
           className={`${quietFocus} ${panel} col-span-full flex cursor-pointer flex-wrap items-center justify-between gap-3 px-4 py-3 text-left hover:bg-hl/5`}>
-          <span className="min-w-0 flex-1 basis-60">
-            <span className="font-medium text-text-primary">{t('performance.hub.complockConfig')}</span>
-            <span className="ml-2 text-xs text-text-secondary">{t('performance.hub.complockCredit')}</span>
-            <span className="mt-1 block text-xs text-text-secondary">{t('performance.hub.complockBlurb')}</span>
+          <span className="grid size-9 shrink-0 place-items-center rounded-sm border border-hl/10 bg-bg-sunken text-text-secondary">
+            <SlidersHorizontal className="size-4" aria-hidden />
           </span>
-          <span className="flex items-center gap-1 text-xs font-medium text-text-primary">
+          <span className="min-w-0 flex-1 basis-52">
+            <span className="font-mod-title text-sm text-text-primary">{t('performance.hub.complockConfig')}</span>
+            <span className="ml-2 text-2xs text-text-tertiary">{t('performance.hub.complockCredit')}</span>
+            <span className="mt-0.5 block text-xs text-text-secondary">{t('performance.hub.complockBlurb')}</span>
+          </span>
+          <span className="ml-auto flex items-center gap-1 text-xs font-medium text-text-primary">
             {t('performance.hub.openComplock')}<ChevronRight className="size-4" aria-hidden />
           </span>
         </button>

@@ -2997,6 +2997,10 @@ const InstalledPage = memo(function InstalledPage({ viewport, viewportRef, toolb
     () => collectComplockEntries(filteredEntries, selectMode), [filteredEntries, selectMode],
   );
   const totalMatches = visibleEnabled.length + visibleDisabled.length + components.length;
+  const showComponentsFirst = !!searchNeedle || components.some(mod => mod.complock?.pauseState === 'paused-patch');
+  const collection = components.length > 0 && (
+    <ComplockCollection mods={components} searching={!!searchNeedle} onUpdates={() => setUpdateAllConfirmOpen(true)} />
+  );
   const listGroups = useMemo(
     () => (listsView ? buildInstalledListGroups([...visibleEnabled, ...visibleDisabled], modLists, listPreferences.unlistedOrder) : EMPTY_LIST_GROUPS),
     [listsView, visibleEnabled, visibleDisabled, modLists, listPreferences.unlistedOrder],
@@ -3609,8 +3613,7 @@ const InstalledPage = memo(function InstalledPage({ viewport, viewportRef, toolb
         </Suspense>
       )}
 
-      {components.length > 0 && <ComplockCollection mods={components} searching={!!searchNeedle}
-        onUpdates={() => setUpdateAllConfirmOpen(true)} />}
+      {showComponentsFirst && collection && <div className="mb-6">{collection}</div>}
 
       {!listsView && (searchNeedle || filtersActive) && totalMatches === 0 && (
         <div className="flex flex-col items-center justify-center py-16 text-text-secondary">
@@ -3726,6 +3729,10 @@ const InstalledPage = memo(function InstalledPage({ viewport, viewportRef, toolb
         >
           {() => renderSortableSection('disabled')}
         </InstalledSection>
+      )}
+
+      {!showComponentsFirst && collection && (
+        <div className={listsView || visibleDisabled.length > 0 ? 'mt-6' : undefined}>{collection}</div>
       )}
 
       {updateAllConfirmOpen && (

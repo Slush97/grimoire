@@ -4067,7 +4067,7 @@
       "guided": "Guided",
       "community": "Community",
       "custom": "Custom",
-      "active": "{{name}} · Active",
+      "active": "Active",
       "off": "Performance off",
       "modules_one": "{{count}} CompLock module active",
       "modules_other": "{{count}} CompLock modules active",
@@ -4104,7 +4104,6 @@
       "launchFailed": "Could not start a temporary session. Close Deadlock and wait for Steam to finish updating.",
       "current": "This preset is up to date.",
       "checkFailed": "Could not check the author’s latest version. Your installed revision is unchanged.",
-      "authorTier": "{{name}} · {{tier}}",
       "license": "{{name}} ({{license}})",
       "kofi": "Ko-fi",
       "complockConfig": "CompLock config",
@@ -4118,19 +4117,19 @@
     "goals": {
       "smoother": {
         "title": "Smoother team fights",
-        "description": "Keep the look of the map. Reduce ragdoll physics and audio work during busy fights."
+        "description": "Reduce ragdoll physics and audio work in busy fights. Keep the map looking the same."
       },
       "higher": {
         "title": "Higher FPS",
-        "description": "Trim shadows, fog and effects with Clean FPS. Keep textures sharp and distant objects visible."
+        "description": "Trim shadows, fog and effects. Keep textures sharp and distant objects visible."
       },
       "clearer": {
         "title": "Clearer fights",
-        "description": "Cut visual clutter with OptiLock FPS while keeping your camera, texture detail and draw distance."
+        "description": "Cut visual clutter while keeping your camera, texture detail and draw distance."
       },
       "maximum": {
         "title": "Maximum performance",
-        "description": "Use boot’s preset to simplify lighting and effects and reduce draw distance."
+        "description": "Simplify lighting and effects, and shorten draw distance for a higher frame rate."
       },
       "protected": "Display settings stay untouched. Settings are tuned for your PC before applying.",
       "optional": "Add {{name}} from CompLock",
@@ -4139,6 +4138,8 @@
       "ragdolls": "Remove death animations driven by ragdoll physics.",
       "selected": "Selected",
       "active": "Active",
+      "max": "Max",
+      "ready": "Ready to apply {{goal}}",
       "start": "Turn on {{goal}}"
     },
     "layers": {
@@ -4150,6 +4151,16 @@
       "audio": "Audio",
       "visibility-camera": "Visibility & camera",
       "experimental": "Experimental",
+      "description": {
+        "cpu-engine": "How the engine divides work across CPU cores and prepares frames.",
+        "shadows-fog": "Shadow detail, fog and lighting effects like bloom.",
+        "particles-physics": "How much smoke, debris, cloth and ragdoll movement you see.",
+        "textures-memory": "Texture sharpness and how much graphics memory textures use.",
+        "draw-distance": "How far away objects appear and when they lose detail.",
+        "audio": "How often sounds update and which audio effects play.",
+        "visibility-camera": "Outlines, bullet trails and how much of the map fits on screen.",
+        "experimental": "Advanced renderer settings and developer tools that can affect stability."
+      },
       "other": "Other changes",
       "applied": "{{count}} applied",
       "skipped": "{{count}} skipped for your PC",
@@ -4301,7 +4312,7 @@
       "loading": "Loading the signed catalog…",
       "failed": "Could not refresh the signed catalog. Check your connection and try again.",
       "setupFailed": "Could not read the installed modules. Check your Deadlock folder.",
-      "help": "Click a module to preview it. Check boxes to pick modules, then click Apply.",
+      "help": "Click a module to preview it. Use the switches to choose modules, then click Apply.",
       "builder": "Open saved pack",
       "modules": "CompLock modules",
       "files": "Found CompLock files installed outside Grimoire. Manage them here to toggle or update them.",
@@ -4403,6 +4414,7 @@
       "method": "Test methodology"
     },
     "compare": {
+      "label": "Compare",
       "view": "Comparison view",
       "before": "Before",
       "after": "After",
@@ -4576,8 +4588,10 @@
     },
     "collection": {
       "title": "Mod updates",
-      "count": "{{active}} of {{count}} active",
+      "count": "{{count}} active",
       "paused": "{{count}} paused",
+      "available_one": "{{count}} update",
+      "available_other": "{{count}} updates",
       "updates": "CompLock updates",
       "manage": "Open Performance",
       "revision": "Revision {{value}}",
@@ -4586,7 +4600,7 @@
       "unpin": "Unlock version",
       "pinName": "Lock version for {{name}}",
       "unpinName": "Unlock version for {{name}}",
-      "restoreIntent": "Restore when compatible",
+      "restoreIntent": "Restore {{name}} when compatible",
       "reviewName": "Review update for {{name}}",
       "reviewAll": "Review {{count}} updates",
       "gamebanana": "Update GameBanana mods",
