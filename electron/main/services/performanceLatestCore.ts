@@ -17,6 +17,7 @@
 import { createHash } from 'crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'fs';
 import { dirname, join } from 'path';
+import { reviewedOperations } from './performancePolicy';
 import {
     CLASSIFICATION,
     getFamily,
@@ -28,6 +29,7 @@ import {
 } from './performanceConfigData';
 import {
     type ConvarLayout,
+    type GenProblem,
     generatePresetBody,
     generateVideoBody,
     keyExcluded,
@@ -78,6 +80,7 @@ export interface LatestRelease {
      *  yet, or opt-in keys upstream moved outside the ConVars block. They are
      *  simply never written; the UI reports the count. */
     withheld: string[];
+    problems?: GenProblem[];
     /** Set when the fetched file is byte-identical to a bundled release, whose
      *  version identity is then reused: the marker should say "v4.6", not a
      *  sha, when the content IS v4.6. */
@@ -185,7 +188,7 @@ export type BuildLatestResult =
 export function buildLatestRelease(input: BuildLatestInput): BuildLatestResult {
     const family = getFamily(input.presetId);
     const verbatim = family.upstream.verbatimVideo === true;
-    if (family.id !== input.presetId) {
+    if (family.id !== input.presetId || family.tier === 'clean') {
         return { ok: false, error: `unknown preset id ${input.presetId}` };
     }
 
@@ -212,10 +215,11 @@ export function buildLatestRelease(input: BuildLatestInput): BuildLatestResult {
 
     const configHash = sha256(input.configText);
     const videoHash = input.videoText === null ? null : sha256(input.videoText);
+    const importOptions = { allowDisplayOverrides: verbatim, reviewed: reviewedOperations };
     const variants = variantTexts.map((v) => ({
         id: v.id,
         sha256: sha256(v.text),
-        video: generateVideoBody(parseVideoConfig(v.text), CLASSIFICATION, verbatim),
+        video: generateVideoBody(parseVideoConfig(v.text), CLASSIFICATION, verbatim, importOptions),
     }));
     const variantKey = (list: ReadonlyArray<{ id: string; sha256: string }>) =>
         list.map((v) => `${v.id}:${v.sha256}`).join(',');
@@ -233,13 +237,13 @@ export function buildLatestRelease(input: BuildLatestInput): BuildLatestResult {
 
     const baseline = parseConfig(input.baselineText);
     const config = parseConfig(input.configText);
-    const body = generatePresetBody(baseline, config, CLASSIFICATION);
+    const body = generatePresetBody(baseline, config, CLASSIFICATION, reviewedOperations);
     const bodyProblem = validateGeneratedBody(baseline, config, body);
     if (bodyProblem) return { ok: false, error: bodyProblem };
     const video =
         input.videoText === null
             ? { settings: [], problems: [] }
-            : generateVideoBody(parseVideoConfig(input.videoText), CLASSIFICATION, verbatim);
+            : generateVideoBody(parseVideoConfig(input.videoText), CLASSIFICATION, verbatim, importOptions);
 
     const ref = input.refKind === 'tag' ? input.ref : input.commit.slice(0, 8);
     let version = bundledTwin?.version ?? versionFor(input.refKind, input.ref, input.commit);
@@ -250,6 +254,7 @@ export function buildLatestRelease(input: BuildLatestInput): BuildLatestResult {
         version = `${version}.${input.commit.slice(0, 8)}`;
     }
 
+    const problems = [...body.problems, ...video.problems, ...variants.flatMap((v) => v.video.problems)];
     const release: LatestRelease = {
         presetId: input.presetId,
         version,
@@ -275,13 +280,8 @@ export function buildLatestRelease(input: BuildLatestInput): BuildLatestResult {
                   })),
               }
             : {}),
-        withheld: [
-            ...new Set(
-                [...body.problems, ...video.problems, ...variants.flatMap((v) => v.video.problems)].map(
-                    (p) => p.key
-                )
-            ),
-        ],
+        withheld: [...new Set(problems.map((problem) => problem.key))],
+        problems,
         ...(bundledTwin ? { matchesBundled: bundledTwin.version } : {}),
         classification: CLASSIFICATION_HASH,
     };
@@ -293,10 +293,14 @@ export function buildLatestRelease(input: BuildLatestInput): BuildLatestResult {
 export function latestAsPreset(release: LatestRelease): PerformancePreset {
     const family = getFamily(release.presetId);
     const verbatim = family.upstream.verbatimVideo === true;
-    const video = generateVideoBody(release.video ?? [], CLASSIFICATION, verbatim).settings;
+    const importOptions = { allowDisplayOverrides: verbatim };
+    const video = generateVideoBody(release.video ?? [], CLASSIFICATION, verbatim, importOptions).settings;
     const defaultVariant = family.upstream.videoFiles?.[0].variant;
     const kept = (key: string) => !keyExcluded(key, CLASSIFICATION);
     return {
+        tracked: true,
+        trackedDate: release.date,
+        withheld: release.problems,
         id: family.id,
         name: family.name,
         version: release.version,
@@ -328,7 +332,7 @@ export function latestAsPreset(release: LatestRelease): PerformancePreset {
                       { id: defaultVariant, video },
                       ...release.videoVariants.map((v) => ({
                           id: v.id,
-                          video: generateVideoBody(v.video, CLASSIFICATION, verbatim).settings,
+                          video: generateVideoBody(v.video, CLASSIFICATION, verbatim, importOptions).settings,
                       })),
                   ],
               }
@@ -345,7 +349,8 @@ export function resolveCachedPreset(
     version: string | null | undefined
 ): PerformancePreset | null {
     const cached = getCachedLatest(dir, presetId);
-    if (cached && (version === 'latest' || version === cached.version)) {
+    if (cached && getFamily(presetId).tier !== 'clean' && cached.presetId === presetId &&
+        (version === 'latest' || version === cached.version)) {
         return latestAsPreset(cached);
     }
     return null;

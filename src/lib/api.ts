@@ -952,6 +952,10 @@ export async function launchModded(): Promise<void> {
   return window.electronAPI.launchModded();
 }
 
+export async function launchWithoutPerformance(): Promise<void> {
+  return window.electronAPI.launchWithoutPerformance();
+}
+
 export async function launchVanilla(): Promise<void> {
   return window.electronAPI.launchVanilla();
 }
@@ -1104,6 +1108,17 @@ export async function fixGameinfo(): Promise<GameinfoStatus> {
 export async function getPerformanceConfigStatus(): Promise<PerformanceConfigStatus> {
   return window.electronAPI.getPerformanceConfigStatus();
 }
+
+export const getHardwareProfile = () => window.electronAPI.getHardwareProfile();
+export const previewPerformancePlan = (request?: import('../types/performance').PerformancePlanRequest) =>
+  window.electronAPI.previewPerformancePlan(request);
+export const commitPerformancePlan = (planId: string) => window.electronAPI.commitPerformancePlan(planId);
+export const getPerformanceUpstreamDiff = (presetId: string, bundledOnly = false) =>
+  window.electronAPI.getPerformanceUpstreamDiff(presetId, bundledOnly);
+export const getPerformanceHistory = () => window.electronAPI.getPerformanceHistory();
+export const undoLastPerformanceChange = () => window.electronAPI.undoLastPerformanceChange();
+export const restoreLastWorkingPerformanceSetup = () => window.electronAPI.restoreLastWorkingPerformanceSetup();
+export const repairPerformanceWithShield = () => window.electronAPI.repairPerformanceWithShield();
 
 export async function listPerformancePresets(): Promise<PerformancePresetSummary[]> {
   return window.electronAPI.listPerformancePresets();

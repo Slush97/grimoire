@@ -1,4 +1,9 @@
 import type { ProfileShuffle } from '../lib/profileShuffle';
+import type {
+    PerformanceHardwareProfile, PerformanceHistoryEntry, PerformancePlanPreview,
+    PerformancePlanRequest, PerformanceUpstreamDiff,
+} from './performance';
+export type * from './performance';
 import type { AppTheme } from '../lib/theme';
 import type { ModSafetyPrompt, InstalledModSafety } from './modSafety';
 import type { ChooseModUpdateReplacementArgs, ModUpdateState, StartModUpdatesArgs } from './modUpdates';
@@ -214,6 +219,7 @@ export interface PerformancePresetSummary {
     /** Upstream version of the newest bundled release, e.g. '2.8.2' or '4.2'. */
     version: string;
     tier:
+        | 'clean'
         | 'light'
         | 'balanced'
         | 'preview'
@@ -249,6 +255,12 @@ export interface PerformancePresetSummary {
 /** State of the applied performance preset in gameinfo.gi.
  *  'wiped' means it was applied before but a game update reset the file. */
 export interface PerformanceConfigStatus {
+    needsSafetyReview?: boolean;
+    heldBackActiveCount?: number;
+    policyWithheld?: string[];
+    approvedDigest?: string;
+    appliedRelease?: PerformancePresetVersion;
+    errorKey?: 'stale' | 'suspended' | 'missingSource' | 'recovery' | 'write' | 'pinProtected' | 'pinGameplay' | 'pinInvalid';
     state: 'not-applied' | 'applied' | 'unmanaged' | 'wiped' | 'error';
     /** The unmarked file still contains the last preset’s expected ConVars. */
     unmanagedConvarsMatch?: boolean;
@@ -1287,6 +1299,7 @@ export interface ElectronAPI {
 
     // Launch
     launchModded: () => Promise<void>;
+    launchWithoutPerformance: () => Promise<void>;
     launchVanilla: () => Promise<void>;
     getGameRunningStatus: () => Promise<GameRunningStatus>;
     stopGame: () => Promise<StopGameResult>;
@@ -1323,6 +1336,14 @@ export interface ElectronAPI {
     getGameinfoStatus: () => Promise<GameinfoStatus>;
     fixGameinfo: () => Promise<GameinfoStatus>;
     getPerformanceConfigStatus: () => Promise<PerformanceConfigStatus>;
+    getHardwareProfile: () => Promise<PerformanceHardwareProfile>;
+    previewPerformancePlan: (request?: PerformancePlanRequest) => Promise<PerformancePlanPreview>;
+    commitPerformancePlan: (planId: string) => Promise<PerformanceConfigStatus>;
+    getPerformanceUpstreamDiff: (presetId: string, bundledOnly?: boolean) => Promise<PerformanceUpstreamDiff>;
+    getPerformanceHistory: () => Promise<PerformanceHistoryEntry[]>;
+    undoLastPerformanceChange: () => Promise<PerformanceConfigStatus>;
+    restoreLastWorkingPerformanceSetup: () => Promise<PerformanceConfigStatus>;
+    repairPerformanceWithShield: () => Promise<PerformanceConfigStatus>;
     listPerformancePresets: () => Promise<PerformancePresetSummary[]>;
     applyPerformanceConfig: (
         presetId?: string,

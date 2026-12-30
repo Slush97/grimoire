@@ -471,6 +471,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
 
     // Launch
     launchModded: () => ipcRenderer.invoke('launch-modded'),
+    launchWithoutPerformance: () => ipcRenderer.invoke('launch-modded', true),
     launchVanilla: () => ipcRenderer.invoke('launch-vanilla'),
     getGameRunningStatus: () => ipcRenderer.invoke('get-game-running-status'),
     stopGame: () => ipcRenderer.invoke('stop-game'),
@@ -528,6 +529,15 @@ contextBridge.exposeInMainWorld('electronAPI', {
     getGameinfoStatus: () => ipcRenderer.invoke('get-gameinfo-status'),
     fixGameinfo: () => ipcRenderer.invoke('fix-gameinfo'),
     getPerformanceConfigStatus: () => ipcRenderer.invoke('get-performance-config-status'),
+    getHardwareProfile: () => ipcRenderer.invoke('get-hardware-profile'),
+    previewPerformancePlan: (request) => ipcRenderer.invoke('preview-performance-plan', request),
+    commitPerformancePlan: (planId) => ipcRenderer.invoke('commit-performance-plan', planId),
+    getPerformanceUpstreamDiff: (presetId, bundledOnly) =>
+        ipcRenderer.invoke('get-performance-upstream-diff', presetId, bundledOnly),
+    getPerformanceHistory: () => ipcRenderer.invoke('get-performance-history'),
+    undoLastPerformanceChange: () => ipcRenderer.invoke('undo-last-performance-change'),
+    restoreLastWorkingPerformanceSetup: () => ipcRenderer.invoke('restore-last-working-performance-setup'),
+    repairPerformanceWithShield: () => ipcRenderer.invoke('repair-performance-with-shield'),
     listPerformancePresets: () => ipcRenderer.invoke('list-performance-presets'),
     applyPerformanceConfig: (
         presetId?: string,

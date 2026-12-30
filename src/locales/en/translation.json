@@ -3896,6 +3896,7 @@
     "preset": {
       "authorMods": "Mods",
       "tier": {
+        "clean": "Clean FPS",
         "light": "Light",
         "balanced": "Balanced",
         "preview": "Preview",
@@ -3906,6 +3907,7 @@
         "ultraPotato": "Ultra Potato"
       },
       "tierBlurb": {
+        "clean": "Cuts shadows, fog and combat effects while keeping sharp textures, full draw distance and your display settings.",
         "light": "Close to Balanced, but keeps the full draw distance so buildings and players don't pop in.",
         "balanced": "A solid all-round gain that keeps the game looking close to normal.",
         "preview": "The author's in-progress tuning. Newer changes, less testing.",
@@ -3939,12 +3941,58 @@
       "optionNewest": "{{ref}} ({{date}}, newest)"
     },
     "trackLatest": {
-      "label": "Always use the newest version",
-      "description": "Grimoire checks the config author's GitHub for updates. Offline, it uses the version bundled with Grimoire."
+      "label": "Check for updates",
+      "description": "Check the author's GitHub for new versions. Your current version stays installed until you review and accept an update."
+    },
+    "review": {
+      "title": "Review performance update",
+      "summary": "From {{from}} to {{to}} · {{added}} added, {{changed}} changed, {{removed}} removed",
+      "revision": "Revised version {{to}} · {{added}} added, {{changed}} changed, {{removed}} removed",
+      "active_one": "Your active config includes {{count}} setting the Safety Shield would hold back.",
+      "active_other": "Your active config includes {{count}} settings the Safety Shield would hold back.",
+      "repair": "Repair with Safety Shield",
+      "held_one": "Review {{count}} setting Grimoire will hold back",
+      "held_other": "Review {{count}} settings Grimoire will hold back",
+      "apply": "Apply reviewed update",
+      "keep": "Keep current version"
+    },
+    "error": {
+      "stale": "The files or the selected version changed. Review the update again.",
+      "editor": "Could not open gameinfo.gi. Check the selected editor and Deadlock folder.",
+      "pinProtected": "Grimoire cannot pin this setting. Choose a supported ConVar.",
+      "pinGameplay": "Turn on this setting under the author's gameplay controls before pinning it.",
+      "pinInvalid": "Check the ConVar name and value, then try again.",
+      "suspended": "Wait for the session without performance settings to end.",
+      "missingSource": "This version is unavailable. Choose a bundled version to continue.",
+      "recovery": "Grimoire could not verify the saved setup. Check your files before trying again.",
+      "write": "Grimoire could not update the configuration. Close Deadlock and check that the files are writable."
+    },
+    "guardrail": {
+      "protectedSection": "Changing this section can break mod loading or rendering.",
+      "protectedKey": "The game controls this setting.",
+      "unsafeValue": "This value can destabilize the game.",
+      "invalidEntry": "This setting cannot be written safely.",
+      "queuedBuffers": "Disabling queued commands can stall the renderer.",
+      "frameSync": "Disabling frame synchronization can cause memory pressure.",
+      "spectator": "Disabling delta frames can increase spectator processing costs.",
+      "physics": "This change can break animation or physics.",
+      "lighting": "This change can make the map too dark or crash the game.",
+      "threading": "The engine chooses how to divide work across your CPU.",
+      "simulation": "This limit can slow the simulation or increase collision work.",
+      "timing": "This change affects frame or input timing.",
+      "unreviewed": "This upstream change needs review before Grimoire can apply it.",
+      "slowCpu": "This setting is intended for slower processors.",
+      "textureBudget": "This would sharply reduce texture quality or available texture memory.",
+      "unknownMemory": "Grimoire could not verify the graphics memory available to Deadlock.",
+      "vendor": "This setting is for a different graphics vendor.",
+      "platform": "This setting is for a different operating system.",
+      "renderer": "This setting is for a different graphics API.",
+      "vulkanBlur": "Disabling this blur can break the pause menu on NVIDIA with Vulkan.",
+      "display": "Your monitor, display mode, frame cap and latency settings stay under your control."
     },
     "video": {
-      "description_one": "This config also sets {{count}} in-game video setting it needs to look right. Your resolution, display mode and frame cap stay as they are.",
-      "description_other": "This config also sets {{count}} in-game video settings it needs to look right. Your resolution, display mode and frame cap stay as they are.",
+      "description_one": "This config includes {{count}} video setting. Grimoire protects your display, V-Sync and frame cap by default.",
+      "description_other": "This config includes {{count}} video settings. Grimoire protects your display, V-Sync and frame cap by default.",
       "changed_one": "{{count}} of them was changed in game since.",
       "changed_other": "{{count}} of them were changed in game since.",
       "reapply": "Put them back",
@@ -3956,7 +4004,7 @@
         "shadows": "On"
       }
     },
-    "description": "Community configs that raise your frame rate by trimming Deadlock's graphics settings.",
+    "description": "Trim graphics effects to improve your frame rate. Safety Shield holds back risky settings by default.",
     "on": "On",
     "off": "Off",
     "presetsLabel": "Performance config",
@@ -3980,7 +4028,8 @@
     "resetOverrides_other": "Discard {{count}} overrides",
     "overrides": {
       "title": "Pinned values",
-      "description": "Pinned values apply to every preset. Turn one off to keep its value without writing it; preset updates won't change it.",
+      "description": "Pins follow you across presets and updates. Turn a pin off to keep its value without writing it. Safety checks still apply.",
+      "held": "Saved, held back by safety checks",
       "count_one": "{{enabled}} of {{count}} on",
       "count_other": "{{enabled}} of {{count}} on",
       "empty": "No pinned values. Add one below and it will apply to every preset.",

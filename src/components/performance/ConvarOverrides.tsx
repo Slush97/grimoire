@@ -10,6 +10,7 @@ interface ConvarOverridesProps {
   overrides: PerformanceConvarPins;
   /** What each key currently holds in gameinfo.gi, when it is present there. */
   fileValues?: Record<string, string>;
+  policyWithheld?: readonly string[];
   disabled?: boolean;
   onSet: (key: string, value: string) => Promise<PerformanceConfigStatus | null>;
   onToggle: (key: string, enabled: boolean) => Promise<PerformanceConfigStatus | null>;
@@ -27,6 +28,7 @@ const invalidValue = (value: string) => !value || value.includes('//') || /["\\{
 export default function ConvarOverrides({
   overrides,
   fileValues,
+  policyWithheld,
   disabled,
   onSet,
   onToggle,
@@ -41,6 +43,7 @@ export default function ConvarOverrides({
   const [pending, setPending] = useState(false);
 
   const rows = Object.entries(overrides).sort(([a], [b]) => a.localeCompare(b));
+  const held = new Set(policyWithheld?.map((id) => id.toLowerCase()));
   const enabledCount = rows.filter(([, pin]) => pin.enabled).length;
   const busy = disabled || pending;
 
@@ -49,7 +52,7 @@ export default function ConvarOverrides({
     try {
       const result = await action();
       if (!result || result.state === 'error') {
-        setError(result?.message ?? t('performance.overrides.failed'));
+        setError(result?.errorKey ? t(`performance.error.${result.errorKey}`) : t('performance.overrides.failed'));
         return false;
       }
       setError(null);
@@ -193,6 +196,9 @@ export default function ConvarOverrides({
                     <span className="text-xs text-text-secondary">
                       {t('performance.overrides.fileValue', { value: inFile })}
                     </span>
+                  )}
+                  {pin.enabled && held.has(`convars/${convar.toLowerCase()}`) && (
+                    <span className="text-xs text-state-warning">{t('performance.overrides.held')}</span>
                   )}
                   <div className="ml-auto flex flex-wrap items-center gap-2">
                     <Button

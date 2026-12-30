@@ -28,8 +28,10 @@ import {
     classificationFromManifest,
     generatePresetBody,
     generateVideoBody,
+    keyExcluded,
     parseConfig,
     parseVideoConfig,
+    pathExcluded,
 } from '../electron/main/services/performancePresetGen.ts';
 
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
@@ -187,7 +189,7 @@ function emit(manifest, presets) {
     L.push(`// Regenerate with:  pnpm perf:presets`);
     L.push(`// Pins and exclusions live in scripts/performance-presets.json.`);
     L.push(`//`);
-    L.push(`// Each preset is a section/key diff of a pinned upstream gameinfo.gi`);
+    L.push(`// Community presets are section/key diffs of pinned upstream gameinfo.gi`);
     L.push(`// against the stock baseline, so Grimoire can patch the user's existing`);
     L.push(`// file in place instead of replacing it (which is how upstream ships).`);
     L.push(`// That keeps Grimoire's SearchPaths block (mods, overflow folders,`);
@@ -198,10 +200,9 @@ function emit(manifest, presets) {
     L.push(`// individually controllable: creator visibility/camera values default on,`);
     L.push(`// while developer/testing tools require explicit opt-in.`);
     L.push(`//`);
-    L.push(`// Upstream licensing: the preset values below are derived from GPL-3.0`);
-    L.push(`// projects, credited per preset in \`upstream\`.`);
+    L.push(`// Clean FPS is defined locally. Community sources are credited per preset.`);
     L.push(``);
-    L.push(`import type { ConvarLayout, PresetGenClassification } from './performancePresetGen';`);
+    L.push(`import type { ConvarLayout, GenProblem, PresetGenClassification } from './performancePresetGen';`);
     L.push(``);
     L.push(`/** One key edit inside a gameinfo.gi section. \`remove: true\` comments the`);
     L.push(` *  existing line out (engine falls back to its built-in default), matching`);
@@ -244,8 +245,7 @@ function emit(manifest, presets) {
     L.push(`     *  default first, each with every name it has had next to the config`);
     L.push(`     *  (current first). Absent when the only one is the sibling video.txt. */`);
     L.push(`    videoFiles?: ReadonlyArray<{ variant: string; files: string[] }>;`);
-    L.push(`    /** The author's video.txt is written whole, display settings and caps`);
-    L.push(`     *  included: their config only looks right with it pasted in as shipped. */`);
+    L.push(`    /** Keep authored render values as candidates. Display protection is separate. */`);
     L.push(`    verbatimVideo?: boolean;`);
     L.push(`    /** Human-facing upstream version (a git tag where one exists). */`);
     L.push(`    ref: string;`);
@@ -287,7 +287,7 @@ function emit(manifest, presets) {
     L.push(`    /** video.txt settings ([bare convar, value], written as \`setting.<convar>\`)`);
     L.push(`     *  from the video.txt upstream ships next to this release's gameinfo.gi`);
     L.push(`     *  (the default variant, for a preset that ships several). Empty when it`);
-    L.push(`     *  ships none. Display settings are already stripped. */`);
+    L.push(`     *  ships none. The planner protects display settings at write time. */`);
     L.push(`    video: ReadonlyArray<readonly [string, string]>;`);
     L.push(`    /** The other video.txt variants this release ships besides the default,`);
     L.push(`     *  each pinned by its own sha256. Absent when it ships one or none. */`);
@@ -315,6 +315,10 @@ function emit(manifest, presets) {
     L.push(`/** One preset resolved at one release: the flat shape the patcher works`);
     L.push(` *  with, so applying does not care that a version axis exists. */`);
     L.push(`export interface PerformancePreset {`);
+    L.push(`    /** Unreviewed operations withheld by the runtime importer. */`);
+    L.push(`    tracked?: boolean;`);
+    L.push(`    trackedDate?: string;`);
+    L.push(`    withheld?: readonly GenProblem[];`);
     L.push(`    id: string;`);
     L.push(`    name: string;`);
     L.push(`    /** Upstream version with any leading 'v' stripped; goes in the file marker. */`);
@@ -355,6 +359,7 @@ function emit(manifest, presets) {
     emitList('excludeSections', manifest.exclude.sections, (s) => `[${s.map(q).join(', ')}]`);
     emitList('excludeKeys', manifest.exclude.keys, (k) => q(k.key));
     emitList('excludePatterns', manifest.exclude.patterns ?? [], (p) => q(p.pattern));
+    emitList('riskPatterns', manifest.riskPatterns ?? [], q);
     emitList('optInKeys', manifest.optIn.keys, (k) => `{ key: ${q(k.key)}, group: ${q(k.group)} }`);
     emitList('optInPatterns', manifest.optIn.patterns ?? [], q);
     emitList('allowInBody', manifest.optIn.allowInBody ?? [], (k) => q(k.key));
@@ -575,6 +580,44 @@ async function main() {
 
     const presets = [];
     for (const entry of manifest.presets) {
+        if (entry.source === 'builtin') {
+            const { sectionOps, version, date } = entry;
+            const convars = Object.entries(entry.convars);
+            // A first-party cut must identify a real, editable stock setting.
+            // Catch section moves and misspellings before generating a release.
+            for (const op of sectionOps) {
+                const id = [...op.path, op.key].join('/');
+                if (!baseline.entries.has(id) || pathExcluded(op.path, classification.excludeSections) ||
+                    keyExcluded(op.key, classification)) fail(`Invalid built-in operation ${id}`);
+            }
+            for (const [key, value] of convars) {
+                if (keyExcluded(key, classification) || typeof value !== 'string' || !value.trim()) {
+                    fail(`Invalid built-in ConVar ${key}`);
+                }
+            }
+            // Local revisions use a content identifier in the same marker
+            // slot as a community commit. They have no remote update feed.
+            const digest = sha256(JSON.stringify({ sectionOps, convars }));
+            presets.push({
+                ...entry,
+                constName: camel(entry.id),
+                isDefault: entry.default === true,
+                upstream: {
+                    repo: 'Slush97/grimoire',
+                    url: 'https://github.com/Slush97/grimoire/blob/main/scripts/performance-presets.json',
+                    path: 'scripts/performance-presets.json',
+                    license: 'MIT',
+                    credit: 'Grimoire',
+                },
+                releases: [{
+                    version, ref: version, refKind: 'prose', date,
+                    commit: digest.slice(0, 40), sha256: digest, videoSha256: null,
+                    sectionOps, convars, convarLayout: [], optIn: [],
+                    video: [], videoVariants: [], supersedes: [],
+                }],
+            });
+            continue;
+        }
         const source = manifest.sources[entry.source];
         if (!source) fail(`Preset ${entry.id} names unknown source ${entry.source}`);
 
@@ -670,7 +713,9 @@ async function main() {
                 const videoPath = videoPathFor(entry, spec, release.ref);
                 const videoText = await fetchAt(source.repo, release.commit, videoPath);
                 verify(videoText, sha, `${entry.id} (${videoPath}) at ${release.ref}`);
-                const body = generateVideoBody(parseVideoConfig(videoText), classification, source.verbatimVideo === true);
+                const body = generateVideoBody(parseVideoConfig(videoText), classification, source.verbatimVideo === true, {
+                    allowDisplayOverrides: source.verbatimVideo === true,
+                });
                 for (const problem of body.problems) sink(problem.key);
                 return body.settings;
             };
@@ -820,6 +865,7 @@ async function refreshPins(manifest, target) {
     const wanted = target === 'all' ? null : target;
     const sourcesToBump = new Set(
         manifest.presets
+            .filter((p) => p.source !== 'builtin')
             .filter((p) => !wanted || p.id === wanted || p.source === wanted)
             .map((p) => p.source)
     );

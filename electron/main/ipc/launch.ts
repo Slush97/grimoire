@@ -36,7 +36,7 @@ function emitRestore(result: RestoreResult): void {
     win?.webContents.send('vanilla-restore-complete', result);
 }
 
-ipcMain.handle('launch-modded', async (): Promise<void> => {
+ipcMain.handle('launch-modded', async (_event, withoutPerformance?: boolean): Promise<void> => {
     const deadlockPath = getActiveDeadlockPath();
     if (!deadlockPath) {
         throw new Error('No Deadlock path configured');
@@ -44,6 +44,7 @@ ipcMain.handle('launch-modded', async (): Promise<void> => {
     try {
         await launchModded({
             deadlockPath,
+            launchWithoutPerformance: withoutPerformance === true,
             onRestoreComplete: emitRestore,
             beforeLaunch: async () => {
                 await reconcileCursorPack(deadlockPath).catch((err) =>

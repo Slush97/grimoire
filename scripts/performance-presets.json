@@ -71,7 +71,7 @@
       "license": "GPL-3.0",
       "credit": "OptiLock by dacooder and contributors",
       "verbatimVideo": true,
-      "$verbatimVideoComment": "dacooder's README says to delete everything under DeviceID in your video.txt and paste his in whole; tested 2026-10-16, the configs only look right that way. So video.exclude (display keys) and video.max (dacooder asked for his mip bias 6/8 as shipped, not capped) do not apply to OptiLock video.txt bodies. exclude.keys/patterns and the opt-in dedupe (r_citadel_outlines follows its gameinfo.gi toggle) still apply. Display keys are restored on Remove from the sidecar's undo record, and a value changed in game afterwards is kept on reapply.",
+      "$verbatimVideoComment": "Keep OptiLock's original render values as candidates. Display overrides require explicit consent even for this source. Hardware policy still applies to texture cuts.",
       "refKind": "tag",
       "releases": [
         {
@@ -95,10 +95,47 @@
   },
   "presets": [
     {
+      "id": "grimoire-clean",
+      "name": "Clean FPS",
+      "tier": "clean",
+      "default": true,
+      "source": "builtin",
+      "author": "Grimoire",
+      "version": "1.0",
+      "date": "2026-12-30",
+      "$comment": "Leave engine scheduling (-1), queued buffers, texture streaming, draw distance, lighting and spectator deltas at stock. Limit ragdolls without disabling physics. Use SceneSystem for both fog switches. The engine marks r_enable_volume_fog, r_enable_cubemap_fog and sc_disable_spotlight_shadows as gameinfo_cannot_override.",
+      "sectionOps": [
+        { "path": ["WorldRenderer"], "key": "GrassCastsShadows", "value": "0" },
+        { "path": ["SceneSystem"], "key": "CubemapFog", "value": "0" },
+        { "path": ["SceneSystem"], "key": "VolumetricFog", "value": "0" }
+      ],
+      "convars": {
+        "r_citadel_shadow_quality": "0",
+        "lb_enable_shadow_casting": "0",
+        "lb_csm_draw_alpha_tested": "0",
+        "lb_csm_draw_translucent": "0",
+        "csm_max_num_cascades_override": "0",
+        "csm_viewmodel_shadows": "false",
+        "r_citadel_fog_quality": "0",
+        "r_ssao": "0",
+        "r_citadel_ssao_quality": "0",
+        "r_effects_bloom": "0",
+        "r_post_bloom": "0",
+        "r_depth_of_field": "0",
+        "panorama_disable_blur": "true",
+        "panorama_allow_transitions": "false",
+        "cloth_sim_on_tick": "0",
+        "cl_ragdoll_limit": "1",
+        "sc_clutter_enable": "false",
+        "r_citadel_disable_particle_lights": "true",
+        "snd_steamaudio_max_occlusion_samples": "32",
+        "snd_boxverb_simd": "false"
+      }
+    },
+    {
       "id": "sqooky-default",
       "name": "Sqooky's Default",
       "tier": "balanced",
-      "default": true,
       "source": "optimizationlock",
       "path": "Sqooky's .gi/gameinfo.gi",
       "sha256": {
@@ -262,6 +299,11 @@
       "author": "dacooder"
     }
   ],
+  "riskPatterns": [
+    "thread|threadpool|async|worker|affinity|queued?(?:command|_?buffer)|cmd_?list",
+    "(?:^|_)(?:tick|subtick|timescale|timestep|simulate|simulation|prediction|interp|usercmd|tickpacket)",
+    "^engine_|^host_|^net_|^fs_|^sys_|frame_?sync|render_?ahead|preload|slow_?cpu"
+  ],
   "video": {
     "$comment": [
       "Some presets ship a video.txt next to their gameinfo.gi, and their authors",
@@ -284,8 +326,8 @@
       "Grimoire writes only `setting.*` entries, never the header (Version,",
       "VendorID, DeviceID), and records each value it replaced in the applied-state",
       "sidecar so Remove puts them back. Keys matching `exclude` describe the",
-      "user's screen rather than render cost and are never written, whatever",
-      "upstream ships. Every other key then goes through the same exclude/opt-in",
+      "user's screen and require explicit display consent before writing.",
+      "Every other key then goes through the same exclude/opt-in",
       "classification as gameinfo.gi convars: an opt-in convar is left to its",
       "gameinfo.gi toggle, and an unclassified gameplay-shaped key fails the run."
     ],
@@ -329,6 +371,10 @@
       {
         "pattern": "^mat_vsync$",
         "why": "Frame pacing depends on the user's monitor and VRR setup. OptiLock's own README recommends V-Sync with G-Sync while its file turns V-Sync off."
+      },
+      {
+        "pattern": "^r_low_latency$",
+        "why": "The user controls latency and frame pacing."
       },
       {
         "pattern": "^fps_max",

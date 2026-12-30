@@ -144,6 +144,16 @@ describe('PerformanceConfigCard', () => {
       getPerformanceConfigStatus: vi.fn(async () => status),
       listPerformancePresets: vi.fn(async () => PRESETS),
       checkPerformanceLatest: vi.fn(async () => latest),
+      getPerformanceUpstreamDiff: vi.fn(async () => ({
+        hasUpdate: true, currentVersion: '2.9', latestVersion: latest.version,
+        addedCount: 1, changedCount: 0, removedCount: 0,
+        preview: { planId: 'reviewed-id', presetId: 'sqooky-default', heldBack: [] },
+      })),
+      commitPerformancePlan: vi.fn(async () => {
+        status = applied('sqooky-default', latest.version!);
+        return status;
+      }),
+      undoLastPerformanceChange: vi.fn(async () => status),
       applyPerformanceConfig: vi.fn(async (presetId: string, optIns: string[], version: string) => {
         status = applied(presetId, version === 'latest' ? latest.version! : version, { appliedOptIns: optIns });
         return status;
@@ -329,6 +339,27 @@ describe('PerformanceConfigCard', () => {
   });
 
   describe('picking a config', () => {
+    it('defaults to Clean FPS without polling a community update feed', async () => {
+      const clean = preset('grimoire-clean', 'Clean FPS', 'clean', 'Grimoire', { isDefault: true }, ['1.0']);
+      clean.versions[0].optIn = [];
+      api.listPerformancePresets.mockResolvedValue([clean, ...PRESETS.map((p) => ({ ...p, isDefault: false }))]);
+      await render();
+      expect((radio('clean') as HTMLInputElement).checked).toBe(true);
+      expect(api.checkPerformanceLatest).not.toHaveBeenCalled();
+      await click(powerSwitch());
+      expect(api.applyPerformanceConfig).toHaveBeenCalledWith('grimoire-clean', [], '1.0', false, null);
+      expect(api.checkPerformanceLatest).not.toHaveBeenCalled();
+    });
+
+    it('distinguishes a saved pin from a value written by the Shield', async () => {
+      status = applied('sqooky-default', '2.9', {
+        pinnedConvars: { thread_pool_option: { value: '4', enabled: true } },
+        policyWithheld: ['ConVars/thread_pool_option'],
+      });
+      await render();
+      expect(host.textContent).toContain('performance.overrides.held');
+    });
+
     it('only saves the choice while it is off', async () => {
       await render();
       await click(radio('competitive'));
@@ -351,13 +382,8 @@ describe('PerformanceConfigCard', () => {
 
       await act(async () => toast.onAction!());
       await flush();
-      expect(api.applyPerformanceConfig).toHaveBeenLastCalledWith(
-        'sqooky-default',
-        ['citadel_camera_fov'],
-        '2.8',
-        false,
-        null
-      );
+      expect(api.undoLastPerformanceChange).toHaveBeenCalledOnce();
+      expect(api.applyPerformanceConfig).toHaveBeenCalledTimes(1);
       expect(saveSettings).toHaveBeenLastCalledWith(before);
     });
 
@@ -369,11 +395,11 @@ describe('PerformanceConfigCard', () => {
   });
 
   describe('following the newest upstream version', () => {
-    it('writes the fetched upstream release when it is newer than the bundle', async () => {
+    it('starts on the bundled release even when the update check finds a newer one', async () => {
       latest = { ...NO_LATEST, presetId: 'sqooky-default', version: 'abc1234', ref: 'v3.0' };
       await render();
       await click(powerSwitch());
-      expect(api.applyPerformanceConfig).toHaveBeenCalledWith('sqooky-default', CREATOR_DEFAULTS, 'latest', false, null);
+      expect(api.applyPerformanceConfig).toHaveBeenCalledWith('sqooky-default', CREATOR_DEFAULTS, '2.9', false, null);
     });
 
     it('prefers the reviewed bundled release when upstream is identical to it', async () => {
@@ -397,16 +423,33 @@ describe('PerformanceConfigCard', () => {
       expect(api.applyPerformanceConfig).toHaveBeenCalledWith('sqooky-default', CREATOR_DEFAULTS, '2.9', false, null);
     });
 
-    it('offers the upstream release as an update while tracking', async () => {
+    it('reviews the upstream release and commits only its plan id after acceptance', async () => {
       status = applied('sqooky-default');
       latest = { ...NO_LATEST, presetId: 'sqooky-default', version: 'abc1234' };
       await render();
       expect(host.textContent).toContain('performance.notice.update');
       await click(button('performance.update'));
-      expect(api.applyPerformanceConfig).toHaveBeenLastCalledWith('sqooky-default', CREATOR_DEFAULTS, 'latest', false, null);
+      expect(api.getPerformanceUpstreamDiff).toHaveBeenCalledWith('sqooky-default', false);
+      expect(api.applyPerformanceConfig).not.toHaveBeenCalled();
+      expect(api.commitPerformancePlan).not.toHaveBeenCalled();
+      await click(button('performance.review.keep'));
+      expect(api.commitPerformancePlan).not.toHaveBeenCalled();
+      await click(button('performance.update'));
+      await click(button('performance.review.apply'));
+      expect(api.commitPerformancePlan).toHaveBeenCalledWith('reviewed-id');
     });
 
-    it('writes the upstream release straight away when tracking is switched on', async () => {
+    it('identifies a revised release when the author reuses the version label', async () => {
+      status = applied('sqooky-default', '2.9', { appliedRelease: PRESETS[3].versions[0] });
+      latest = { ...NO_LATEST, presetId: 'sqooky-default', version: '2.9', commit: 'revised' };
+      await render();
+      await click(button('performance.update'));
+      expect(host.textContent).toContain('performance.review.revision');
+      expect(host.textContent).not.toContain('performance.review.summary');
+      expect(api.commitPerformancePlan).not.toHaveBeenCalled();
+    });
+
+    it('checks without writing when tracking is switched on', async () => {
       status = applied('sqooky-default');
       latest = { ...NO_LATEST, presetId: 'sqooky-default', version: 'abc1234' };
       await render({ performanceTrackLatest: false });
@@ -416,7 +459,22 @@ describe('PerformanceConfigCard', () => {
         ?.querySelector('input');
       await click(trackSwitch);
       expect(saveSettings).toHaveBeenCalledWith(expect.objectContaining({ performanceTrackLatest: true }));
-      expect(api.applyPerformanceConfig).toHaveBeenLastCalledWith('sqooky-default', CREATOR_DEFAULTS, 'latest', false, null);
+      expect(api.checkPerformanceLatest).toHaveBeenCalledWith('sqooky-default', undefined);
+      expect(api.applyPerformanceConfig).not.toHaveBeenCalled();
+      expect(api.commitPerformancePlan).not.toHaveBeenCalled();
+    });
+
+    it('keeps the active tracked version during a gameplay toggle after a newer check', async () => {
+      status = applied('sqooky-default', 'abcdef01', {
+        appliedRelease: { ...PRESETS[3].versions[0], version: 'abcdef01', ref: 'abcdef01' },
+      });
+      latest = { ...NO_LATEST, presetId: 'sqooky-default', version: '23582523', ref: '23582523', date: '2026-12-14' };
+      await render();
+      await click(button('performance.advanced'));
+      expect(host.querySelector('select')?.value).toBe('abcdef01');
+      await click(host.querySelector('input[aria-label="citadel_boss_glow_disabled"]'));
+      expect(api.applyPerformanceConfig).toHaveBeenCalledWith('sqooky-default',
+        ['citadel_trooper_glow_disabled', 'citadel_camera_fov'], 'abcdef01', false, null);
     });
   });
 
@@ -432,7 +490,9 @@ describe('PerformanceConfigCard', () => {
       await render();
       expect(host.textContent).toContain('performance.notice.update');
       await click(button('performance.update'));
-      expect(api.applyPerformanceConfig).toHaveBeenCalledWith('sqooky-default', CREATOR_DEFAULTS, '2.9', false, null);
+      expect(api.getPerformanceUpstreamDiff).toHaveBeenCalledWith('sqooky-default', true);
+      expect(api.applyPerformanceConfig).not.toHaveBeenCalled();
+      expect(api.commitPerformancePlan).not.toHaveBeenCalled();
     });
 
     it('does not nag about updates after a deliberate rollback', async () => {

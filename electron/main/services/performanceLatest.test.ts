@@ -2,7 +2,7 @@
 // fetches for a preset that ships several video.txt variants, and that a cache
 // entry written before variant support is rebuilt rather than reused.
 import { describe, expect, it, beforeEach, afterEach, vi } from 'vitest';
-import { mkdtempSync, rmSync } from 'fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 
@@ -12,6 +12,7 @@ vi.mock('./rateLimiter', () => ({ githubRateLimiter: { acquire: async () => {} }
 vi.mock('./steamRoots', () => ({ getSteamRoots: () => [] }));
 import { checkPerformanceLatest } from './performanceLatest';
 import { readLatestCache, writeLatestCache, type LatestRelease } from './performanceLatestCore';
+import { getPerformanceConfigStatus, setPerformanceConvarOverride } from './performanceConfig';
 
 const SHA = 'feed'.repeat(10);
 const BASE = 'base'.repeat(10);
@@ -67,6 +68,43 @@ afterEach(() => {
 });
 
 describe('checkPerformanceLatest with video.txt variants', () => {
+    it('never sends a request for the built-in preset, even on a forced check', async () => {
+        const info = await checkPerformanceLatest('grimoire-clean', true);
+        expect(info).toMatchObject({ version: null, error: null });
+        expect(fetched).toEqual([]);
+        expect(readLatestCache(h.userData).byPreset).toEqual({});
+    });
+
+    it('keeps a pre-history installation usable when checking replaces the last copy of its release', async () => {
+        const old: LatestRelease = {
+            presetId: ULTRA, version: '8.0', ref: 'v8.0', refKind: 'tag', commit: 'a'.repeat(40),
+            date: '2026-09-12', baselineCommit: BASE, sha256: 'x', fetchedAt: '2026-09-12T00:00:00Z',
+            sectionOps: [], convars: [['old_author_option', '3']], optIn: [], video: [], withheld: [],
+        };
+        writeLatestCache(h.userData, { byPreset: { [ULTRA]: old }, checkedAt: {} });
+        const directory = join(h.userData, 'game', 'citadel');
+        mkdirSync(directory, { recursive: true });
+        const game = join(directory, 'gameinfo.gi');
+        const state = join(directory, 'grimoire-performance.json');
+        const original = gameinfo([
+            '// ==== Grimoire Performance Config BEGIN (preset=optilock-ultra-potato v8.0 @aaaaaaaaaaaa) ====',
+            'old_author_option "3" // grimoire-perf added', '// ==== Grimoire Performance Config END ====',
+        ]);
+        const originalState = JSON.stringify({ presetId: ULTRA, version: '8.0' });
+        writeFileSync(game, original);
+        writeFileSync(state, originalState);
+        const checked = await checkPerformanceLatest(ULTRA, true, h.userData);
+        expect(checked.version).toBe('9.0');
+        expect(readLatestCache(h.userData).byPreset[ULTRA].version).toBe('9.0');
+        expect(readFileSync(game, 'utf8')).toBe(original);
+        expect(readFileSync(state, 'utf8')).toBe(originalState);
+        expect(getPerformanceConfigStatus(h.userData).appliedRelease?.commit).toBe(old.commit);
+        const pinned = setPerformanceConvarOverride(h.userData, 'r_aspectratio', '1.8');
+        expect(pinned).toMatchObject({ state: 'applied', appliedVersion: '8.0' });
+        expect(readFileSync(game, 'utf8')).toContain('old_author_option');
+        expect(readFileSync(game, 'utf8')).not.toContain('new_perf_toggle');
+    });
+
     it('fetches every variant, trying each name the default has had', async () => {
         const info = await checkPerformanceLatest(ULTRA, true);
         expect(info.error).toBeNull();

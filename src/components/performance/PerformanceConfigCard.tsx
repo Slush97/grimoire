@@ -13,6 +13,10 @@ import { useGameinfoStore } from '../../stores/gameinfoStore';
 import {
   applyPerformanceConfig,
   checkPerformanceLatest,
+  commitPerformancePlan,
+  getPerformanceUpstreamDiff,
+  repairPerformanceWithShield,
+  undoLastPerformanceChange,
   getPerformanceConfigStatus,
   listPerformancePresets,
   openPerformanceConfigFile,
@@ -37,6 +41,7 @@ import kaizuchanerusAvatar from '../../assets/performance-authors/kaizuchanerus.
 import type {
   PerformanceConfigStatus,
   PerformanceLatestInfo,
+  PerformanceUpstreamDiff,
   PerformancePresetSummary,
 } from '../../types/electron';
 
@@ -78,6 +83,7 @@ export default function PerformanceConfigCard() {
   const [status, setStatus] = useState<PerformanceConfigStatus | null>(null);
   const [presets, setPresets] = useState<PerformancePresetSummary[]>([]);
   const [latest, setLatest] = useState<PerformanceLatestInfo | null>(null);
+  const [review, setReview] = useState<PerformanceUpstreamDiff | null>(null);
   const [busy, setBusy] = useState(false);
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(false);
@@ -107,41 +113,37 @@ export default function PerformanceConfigCard() {
     presets[0]?.id ??
     '';
   const selected = presets.find((p) => p.id === selectedId) ?? null;
-  const selectedVersion = useMemo(
-    () => (selected ? savedVersion(settings, selected) : ''),
-    [settings, selected]
-  );
-  const selectedRelease =
-    selected?.versions.find((v) => v.version === selectedVersion) ?? selected?.versions[0] ?? null;
+  const selectedVersion = (applied && status.appliedVersion) || (selected ? savedVersion(settings, selected) : '');
+  const selectedRelease = (applied && status.appliedRelease) ||
+    selected?.versions.find((v) => v.version === selectedVersion) || selected?.versions[0] || null;
   const selectedOptIns = useMemo(
-    () => (selected ? savedOptIns(settings, selected, selectedVersion) : []),
-    [settings, selected, selectedVersion]
+    () => (applied && status?.appliedOptIns) || (selected ? savedOptIns(settings, selected, selectedVersion) : []),
+    [applied, status, settings, selected, selectedVersion]
   );
-  const selectedVideoVariant = savedVideoVariant(settings, selectedId, selectedRelease);
+  const selectedVideoVariant = (applied && status.appliedVideoVariant) ||
+    savedVideoVariant(settings, selectedId, selectedRelease);
 
-  // Default on: these presets mirror living community configs. A deliberate
-  // rollback to an older version still beats tracking.
-  const trackLatest = settings?.performanceTrackLatest !== false;
+  const trackLatest = !!selected && selected.tier !== 'clean' && settings?.performanceTrackLatest !== false;
   const pinned = !!selected && hasPinnedVersion(settings, selected);
-  // The upstream release tracking writes, when no bundled release matches it.
-  const trackedRelease =
-    trackLatest && latest?.version && !latest.matchesBundled && latest.ref && latest.date
-      ? { ref: latest.ref, date: latest.date }
-      : null;
+  const candidate = trackLatest && latest?.presetId === selectedId && !latest.matchesBundled ? latest : null;
+  const trackedRelease = applied && candidate?.version && candidate.ref && candidate.date
+    ? { ref: candidate.ref, date: candidate.date }
+    : null;
   const videoCount = selectedRelease?.videoSettingCount ?? 0;
 
-  const refresh = useCallback(async () => {
+  const readStatus = useCallback(async (): Promise<PerformanceConfigStatus> => {
     try {
-      setStatus(await getPerformanceConfigStatus());
+      return await getPerformanceConfigStatus();
     } catch {
-      setStatus({
+      return {
         state: 'error',
         appliedVersion: null,
         bundledVersion: '',
         message: t('performance.statusReadError'),
-      });
+      };
     }
   }, [t]);
+  const refresh = useCallback(() => readStatus().then(setStatus), [readStatus]);
 
   useEffect(() => {
     void refresh();
@@ -154,10 +156,7 @@ export default function PerformanceConfigCard() {
   // process throttles repeat checks, so this is mostly a cache read.
   const settingsLoaded = !!settings;
   useEffect(() => {
-    if (!settingsLoaded || !trackLatest || !selectedId) {
-      setLatest(null);
-      return;
-    }
+    if (!settingsLoaded || !trackLatest || !selectedId) return;
     let stale = false;
     void checkPerformanceLatest(selectedId)
       .then((info) => {
@@ -182,9 +181,13 @@ export default function PerformanceConfigCard() {
   // written opt-ins, so a successful write re-reads the full status.
   const run = async (action: () => Promise<PerformanceConfigStatus>) => {
     setBusy(true);
+    setReview(null);
     try {
       const result = await action();
-      if (result.state === 'error') setStatus(result);
+      if (result.state === 'error' && result.errorKey) {
+        showToast(t(`performance.error.${result.errorKey}`), { tone: 'error' });
+        await refresh();
+      } else if (result.state === 'error') setStatus(result);
       else await refresh();
       return result;
     } catch {
@@ -213,39 +216,43 @@ export default function PerformanceConfigCard() {
     }
   };
 
-  // Write a preset, folding in upstream tracking: re-check right before
-  // writing so a stale cache never decides what lands in the file. Offline
-  // this falls back to the bundled release. The video.txt variant defaults to
-  // the saved pick for that release. A hand-picked release is never swapped for
-  // upstream's. `track` overrides both for a write made in the same tick the
-  // setting or the pick changed.
+  // A settings change names the active revision. Only accepting the
+  // displayed diff can replace it with the checked upstream candidate.
   const write = (
     preset: PerformancePresetSummary,
     version: string,
     optIns: string[],
-    {
-      restoreVideo = false,
-      videoVariant,
-      track = trackLatest && !hasPinnedVersion(settings, preset),
-    }: { restoreVideo?: boolean; videoVariant?: string | null; track?: boolean } = {}
-  ) =>
-    run(async () => {
-      let target = version;
-      if (track && version === preset.versions[0].version) {
-        const info = await checkPerformanceLatest(preset.id).catch(() => null);
-        if (info) setLatest(info);
-        if (info?.version && !info.matchesBundled) target = 'latest';
-      }
-      const variant =
-        videoVariant !== undefined
-          ? videoVariant
-          : savedVideoVariant(
-              settings,
-              preset.id,
-              preset.versions.find((v) => v.version === version) ?? preset.versions[0]
-            );
-      return applyPerformanceConfig(preset.id, optIns, target, restoreVideo, variant);
-    });
+    { restoreVideo = false, videoVariant }: { restoreVideo?: boolean; videoVariant?: string | null } = {}
+  ) => {
+    const variant = videoVariant !== undefined ? videoVariant
+      : preset.id === selectedId && version === selectedVersion ? selectedVideoVariant
+      : savedVideoVariant(settings, preset.id, preset.versions.find((v) => v.version === version) ?? preset.versions[0]);
+    return run(() => applyPerformanceConfig(preset.id, optIns, version, restoreVideo, variant));
+  };
+
+  const reviewUpdate = async (bundledOnly = false) => {
+    setBusy(true);
+    try {
+      const diff = await getPerformanceUpstreamDiff(selectedId, bundledOnly);
+      if (diff.hasUpdate && diff.preview) setReview(diff);
+      else await refresh();
+    } catch {
+      showToast(t('performance.error.stale'), { tone: 'error' });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const acceptUpdate = async () => {
+    if (!review?.preview || !settings) return;
+    const planId = review.preview.planId;
+    const result = await run(() => commitPerformancePlan(planId));
+    if (result?.state === 'applied') {
+      const versions = { ...settings.performanceConfigVersions };
+      delete versions[selectedId];
+      await saveSettings({ ...settings, performanceConfigVersions: versions });
+    }
+  };
 
   const onToggle = async (on: boolean) => {
     if (!selected) return;
@@ -268,35 +275,27 @@ export default function PerformanceConfigCard() {
       actionLabel: t('common.actions.undo'),
       onAction: () => {
         void saveSettings(before);
-        void run(() =>
-          applyPerformanceConfig(
-            previous.appliedPresetId ?? undefined,
-            previous.appliedOptIns ?? [],
-            previous.appliedVersion,
-            false,
-            previous.appliedVideoVariant ?? null
-          )
-        );
+        void run(undoLastPerformanceChange);
       },
     });
   };
 
-  // null is the tracked upstream release.
+  // Selecting the checked revision opens its review without changing settings.
   const onSelectVersion = async (version: string | null) => {
     if (!settings || !selected) return;
-    // Picking the newest clears the pick, so the preset keeps following
-    // upstream instead of freezing at whatever was newest that day. While
-    // upstream is ahead, the newest bundled release is a pick like any other.
-    const newest = selected.versions[0].version;
-    const follow = version === null || (version === newest && !trackedRelease);
-    const target = version ?? newest;
+    if (version === null) return reviewUpdate();
+    if (applied && version === selected.versions[0].version && !trackedRelease && version !== selectedVersion) {
+      return reviewUpdate(true);
+    }
+    const target = version;
+    const follow = version === selected.versions[0].version && !trackedRelease;
     const versions = { ...(settings.performanceConfigVersions ?? {}) };
     if (follow) delete versions[selectedId];
     else versions[selectedId] = target;
     const next = { ...settings, performanceConfigVersions: versions };
     await saveSettings(next);
     if (applied) {
-      await write(selected, target, savedOptIns(next, selected, target), { track: follow && trackLatest });
+      await write(selected, target, savedOptIns(next, selected, target));
     }
   };
 
@@ -320,10 +319,9 @@ export default function PerformanceConfigCard() {
 
   const onToggleTrackLatest = async (on: boolean) => {
     if (!settings || !selected) return;
+    setLatest(null);
     await saveSettings({ ...settings, performanceTrackLatest: on });
-    if (on && applied && !pinned) {
-      await write(selected, selectedVersion, selectedOptIns, { track: true });
-    }
+    setReview(null);
   };
 
   // Global convar pins. The service resolves the applied preset/version
@@ -341,9 +339,8 @@ export default function PerformanceConfigCard() {
     setOpenError(null);
     try {
       await openPerformanceConfigFile();
-    } catch (err) {
-      const detail = err instanceof Error ? err.message : String(err);
-      setOpenError(detail.replace(/^Error invoking remote method '[^']+': (Error: )?/, ''));
+    } catch {
+      setOpenError(t('performance.error.editor'));
     }
   };
 
@@ -371,14 +368,12 @@ export default function PerformanceConfigCard() {
     navigate('/browse');
   };
 
-  // With tracking on, "newest" is the fetched upstream release unless it is
-  // byte-identical to a bundled one (then the reviewed bundled identity wins).
-  const newestVersion =
-    trackLatest && latest?.version && !latest.matchesBundled
-      ? latest.version
-      : selected?.versions[0].version;
-  const updateAvailable =
-    applied && !pinned && !!newestVersion && status?.appliedVersion !== newestVersion;
+  const bundledActive = selected?.versions.some((v) => v.version === status?.appliedVersion);
+  const newestVersion = candidate?.version ?? (bundledActive ? selected?.versions[0].version : null);
+  const newestCommit = candidate?.commit ?? (bundledActive ? selected?.versions[0].commit : null);
+  const updateAvailable = applied && !pinned && !!newestVersion &&
+    (status?.appliedVersion !== newestVersion || (!!newestCommit && !!status.appliedRelease &&
+      newestCommit !== status.appliedRelease.commit));
   // Applied without the video settings the applied release ships: an apply
   // from before Grimoire wrote video.txt, or one made before the game created it.
   const videoPending = applied && (status?.videoAvailable ?? 0) > 0 && !status?.video;
@@ -392,7 +387,7 @@ export default function PerformanceConfigCard() {
           text: status.unmanagedConvarsMatch ? t('performance.notice.unmanaged') : t('performance.notice.unverified'),
         }
     : status.state === 'error'
-      ? { tone: 'danger', text: status.message }
+      ? { tone: 'danger', text: status.errorKey ? t(`performance.error.${status.errorKey}`) : status.message }
       : wiped && status.canRestoreBackup
         ? {
             tone: 'warning',
@@ -412,13 +407,19 @@ export default function PerformanceConfigCard() {
                 text: t('performance.notice.wiped'),
                 action: { label: t('performance.restore'), run: () => void run(reapplyWipedPerformanceConfig) },
               }
+            : applied && status.needsSafetyReview
+              ? {
+                  tone: 'warning',
+                  text: t('performance.review.active', { count: status.heldBackActiveCount }),
+                  action: { label: t('performance.review.repair'), run: () => void run(repairPerformanceWithShield) },
+                }
             : updateAvailable && selected
               ? {
                   tone: 'neutral',
                   text: t('performance.notice.update'),
                   action: {
                     label: t('performance.update'),
-                    run: () => void write(selected, selectedVersion, selectedOptIns),
+                    run: () => void reviewUpdate(!candidate?.version),
                   },
                 }
               : applied && status.outdated && selected
@@ -480,7 +481,38 @@ export default function PerformanceConfigCard() {
         />
       }
     >
-      {notice && (
+      {review?.preview?.presetId === selectedId && applied && (
+        <div className="space-y-3 border-b border-hl/5 px-5 py-3 text-sm" role="region" aria-label={t('performance.review.title')}>
+          <p className="text-text-primary">
+            {t(review.currentVersion === review.latestVersion ? 'performance.review.revision' : 'performance.review.summary', {
+              from: review.currentVersion, to: review.latestVersion,
+              added: review.addedCount, changed: review.changedCount, removed: review.removedCount,
+            })}
+          </p>
+          {review.preview.heldBack.length > 0 && (
+            <details className="text-xs text-text-secondary">
+              <summary className="cursor-pointer">
+                {t('performance.review.held', { count: review.preview.heldBack.length })}
+              </summary>
+              <ul className="mt-2 max-h-48 space-y-2 overflow-auto">
+                {review.preview.heldBack.map((entry, index) => (
+                  <li key={`${entry.id}-${index}`}>
+                    <code className="break-all">{entry.id} {entry.value}</code>
+                    {' '}{t(`performance.guardrail.${entry.reason}`)}
+                  </li>
+                ))}
+              </ul>
+            </details>
+          )}
+          <div className="flex flex-wrap gap-2">
+            <Button size="sm" onClick={() => void acceptUpdate()} disabled={busy}>{t('performance.review.apply')}</Button>
+            <Button size="sm" variant="secondary" onClick={() => setReview(null)} disabled={busy}>
+              {t('performance.review.keep')}
+            </Button>
+          </div>
+        </div>
+      )}
+      {notice && !review && (
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-hl/5 px-5 py-3">
           <p
             className={`text-sm ${
@@ -620,6 +652,7 @@ export default function PerformanceConfigCard() {
       {applied && (
         <ConvarOverrides
           overrides={status?.pinnedConvars ?? {}}
+          policyWithheld={status?.policyWithheld}
           fileValues={status?.managedConvarValues}
           disabled={busy}
           onSet={onSetConvar}
@@ -649,19 +682,20 @@ export default function PerformanceConfigCard() {
           >
             <VersionPicker
               versions={selected.versions}
-              selected={trackedRelease && !pinned ? null : selectedVersion}
+              selected={trackedRelease && !updateAvailable && status?.appliedVersion === candidate?.version ? null : selectedVersion}
+              installed={status?.appliedRelease}
               onSelect={(version) => void onSelectVersion(version)}
               disabled={busy}
               tracked={trackedRelease}
             />
 
-            <Toggle
+            {selected.tier !== 'clean' && <Toggle
               checked={trackLatest}
               onChange={(on) => void onToggleTrackLatest(on)}
               label={t('performance.trackLatest.label')}
               description={t('performance.trackLatest.description')}
               disabled={busy}
-            />
+            />}
 
             {videoCount > 0 && (
               <div>
@@ -740,7 +774,7 @@ export default function PerformanceConfigCard() {
                 {selected.upstream.credit} ({selected.upstream.license})
               </span>
               <a
-                href={`${selected.upstream.url}/tree/${selectedRelease.commit}`}
+                href={selected.tier === 'clean' ? selected.upstream.url : `${selected.upstream.url}/tree/${selectedRelease.commit}`}
                 target="_blank"
                 rel="noreferrer noopener"
                 className="text-accent hover:underline"
