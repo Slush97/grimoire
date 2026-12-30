@@ -541,7 +541,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
         ipcRenderer.invoke('commit-complock-plan', id, approvedFingerprints),
     cancelComplockPlan: (id) => ipcRenderer.invoke('cancel-complock-plan', id),
     chooseComplockHud: (id, ownership) => ipcRenderer.invoke('choose-complock-hud', id, ownership),
-    adoptComplockInstall: (hudOwnership) => ipcRenderer.invoke('adopt-complock-install', hudOwnership),
+    adoptComplockInstall: (hudOwnership, replaceChangedToken) => ipcRenderer.invoke('adopt-complock-install', hudOwnership, replaceChangedToken),
+    archiveExternalComplockLedger: (token) => ipcRenderer.invoke('archive-external-complock-ledger', token),
     importComplockPackZip: (hudOwnership) => ipcRenderer.invoke('import-complock-pack-zip', hudOwnership),
     setComplockEnabled: (componentId, enabled) => ipcRenderer.invoke('set-complock-enabled', componentId, enabled),
     resolveHudOwnership: (ownership, variantId, approvedFingerprints) =>

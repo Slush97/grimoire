@@ -7,7 +7,7 @@ import { showOpenDialog } from '../services/dialogs';
 import { getComplockSetup } from '../services/complockLibrary';
 import { classifyComplockUpdate } from '../services/complockUpdates';
 import {
-    adoptComplockInstall, cancelComplockPlan, chooseComplockHud, commitComplockPlan, complockPlanComponents,
+    adoptComplockInstall, archiveExternalComplockLedger, cancelComplockPlan, chooseComplockHud, commitComplockPlan, complockPlanComponents,
     importComplockPackZip, pinComplockRevision,
     previewComplockInstall, previewPausedComplockModules, resolveHudOwnership, rollbackComplockUpdate, setComplockEnabled,
 } from '../services/complockInstall';
@@ -15,6 +15,7 @@ import { runPatchGuard, setPatchGuardPolicy } from '../services/patchGuard';
 import { modUpdates } from '../services/modUpdates';
 
 const id = z.string().uuid();
+const ledgerToken = z.string().regex(/^[a-f0-9]{64}$/);
 const ownership = z.enum(['keep-existing', 'switch-to-complock']);
 const approvals = z.array(z.string().regex(/^[a-f0-9]{64}$/)).max(128).optional();
 const install = z.object({
@@ -66,8 +67,13 @@ ipcMain.handle('commit-complock-plan', async (event, token: unknown, approved?: 
 ipcMain.handle('cancel-complock-plan', (_, token: unknown) => cancelComplockPlan(id.parse(token)));
 ipcMain.handle('choose-complock-hud', async (_, token: unknown, choice: unknown) =>
     chooseComplockHud(await complockRoot(), id.parse(token), ownership.parse(choice)));
-ipcMain.handle('adopt-complock-install', async (_, choice?: unknown) =>
-    adoptComplockInstall(await complockRoot(), catalogClient(), ownership.optional().parse(choice)));
+ipcMain.handle('adopt-complock-install', async (_, choice?: unknown, replaceChanged?: unknown) =>
+    adoptComplockInstall(await complockRoot(), catalogClient(), ownership.optional().parse(choice), ledgerToken.optional().parse(replaceChanged)));
+ipcMain.handle('archive-external-complock-ledger', async (event, token: unknown) => {
+    if (event.sender !== getMainWindow()?.webContents) throw new Error('COMPLOCK_INVALID_SENDER');
+    const expected = ledgerToken.parse(token);
+    return archiveExternalComplockLedger(await complockRoot(false), expected, catalogClient().cached());
+});
 ipcMain.handle('import-complock-pack-zip', async (_, choice?: unknown) => {
     const hud = ownership.optional().parse(choice);
     const root = await complockRoot(false);

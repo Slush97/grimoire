@@ -57,12 +57,18 @@ function PerformanceHub() {
   const requested = params.get('tab');
   const tab: Section = requested === 'complock' || requested === 'history' ? requested : 'setup';
   const focused = params.get('module') ?? undefined;
+  const selectTab = (value: Section, id?: string) => {
+    const query = new URLSearchParams();
+    if (value !== 'setup') query.set('tab', value);
+    if (id) query.set('module', id);
+    navigate({ pathname, search: query.toString() }, { replace: true });
+  };
   const settings = useAppStore(s => s.settings);
   const data = usePerformanceSetup();
   const { presets, status, hardware, history, refresh, run } = data;
   const { setup, updates, catalog } = useComplockStore();
   const guard = useGameinfoStore(s => s.gameinfo?.patchGuard);
-  const complock = useComplockReview(() => void refresh());
+  const complock = useComplockReview(() => void refresh(), () => selectTab('complock'));
   const engineReview = useEngineReview();
   const [dialog, setDialog] = useState<Dialog>();
   const [start, setStart] = useState<StartingPoint>();
@@ -94,12 +100,6 @@ function PerformanceHub() {
   const reviewUpdate = () => { if (canReviewUpdate) void upstream.open(engine ?? undefined); };
   const preview = usePlanPreview(engine || status?.policyWithheld?.length || preset?.tier !== 'clean' ||
     startingPoint === 'custom' || dialog === 'shield' ? choice : null);
-  const selectTab = (value: Section, id?: string) => {
-    const query = new URLSearchParams();
-    if (value !== 'setup') query.set('tab', value);
-    if (id) query.set('module', id);
-    navigate({ pathname, search: query.toString() }, { replace: true });
-  };
   const installed = setup?.installed ?? [];
   const updateCount = installed.filter(m => m.pauseState !== 'paused-patch' && !m.detected && !m.locallyModified &&
     componentUpdate(m, updates)?.state === 'available').length;
@@ -179,7 +179,13 @@ function PerformanceHub() {
     // The saved preset changes after a commit. Keep the view that initiated it.
     setStart(startingPoint);
     const direct = action !== 'review';
-    if (setup?.externallyManaged) return complock.prepare({ load: adoptComplockInstall });
+    if (editingModules && setup?.externallyManaged) {
+      if (complock.recovery) {
+        selectTab('complock');
+        return 'failed';
+      }
+      return complock.prepare({ load: adoptComplockInstall });
+    }
     if (action === 'exact') {
       if (!engine || !preview.current || !offerExact) return 'failed';
       if (editingModules) return complock.prepare(moduleJob(exactChoice(engine, preview.current.heldBack)), true);

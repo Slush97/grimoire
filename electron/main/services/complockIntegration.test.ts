@@ -7,7 +7,7 @@ import { crc32 } from 'zlib';
 import { bars, fixtureFeed, layout, model, original, signedFixture, sound, vpk } from './__fixtures__/complock';
 import { byteDigest } from './complockCatalog';
 import {
-    adoptComplockInstall, cancelComplockPlan, chooseComplockHud, commitComplockPlan, complockPlanComponents,
+    adoptComplockInstall, archiveExternalComplockLedger, cancelComplockPlan, chooseComplockHud, commitComplockPlan, complockPlanComponents,
     importComplockPackZip, pinComplockRevision,
     previewComplockInstall, previewPausedComplockModules, resolveHudOwnership, rollbackComplockUpdate, setComplockEnabled,
 } from './complockInstall';
@@ -26,7 +26,7 @@ import { parseConfig } from './performancePresetGen';
 import { diagnosePerformanceSetup } from './performanceDiagnostics';
 import { exportPerformanceSetupCode, previewPerformanceSetupImport } from './performanceShare';
 import { resolveHardwareProfile } from './performanceHardware';
-import { CompLockTransaction } from './complockTransaction';
+import { CompLockTransaction, complockDirectory } from './complockTransaction';
 import { modCompatibilityPlan, reviewComplockSafety } from './modCompatibilityPlan';
 import { clearLoadedGameMods, captureEmptyGameMods } from './gameSessionMods';
 import type { CompLockPreview, CompLockSelection } from '../../../src/types/complock';
@@ -433,6 +433,234 @@ describe('CompLock mixed library transactions', () => {
         expect(existsSync(json)).toBe(false);
         expect(await component('soundcap')).toMatchObject({ enabled: true, priority: 18 });
         expect(await mods()).toHaveLength(1);
+    });
+
+    it('reviews an older installer revision, upgrades only the old bytes and can undo the entire adoption', async () => {
+        const old = fixture.state.feed.vpks['hud_hidden.vpk'];
+        const current = fixture.state.feed.vpks['soundcap.vpk'];
+        const hud = join(addons, 'pak18_dir.vpk');
+        const soundPath = join(addons, 'Sound Cap_dir.vpk');
+        const json = join(addons, 'complock.json');
+        const ledger = '\uFEFF' + JSON.stringify({
+            app: 17, revision: 1, digest: fixture.client.cached()!.digest, extra: { field: true },
+            files: {
+                'PAK18_dir.VPK': { src: 'pack\\v1\\hud_hidden.vpk', sha256: byteDigest(old).toUpperCase(), other: 42 },
+                'Sound Cap_dir.vpk': { src: 'pack/soundcap.vpk', sha256: '0'.repeat(64) },
+                'gameinfo.gi': { settings: true },
+            },
+        });
+        writeFileSync(hud, old);
+        writeFileSync(soundPath, current);
+        writeFileSync(json, ledger);
+        deploy(2, 2);
+        const latest = fixture.state.feed.vpks['hud_hidden.vpk'];
+        const preview = await adoptComplockInstall(h.root, fixture.client);
+        expect(preview.adoption).toEqual({ revision: 2 });
+        expect(preview.changes).toEqual(expect.arrayContaining([
+            { componentId: 'hud', action: 'update', fileName: 'pak18_dir.vpk' },
+            { componentId: 'soundcap', action: 'adopt' },
+        ]));
+        expect(fixture.state.requests.filter(r => r.path.endsWith('.z')).map(r => r.path)).toEqual(['/dl/pack/hud_hidden.vpk.z']);
+        expect(preview.safety.find(s => s.componentId === 'hud')).toMatchObject({
+            signed: true, revision: 2, installedByteSha256: byteDigest(latest),
+        });
+        expect(readFileSync(hud)).toEqual(old);
+        expect(readFileSync(json, 'utf8')).toBe(ledger);
+        const result = await commit(preview);
+        expect(result.externallyManaged).toBe(false);
+        expect(readFileSync(hud)).toEqual(latest);
+        expect(readFileSync(soundPath)).toEqual(current);
+        expect(readFileSync(join(complockDirectory(h.root), 'adopted.json'), 'utf8')).toBe(ledger);
+        expect(await component('hud')).toMatchObject({ variantId: 'hidden', priority: 18, catalogRevision: 2 });
+        expect(existsSync(json)).toBe(false);
+        await rollbackComplockUpdate(h.root, result.rollbackId);
+        expect(readFileSync(hud)).toEqual(old);
+        expect(readFileSync(json, 'utf8')).toBe(ledger);
+        expect((await setup()).externallyManaged).toBe(true);
+    });
+
+    it('skips deleted files and does not reinstall absent defaults or pack selections', async () => {
+        const current = fixture.state.feed.vpks['soundcap.vpk'];
+        writeFileSync(join(addons, 'pak11_dir.vpk'), current);
+        writeFileSync(join(addons, 'complock.json'), JSON.stringify({ pack: 'hud:hidden,particles,soundcap', files: {
+            'pak11_dir.vpk': { src: 'pack/soundcap.vpk', sha256: byteDigest(current) },
+            'pak12_dir.vpk': { src: 'hud_hidden.vpk' },
+            'pak13_dir.vpk': { src: 'particles.vpk' },
+            'pak14_dir.vpk': { src: 'retired.vpk' },
+        } }));
+        const preview = await adoptComplockInstall(h.root, fixture.client);
+        expect(preview.selections.map(s => s.componentId).sort()).toEqual(['gameinfo', 'soundcap']);
+        expect(fixture.state.requests.some(r => r.path.endsWith('.z'))).toBe(false);
+        await commit(preview);
+        expect((await mods()).map(m => m.fileName)).toEqual(['pak11_dir.vpk']);
+        expect((await setup()).externallyManaged).toBe(false);
+    });
+
+    it.each([{}, { files: {} }, { files: { 'pak99_dir.vpk': { src: 'particles.vpk' } } }])(
+        'leaves controls available for a stale ledger and archives it without applying the pack (%j)', async data => {
+            const json = join(addons, 'complock.json');
+            const ledger = JSON.stringify({ app: 8, pack: 'hud:hidden', ...data });
+            writeFileSync(json, ledger);
+            expect(await setup()).toMatchObject({ externallyManaged: false, externalLedger: { state: 'empty' } });
+            const preview = await adoptComplockInstall(h.root, fixture.client);
+            expect(preview.changes).toEqual([]);
+            expect(preview.performance).toBeUndefined();
+            expect(existsSync(json)).toBe(true);
+            await commit(preview);
+            expect(read()).toBe(stockText);
+            expect(existsSync(json)).toBe(false);
+            expect(readFileSync(join(complockDirectory(h.root), 'adopted.json'), 'utf8')).toBe(ledger);
+            expect(await mods()).toHaveLength(0);
+            expect(fixture.state.requests.some(r => r.path.endsWith('.z'))).toBe(false);
+        });
+
+    it('installs alongside a stale ledger without taking a missing slot or modifying the installer file', async () => {
+        const json = join(addons, 'complock.json');
+        const ledger = JSON.stringify({ files: { 'pak99_dir.vpk': { src: 'particles.vpk' } } });
+        writeFileSync(json, ledger);
+        await install('soundcap');
+        expect(await component('soundcap')).toMatchObject({ enabled: true, priority: 98 });
+        expect((await setup()).externallyManaged).toBe(false);
+        expect(readFileSync(json, 'utf8')).toBe(ledger);
+        await setComplockEnabled(h.root, 'soundcap', false);
+        expect((await component('soundcap')).enabled).toBe(false);
+    });
+
+    it('requires explicit replacement of changed files, checks the signed bytes and rejects a stale review', async () => {
+        const path = join(addons, 'pak18_dir.vpk');
+        const changed = vpk({ [sound]: 'changed locally' });
+        const json = join(addons, 'complock.json');
+        writeFileSync(path, changed);
+        writeFileSync(json, JSON.stringify({ files: { 'pak18_dir.vpk': { src: 'soundcap.vpk', sha256: 'a'.repeat(64) } } }));
+        const ledger = (await setup()).externalLedger!;
+        expect(ledger.state).toBe('changed');
+        await expect(adoptComplockInstall(h.root, fixture.client)).rejects.toThrow('COMPLOCK_ADOPTION_MISMATCH');
+        const replace = () => adoptComplockInstall(h.root, fixture.client, undefined, ledger.token);
+        const download = vi.spyOn(fixture.client, 'download').mockResolvedValueOnce(changed);
+        await expect(replace()).rejects.toThrow('COMPLOCK_INVALID_ARTIFACT');
+        download.mockRestore();
+        const preview = await replace();
+        expect(preview.changes).toEqual([{ componentId: 'soundcap', action: 'replace', fileName: 'pak18_dir.vpk' }]);
+        expect(readFileSync(path)).toEqual(changed);
+        expect(existsSync(json)).toBe(true);
+        const later = vpk({ [sound]: 'edited after review' });
+        writeFileSync(path, later);
+        await expect(commit(preview)).rejects.toThrow('COMPLOCK_STALE');
+        expect(readFileSync(path)).toEqual(later);
+        await commit(await replace());
+        expect(readFileSync(path)).toEqual(fixture.state.feed.vpks['soundcap.vpk']);
+        await rollbackComplockUpdate(h.root);
+        expect(readFileSync(path)).toEqual(later);
+        expect(existsSync(json)).toBe(true);
+    });
+
+    it.each([
+        '{bad-json',
+        JSON.stringify({ files: { '../pak18_dir.vpk': { src: 'soundcap.vpk' } } }),
+        JSON.stringify({ files: { 'pak18_dir.vpk': { src: 'retired.vpk' } } }),
+        JSON.stringify({ files: { 'pak18_dir.vpk': { src: 'soundcap.vpk', sha256: 'f'.repeat(64) } } }),
+    ])('archives an unusable installer file without adopting or deleting any VPK (%s)', async ledger => {
+        const json = join(addons, 'complock.json');
+        const path = join(addons, 'pak18_dir.vpk');
+        const local = vpk({ [sound]: 'unrelated local file' });
+        writeFileSync(path, local);
+        writeFileSync(json, ledger);
+        const before = await setup();
+        expect(before.externallyManaged).toBe(true);
+        expect(['changed', 'unrecognized']).toContain(before.externalLedger?.state);
+        await expect(adoptComplockInstall(h.root, fixture.client)).rejects.toThrow(/COMPLOCK_(INVALID_EXTERNAL|ADOPTION_MISMATCH)/);
+        const after = await archiveExternalComplockLedger(h.root, before.externalLedger!.token, fixture.client.cached());
+        expect(after.externallyManaged).toBe(false);
+        expect(after.externalLedger).toBeUndefined();
+        expect(readFileSync(join(complockDirectory(h.root), 'adopted.json'), 'utf8')).toBe(ledger);
+        expect(existsSync(json)).toBe(false);
+        expect(readFileSync(path)).toEqual(local);
+        expect(read()).toBe(stockText);
+        expect(getModMetadata('pak18_dir.vpk')?.complock).toBeUndefined();
+        await install('particles');
+        await setComplockEnabled(h.root, 'particles', false);
+        expect((await component('particles')).enabled).toBe(false);
+        expect(readFileSync(path)).toEqual(local);
+    });
+
+    it('rejects stale or busy resets and retains previous archives when the installer returns', async () => {
+        const json = join(addons, 'complock.json');
+        writeFileSync(json, 'broken one');
+        const token = (await setup()).externalLedger!.token;
+        h.running = true;
+        await expect(archiveExternalComplockLedger(h.root, token)).rejects.toThrow('COMPLOCK_GAME_RUNNING');
+        h.running = false;
+        writeFileSync(json, 'broken two');
+        await expect(archiveExternalComplockLedger(h.root, token)).rejects.toThrow('COMPLOCK_STALE');
+        expect(readFileSync(json, 'utf8')).toBe('broken two');
+        await archiveExternalComplockLedger(h.root, (await setup()).externalLedger!.token);
+        writeFileSync(json, 'broken one');
+        await archiveExternalComplockLedger(h.root, token);
+        const backup = complockDirectory(h.root);
+        expect(readdirSync(backup).filter(name => name.startsWith('adopted'))
+            .map(name => readFileSync(join(backup, name), 'utf8')).sort()).toEqual(['broken one', 'broken two']);
+    });
+
+    it('recovers an interrupted upgrade without partially adopting the VPK or losing the original ledger', async () => {
+        const json = join(addons, 'complock.json');
+        const path = join(addons, 'pak36_dir.vpk');
+        const old = vpk({ [sound]: 'old signed release' });
+        const ledger = JSON.stringify({ files: { 'pak36_dir.vpk': { src: 'soundcap.vpk', sha256: byteDigest(old) } } });
+        writeFileSync(path, old);
+        writeFileSync(json, ledger);
+        const preview = await adoptComplockInstall(h.root, fixture.client);
+        await expect(commitComplockPlan(h.root, preview.id, [], index => {
+            if (index === 3) throw new Error('installer interruption');
+        })).rejects.toThrow('installer interruption');
+        expect(readFileSync(path)).toEqual(old);
+        expect(readFileSync(json, 'utf8')).toBe(ledger);
+        expect(existsSync(join(complockDirectory(h.root), 'adopted.json'))).toBe(false);
+        expect(getModMetadata('pak36_dir.vpk')?.complock).toBeUndefined();
+        expect((await setup()).externallyManaged).toBe(true);
+    });
+
+    it('refuses to replace a Grimoire-owned mod through a conflicting installer entry', async () => {
+        await install('soundcap');
+        const mod = await active('soundcap');
+        const bytes = readFileSync(mod.path);
+        writeFileSync(join(addons, 'complock.json'), JSON.stringify({
+            files: { [mod.fileName]: { src: 'particles.vpk', sha256: byteDigest(bytes) } },
+        }));
+        const ledger = (await setup()).externalLedger!;
+        expect(ledger.state).toBe('unrecognized');
+        await expect(adoptComplockInstall(h.root, fixture.client, undefined, ledger.token))
+            .rejects.toThrow('COMPLOCK_ADOPTION_MISMATCH');
+        await archiveExternalComplockLedger(h.root, ledger.token);
+        expect(readFileSync(mod.path)).toEqual(bytes);
+        expect(await component('soundcap')).toMatchObject({ enabled: true, modId: mod.id });
+        await setComplockEnabled(h.root, 'soundcap', false);
+    });
+
+    it.each([{ revision: 2 }, { revision: 1, digest: '0'.repeat(64) }])(
+        'offers archiving without downgrading a newer or conflicting external release (%j)', async release => {
+            const bytes = fixture.state.feed.vpks['soundcap.vpk'];
+            const path = join(addons, 'pak42_dir.vpk');
+            writeFileSync(path, bytes);
+            writeFileSync(join(addons, 'complock.json'), JSON.stringify({ ...release,
+                files: { 'pak42_dir.vpk': { src: 'soundcap.vpk', sha256: byteDigest(bytes) } },
+            }));
+            const ledger = (await setup()).externalLedger!;
+            expect(ledger.state).toBe('unrecognized');
+            await expect(adoptComplockInstall(h.root, fixture.client, undefined, ledger.token))
+                .rejects.toThrow('COMPLOCK_ADOPTION_MISMATCH');
+            expect(readFileSync(path)).toEqual(bytes);
+            expect(fixture.state.requests.some(request => request.path.endsWith('.z'))).toBe(false);
+        });
+
+    it('can archive an oversized descriptor without parsing its contents', async () => {
+        const path = join(addons, 'complock.json');
+        const bytes = Buffer.alloc(1024 ** 2 + 1, 0xff);
+        writeFileSync(path, bytes);
+        const ledger = (await setup()).externalLedger!;
+        expect(ledger.state).toBe('unrecognized');
+        await archiveExternalComplockLedger(h.root, ledger.token);
+        expect(existsSync(path)).toBe(false);
+        expect(readFileSync(join(complockDirectory(h.root), 'adopted.json')).equals(bytes)).toBe(true);
     });
 
     it('does not identify an overflow skin as a component owned by the installer in addons', async () => {

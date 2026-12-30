@@ -41,6 +41,7 @@ export default function ComplockTab({ review, edits, setEdits, disabled, vram, f
   const ignored = useAppStore(state => state.settings?.ignoreConflictsByDefault);
   const busy = disabled || review.busy || restoring || checking;
   const managed = setup?.installed ?? [];
+  const { recovery } = review;
   const canAdopt = setup?.externallyManaged || managed.some(canManage);
   const adopt = () => void review.prepare({ load: adoptComplockInstall });
   const authors = [...new Set(['HoppCX', 'jcStani', ...catalog?.credits ?? []])];
@@ -97,10 +98,23 @@ export default function ComplockTab({ review, edits, setEdits, disabled, vram, f
           </Button>
         </div>
       </div>
-      {canAdopt && <Attention name="adopt" className="light:border-hl/20 light:bg-bg-tertiary" actions={
+      {recovery ? <Attention name="ledger" className="light:border-hl/20 light:bg-bg-tertiary" actions={<>
+        {recovery.state === 'changed' && <Button variant="ghost" size="sm" disabled={busy}
+          onClick={() => void review.prepare({ load: () => adoptComplockInstall(undefined, recovery.token) })}>
+          {t('performance.catalog.reviewReplacement')}
+        </Button>}
+        <Button variant="secondary" size="sm" disabled={busy} onClick={() => void review.archiveLedger(recovery.token)}>
+          {t(recovery.state === 'empty' ? 'performance.catalog.archive' : 'performance.catalog.reset')}
+        </Button>
+      </>}>
+        <p className="font-medium">{t(recovery.state === 'empty' ? 'performance.catalog.empty' : 'performance.catalog.changed')}</p>
+        <p className="mt-1 text-xs leading-relaxed text-text-secondary">
+          {t(recovery.state === 'empty' ? 'performance.catalog.emptyHint' : 'performance.catalog.archiveHint')}
+        </p>
+      </Attention> : canAdopt && <Attention name="adopt" className="light:border-hl/20 light:bg-bg-tertiary" actions={
         <Button variant="secondary" size="sm" disabled={busy} onClick={adopt}>{t('performance.catalog.adopt')}</Button>
       }>{t('performance.catalog.files')}</Attention>}
-      {unknown && <Attention name="modified" warning>{t('performance.catalog.modified')}</Attention>}
+      {unknown && !recovery && <Attention name="modified" warning>{t('performance.catalog.modified')}</Attention>}
       {setup?.canRestoreHud && <Attention name="hud-backup" actions={
         <Button variant="secondary" size="sm" disabled={busy} onClick={() => void switchBack()}>{t('performance.hud.switchBack')}</Button>
       }>{t('performance.hud.saved')}</Attention>}
@@ -124,7 +138,7 @@ export default function ComplockTab({ review, edits, setEdits, disabled, vram, f
           {catalog.components.map(item => {
             const installed = managed.find(m => m.componentId === item.id && !m.customVariant) ??
               managed.find(m => m.componentId === item.id);
-            const onAdopt = installed && canManage(installed) ? adopt : undefined;
+            const onAdopt = !recovery && installed && canManage(installed) ? adopt : undefined;
             return <ComplockModuleRow key={item.id} item={item} installed={installed}
               edit={edits[item.id]} update={componentUpdate(installed, updates)}
               vram={vram} busy={busy || setupFailed || (!!setup?.externallyManaged && !onAdopt)} onAdopt={onAdopt}

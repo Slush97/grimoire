@@ -1124,8 +1124,10 @@ export const commitComplockPlan = (id: string, approvedFingerprints?: string[]) 
   window.electronAPI.commitComplockPlan(id, approvedFingerprints);
 export const cancelComplockPlan = (id: string) => window.electronAPI.cancelComplockPlan(id);
 export const chooseComplockHud = (id: string, ownership: HudOwnership) => window.electronAPI.chooseComplockHud(id, ownership);
-export const adoptComplockInstall = (hudOwnership?: HudOwnership) =>
-  window.electronAPI.adoptComplockInstall(hudOwnership);
+export const adoptComplockInstall = (hudOwnership?: HudOwnership, replaceChangedToken?: string) =>
+  window.electronAPI.adoptComplockInstall(hudOwnership, replaceChangedToken);
+export const archiveExternalComplockLedger = (token: string) =>
+  window.electronAPI.archiveExternalComplockLedger(token);
 export const importComplockPackZip = (hudOwnership?: HudOwnership) =>
   window.electronAPI.importComplockPackZip(hudOwnership);
 export const setComplockEnabled = (componentId: string, enabled: boolean) =>

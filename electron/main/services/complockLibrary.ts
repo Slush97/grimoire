@@ -10,7 +10,7 @@ import { resolveVpkIdentity, carryForwardOriginalIdentity, readEmbeddedAddonInfo
 import { performanceDigest, type PerformancePlanSource } from './performancePlan';
 import { readPerformanceFile } from './performanceHistory';
 import { CompLockTransaction, complockDirectory } from './complockTransaction';
-import { byteDigest, type VerifiedCatalog } from './complockCatalog';
+import { checkRevision, type VerifiedCatalog } from './complockCatalog';
 import { findPublishedVariant, type ResolvedComponent } from './complockResolver';
 import { packLink } from './complockPack';
 
@@ -61,6 +61,31 @@ export interface LibraryComponent {
     byteHash?: string;
 }
 
+function describeLedger(official: ReturnType<typeof readOfficialInstall>, components: LibraryComponent[],
+    metadata: Record<string, ModMetadata>, catalog?: VerifiedCatalog): CompLockSetup['externalLedger'] {
+    if (!official) return;
+    const { token } = official;
+    if (!official.valid) return { token, state: 'unrecognized' };
+    if (official.empty) return { token, state: 'empty' };
+    if (!catalog) return { token, state: 'ready' };
+    if (official.revision) {
+        try {
+            checkRevision(catalog, { revision: official.revision, digest: official.digest?.toLowerCase() || catalog.digest });
+        } catch {
+            // A conflicting or newer installer record cannot authorize a downgrade.
+            return { token, state: 'unrecognized' };
+        }
+    }
+    const owned = components.filter(c => c.info.detected === 'external');
+    // Never let a second installer claim a managed, custom or ambiguous file.
+    if (owned.length !== Object.keys(official.files).length || owned.some(({ info, mod }) =>
+        !mod || metadata[mod.metaKey]?.complock ||
+        components.filter(c => c.info.componentId === info.componentId && !c.info.customVariant).length !== 1)) {
+        return { token, state: 'unrecognized' };
+    }
+    return { token, state: owned.some(c => c.info.locallyModified) ? 'changed' : 'ready' };
+}
+
 export async function readComplockLibrary(root: string, catalog?: VerifiedCatalog, detect = true) {
     const stateText = readPerformanceFile(moduleStatePath(root));
     const state = readState(stateText);
@@ -76,9 +101,7 @@ export async function readComplockLibrary(root: string, catalog?: VerifiedCatalo
         const meta = metadata[mod.metaKey];
         const local = meta?.complock;
         if (!local && (!detect || !catalog)) continue;
-        const owned = official?.valid && dirname(mod.path) === addonsPath
-            ? Object.entries(official.files ?? {}).find(([name]) => name.toLowerCase() === mod.fileName.toLowerCase())?.[1]
-            : undefined;
+        const owned = official?.valid && dirname(mod.path) === addonsPath ? official.files[mod.fileName.toLowerCase()] : undefined;
         if (!local && !owned && !sizes.has(mod.size)) {
             // Inspect only the small embedded identity before considering a
             // whole-file read of a large skin or map.
@@ -89,10 +112,12 @@ export async function readComplockLibrary(root: string, catalog?: VerifiedCatalo
         const byteHash = await hashFileSha256(mod.path);
         const canonical = (await resolveVpkIdentity(mod.path)).sha256;
         const published = catalog && !local ? findPublishedVariant(catalog, byteHash) : undefined;
-        const found = published ?? (catalog && !local ? findPublishedVariant(catalog, canonical) : undefined);
-        const managed = owned && catalog?.components.find(c => c.variants.some(v => v.artifact?.file === owned.src));
-        const externalVariant = managed && managed.variants.find(v => v.artifact?.file === owned.src);
-        const external = !!owned || (!!official && !official.valid && dirname(mod.path) === addonsPath && !!found);
+        // An embedded identity cannot authorize replacing an installer file.
+        const found = published ?? (catalog && !local && !owned ? findPublishedVariant(catalog, canonical) : undefined);
+        const src = owned?.src.toLowerCase();
+        const managed = src ? catalog?.components.find(c => c.variants.some(v => v.artifact?.file.toLowerCase() === src)) : undefined;
+        const externalVariant = managed && managed.variants.find(v => v.artifact?.file.toLowerCase() === src);
+        const external = !!owned || (!!official && !official.valid && dirname(mod.path) === addonsPath);
         let data: CompLockModuleMeta;
         if (local) data = local;
         else if (found && catalog) {
@@ -107,7 +132,7 @@ export async function readComplockLibrary(root: string, catalog?: VerifiedCatalo
             };
         } else continue;
         const locallyModified = local ? local.installedByteSha256 !== byteHash :
-            owned && owned.sha256 ? owned.sha256.toLowerCase() !== byteHash : !published;
+            !published && (!owned || owned.sha256?.toLowerCase() !== byteHash);
         components.push({ mod, byteHash, info: {
             ...data, name: meta?.modName ?? found?.component.title ?? managed?.title ?? mod.name,
             modId: mod.id, enabled: mod.enabled, priority: mod.enabled ? mod.priority : meta?.lastPriority,
@@ -116,23 +141,25 @@ export async function readComplockLibrary(root: string, catalog?: VerifiedCatalo
         } });
     }
     const build = readGameBuild(root);
+    const externalLedger = describeLedger(official, components, metadata, catalog);
+    const externallyManaged = !!externalLedger && externalLedger.state !== 'empty';
     const signature = performanceDigest([
-        stateText, metadataText, official?.valid ? byteDigest(official.bytes) : !!official, build,
+        stateText, metadataText, externalLedger, build,
         mods.map(m => [m.path, m.size, m.installedAt, m.enabled]), components.map(c => c.byteHash),
     ]);
-    return { root, state, stateText, metadata, metadataText, official, mods, components, signature, build };
+    return { root, state, stateText, metadata, metadataText, official, externalLedger, externallyManaged, mods, components, signature, build };
 }
 export type CompLockLibrary = Awaited<ReturnType<typeof readComplockLibrary>>;
 
 export async function getComplockSetup(root: string, catalog?: VerifiedCatalog): Promise<CompLockSetup> {
-    const { build, components, state, official } = await readComplockLibrary(root, catalog);
+    const { build, components, state, externalLedger, externallyManaged } = await readComplockLibrary(root, catalog);
     const textPath = join(peekModFolders(root).addonsPath, 'mods.txt');
     let link: string | undefined;
     try {
         if (existsSync(textPath) && statSync(textPath).size <= 1024 ** 2) link = packLink(readFileSync(textPath, 'utf8'));
     } catch { /* An unrelated or broken mods.txt must not hide the installed library. */ }
     return {
-        build, installed: components.map(c => c.info), externallyManaged: !!official,
+        build, installed: components.map(c => c.info), externallyManaged, externalLedger,
         builderLink: state.builderLink ?? link, policy: state.policy, canRestoreHud: !!state.hud,
         ...new CompLockTransaction(root).rollbackInfo(),
     };

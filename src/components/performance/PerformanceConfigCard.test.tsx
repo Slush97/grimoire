@@ -19,6 +19,63 @@ const remote = {
   ref: 'v3.0', date: '2026-11-01', matchesBundled: null,
 };
 
+describe.each(['ready', 'changed'] as const)('Engine presets with a %s external CompLock ledger', state => {
+  beforeEach(() => {
+    api.getComplockSetup.mockResolvedValue(setup({
+      externallyManaged: true, externalLedger: { state, token: 'a'.repeat(64) },
+    }));
+    api.adoptComplockInstall.mockRejectedValue(new Error('COMPLOCK_INVALID_EXTERNAL'));
+  });
+
+  function expectEngineOnly(token = 'reviewed-engine') {
+    expect(api.commitPerformancePlan).toHaveBeenCalledExactlyOnceWith(token);
+    expect(api.adoptComplockInstall).not.toHaveBeenCalled();
+    expect(api.previewComplockInstall).not.toHaveBeenCalled();
+    expect(api.commitComplockPlan).not.toHaveBeenCalled();
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(useToastStore.getState().toasts.at(-1)?.tone).toBe('success');
+  }
+
+  it('turns on Higher FPS directly', async () => {
+    await mountAt();
+    await click('Turn on Higher FPS');
+    expectEngineOnly();
+  });
+
+  it('switches from Sqooky to Clean FPS on Guided', async () => {
+    api.getPerformanceConfigStatus.mockResolvedValue(applied('sqooky-default'));
+    await mountAt();
+    await tab('Guided');
+    await click(element('[data-goal="higher"]'));
+    api.previewPerformancePlan.mockClear();
+    api.getPerformanceConfigStatus.mockResolvedValue(applied('grimoire-clean'));
+    await click(element('[data-performance-apply]'));
+    expect(api.previewPerformancePlan).toHaveBeenNthCalledWith(1, expect.objectContaining({ presetId: 'grimoire-clean' }));
+    expectEngineOnly();
+  });
+
+  it.each(['Apply auto-tuned', 'Apply exact', 'Review'])('applies Sqooky through %s', async action => {
+    await mountAt();
+    await tab('Community');
+    await preset('sqooky-default');
+    await click(action);
+    if (action === 'Review') await click(reviewApply());
+    expect(api.previewPerformancePlan).toHaveBeenLastCalledWith(expect.objectContaining({ presetId: 'sqooky-default' }));
+    expectEngineOnly(action === 'Apply exact' ? 'exact' : 'reviewed-engine');
+  });
+
+  it('applies a Custom layer change', async () => {
+    api.getPerformanceConfigStatus.mockResolvedValue(applied('sqooky-default'));
+    await mountAt();
+    await tab('Custom');
+    await click(within(element('[data-layer="audio"]')).getByRole('switch'));
+    api.previewPerformancePlan.mockClear();
+    await click(element('[data-performance-apply]'));
+    expect(api.previewPerformancePlan).toHaveBeenNthCalledWith(1, expect.objectContaining({ layers: { audio: false } }));
+    expectEngineOnly();
+  });
+});
+
 describe('Performance Hub', () => {
   it('defaults to Clean FPS, local hardware and four selectable goals with no background requests to publishers', async () => {
     api.getComplockSetup.mockResolvedValue(setup({ installed: [

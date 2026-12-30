@@ -533,6 +533,107 @@ describe('CompLock review and ownership', () => {
     expect(api.commitComplockPlan).toHaveBeenCalledWith('reviewed-pack', []);
   });
 
+  it.each(['COMPLOCK_INVALID_EXTERNAL', 'COMPLOCK_ADOPTION_MISMATCH'])(
+    'offers a one-click archive after %s, refreshes setup and enables the switches', async code => {
+      const token = 'a'.repeat(64);
+      api.getComplockSetup.mockResolvedValue(setup({ externallyManaged: true, externalLedger: { state: 'ready', token } }));
+      api.adoptComplockInstall.mockRejectedValue(new Error(code));
+      await mountAt(route);
+      expect(screen.queryByText('Reset & manage in Grimoire')).toBeNull();
+      await click('Manage in Grimoire');
+      expect(useToastStore.getState().toasts).toHaveLength(0);
+      expect(element('[data-attention="ledger"]').textContent).toContain('Archive complock.json');
+      expect(api.archiveExternalComplockLedger).not.toHaveBeenCalled();
+      expect(row('particles').getByRole<HTMLInputElement>('switch').disabled).toBe(true);
+      api.getComplockSetup.mockClear().mockResolvedValue(setup());
+      await click('Reset & manage in Grimoire');
+      expect(api.archiveExternalComplockLedger).toHaveBeenCalledExactlyOnceWith(token);
+      expect(api.getComplockSetup).toHaveBeenCalledOnce();
+      expect(screen.queryByText('Reset & manage in Grimoire')).toBeNull();
+      expect(row('particles').getByRole<HTMLInputElement>('switch').disabled).toBe(false);
+      await select('particles');
+      await click(element('[data-performance-apply]'));
+      expect(api.commitComplockPlan).toHaveBeenCalledOnce();
+      expect(api.adoptComplockInstall).toHaveBeenCalledOnce();
+    });
+
+  it('offers recovery immediately for an unrecognized ledger even when the catalog is offline', async () => {
+    api.getComplockSetup.mockResolvedValue(setup({
+      externallyManaged: true, externalLedger: { state: 'unrecognized', token: 'broken' },
+    }));
+    api.getComplockCatalog.mockRejectedValue(new Error('COMPLOCK_OFFLINE'));
+    await mountAt(route);
+    expect(screen.queryByText('Manage in Grimoire')).toBeNull();
+    expect(screen.queryByText('Review replacements')).toBeNull();
+    api.getComplockSetup.mockResolvedValue(setup());
+    await click('Reset & manage in Grimoire');
+    expect(api.archiveExternalComplockLedger).toHaveBeenCalledExactlyOnceWith('broken');
+    expect(api.adoptComplockInstall).not.toHaveBeenCalled();
+    expect(api.commitComplockPlan).not.toHaveBeenCalled();
+  });
+
+  it('keeps a mixed draft intact if the installer appears during an engine and module edit', async () => {
+    await mountAt(route);
+    await select('particles');
+    await tab('Setup');
+    await click(element('[data-goal="higher"]'));
+    api.previewComplockInstall.mockRejectedValueOnce(new Error('COMPLOCK_EXTERNAL'));
+    api.adoptComplockInstall.mockRejectedValueOnce(new Error('COMPLOCK_INVALID_EXTERNAL'));
+    api.getComplockSetup.mockResolvedValue(setup({
+      externallyManaged: true, externalLedger: { state: 'unrecognized', token: 'new-ledger' },
+    }));
+    await click(element('[data-performance-apply]'));
+    expect(button('Reset & manage in Grimoire')).toBeTruthy();
+    expect(api.commitPerformancePlan).not.toHaveBeenCalled();
+    expect(api.commitComplockPlan).not.toHaveBeenCalled();
+    expect(element('[data-performance-pending]').textContent).toContain('Particle Pruning');
+    await tab('Setup');
+    await click(element('[data-performance-apply]'));
+    expect(api.adoptComplockInstall).toHaveBeenCalledOnce();
+    api.getComplockSetup.mockResolvedValue(setup());
+    await click('Reset & manage in Grimoire');
+    await click(element('[data-performance-apply]'));
+    expect(api.previewComplockInstall).toHaveBeenLastCalledWith(expect.objectContaining({
+      performance: expect.objectContaining({ presetId: 'grimoire-clean' }),
+      selections: [expect.objectContaining({ componentId: 'particles' })],
+    }));
+    expect(api.commitComplockPlan).toHaveBeenCalledOnce();
+    expect(api.commitPerformancePlan).not.toHaveBeenCalled();
+  });
+
+  it('keeps edits available with an empty ledger and waits for explicit archiving', async () => {
+    api.getComplockSetup.mockResolvedValue(setup({ externalLedger: { state: 'empty', token: 'stale' } }));
+    await mountAt(route);
+    expect(button('Archive installer file').disabled).toBe(false);
+    expect(row('particles').getByRole<HTMLInputElement>('switch').disabled).toBe(false);
+    await select('particles');
+    await click(element('[data-performance-apply]'));
+    expect(api.commitComplockPlan).toHaveBeenCalledOnce();
+    expect(api.archiveExternalComplockLedger).not.toHaveBeenCalled();
+    expect(api.adoptComplockInstall).not.toHaveBeenCalled();
+  });
+
+  it.each(['update', 'replace'] as const)('reviews the exact filename and signed revision for an external %s', async action => {
+    const modified = action === 'replace';
+    api.getComplockSetup.mockResolvedValue(setup({
+      externallyManaged: true, externalLedger: { state: modified ? 'changed' : 'ready', token: 'external' },
+    }));
+    api.adoptComplockInstall.mockResolvedValue(batch({ adoption: { revision: 325000002 },
+      changes: [{ componentId: 'particles', action, fileName: 'pak09_dir.vpk' }] }));
+    await mountAt(route);
+    await click(modified ? 'Review replacements' : 'Manage in Grimoire');
+    expect(api.adoptComplockInstall).toHaveBeenCalledExactlyOnceWith(undefined, modified ? 'external' : undefined);
+    const dialog = within(screen.getByRole('dialog'));
+    expect(dialog.getByText(/complock\.json.*325000002/)).toBeTruthy();
+    expect(dialog.getByText('pak09_dir.vpk')).toBeTruthy();
+    expect(dialog.getByText(modified ? 'Replace local file' : 'Update')).toBeTruthy();
+    expect(api.commitComplockPlan).not.toHaveBeenCalled();
+    await click('Cancel');
+    expect(api.archiveExternalComplockLedger).not.toHaveBeenCalled();
+    expect(api.commitComplockPlan).not.toHaveBeenCalled();
+    expect(api.cancelComplockPlan).toHaveBeenCalledOnce();
+  });
+
   it('opens Manage for an externally managed row without a detection tag', async () => {
     api.getComplockSetup.mockResolvedValue(setup({ externallyManaged: true, installed: [
       installed({ componentId: 'soundcap', name: 'Sound stack update cap', externallyManaged: true }),

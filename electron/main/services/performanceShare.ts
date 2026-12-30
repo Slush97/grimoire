@@ -104,7 +104,7 @@ export async function previewPerformanceSetupImport(root: string, code: string, 
         const result = (state: PerformanceSetupImport['modules'][number]['state']) => ({
             componentId, state, revisionChanged: catalog?.revision !== selection.catalogRevision,
         });
-        if (library.official || existing?.externallyManaged) return result('external');
+        if (library.externallyManaged || existing?.externallyManaged) return result('external');
         if (existing?.customVariant) return result('custom');
         if (existing?.locallyModified) return result('modified');
         if (existing?.pauseState === 'paused-patch') return result('paused');

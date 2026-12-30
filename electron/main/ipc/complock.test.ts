@@ -1,8 +1,10 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { join } from 'path';
 import { tmpdir } from 'os';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CompLockPreview, CompLockSetup } from '../../../src/types/complock';
+import type { PerformancePlanPreview } from '../../../src/types/performance';
+import { byteDigest } from '../services/complockCatalog';
 import { signedFixture } from '../services/__fixtures__/complock';
 import { resolveHardwareProfile } from '../services/performanceHardware';
 import './complock';
@@ -62,6 +64,43 @@ afterEach(() => {
 });
 
 describe('CompLock IPC boundary', () => {
+    it.each(['valid', 'corrupt'])('applies engine plans while leaving a %s external ledger and its VPK untouched', async state => {
+        const path = join(h.active, 'game/citadel/addons');
+        const bytes = h.feed!.state.feed.vpks['soundcap.vpk'];
+        const ledger = state === 'corrupt' ? '{' : JSON.stringify({ files: {
+            'pak13_dir.vpk': { src: 'soundcap.vpk', sha256: byteDigest(bytes) },
+        } });
+        writeFileSync(join(path, 'pak13_dir.vpk'), bytes);
+        writeFileSync(join(path, 'complock.json'), ledger);
+        expect(await invoke('get-complock-setup')).toMatchObject({ externallyManaged: true });
+        for (const [presetId, exact] of [
+            ['sqooky-default', false], ['grimoire-clean', false], ['sqooky-default', true],
+        ] as const) {
+            let plan = await invoke('preview-performance-plan', { presetId, safetyShield: true }) as PerformancePlanPreview;
+            if (exact) plan = await invoke('preview-exact-performance-plan', plan.planId) as PerformancePlanPreview;
+            expect(await invoke('commit-performance-plan', plan.planId)).toMatchObject({ state: 'applied', appliedPresetId: presetId });
+            expect(readFileSync(join(path, 'complock.json'), 'utf8')).toBe(ledger);
+            expect(readFileSync(join(path, 'pak13_dir.vpk'))).toEqual(bytes);
+        }
+        expect(h.feed!.state.requests).toHaveLength(0);
+    });
+
+    it('only archives the active installation ledger on a main window request with its current token, offline', async () => {
+        const path = join(h.active, 'game/citadel/addons/complock.json');
+        const archive = 'archive-external-complock-ledger';
+        writeFileSync(path, 'broken');
+        const setup = await invoke('get-complock-setup') as CompLockSetup;
+        const token = setup.externalLedger!.token;
+        await expect(h.calls.get(archive)!({ sender: {} }, token)).rejects.toThrow('COMPLOCK_INVALID_SENDER');
+        await expect(invoke(archive, { path })).rejects.toThrow();
+        await expect(invoke(archive, '0'.repeat(64))).rejects.toThrow('COMPLOCK_STALE');
+        expect(readFileSync(path, 'utf8')).toBe('broken');
+        expect(await invoke(archive, token)).toMatchObject({ externallyManaged: false });
+        expect(existsSync(path)).toBe(false);
+        expect(h.feed!.state.requests).toHaveLength(0);
+        expect(globalThis.fetch).not.toHaveBeenCalled();
+    });
+
     it('supports joint reviews and cached counts without accepting arbitrary engine operations', async () => {
         const request = { selections: [{ componentId: 'soundcap' }], performance: {
             presetId: 'grimoire-clean', layers: { audio: false }, replaceLayers: true, safetyShield: true,

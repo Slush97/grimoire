@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
-  adoptComplockInstall, cancelComplockPlan, chooseComplockHud, commitComplockPlan, previewComplockUpdates,
+  adoptComplockInstall, archiveExternalComplockLedger, cancelComplockPlan, chooseComplockHud, commitComplockPlan, previewComplockUpdates,
   rollbackComplockUpdate,
   updateAndRestorePatchPausedModules, updateComplockComponents,
 } from '../../lib/api';
@@ -51,11 +51,12 @@ export async function refreshAfterComplock(setup: CompLockSetup) {
 /** One owner per pending token. Close, navigation and late async results all
  * release staged files. Only an exact-config retry can reuse explicitly
  * approved fingerprints, and only if the files still match. */
-export function useComplockReview(onChanged?: () => void) {
+export function useComplockReview(onChanged?: () => void, onRecovery?: () => void) {
   const { t } = useTranslation();
   const toast = usePerformanceToast();
   const [review, setReview] = useState<Review>();
   const [running, setRunning] = useState(false);
+  const [failedLedger, setFailedLedger] = useState<string>();
   const sequence = useRef(0);
   const pendingId = useRef<string | null>(null);
   const scope = useAppStore(state => getInstallationScope(state.settings));
@@ -63,6 +64,8 @@ export function useComplockReview(onChanged?: () => void) {
   const updating = useModUpdatesStore(state => state.state.updatingComplockIds);
   const catalog = useComplockStore(s => s.catalog);
   const setup = useComplockStore(s => s.setup);
+  const ledger = setup?.externalLedger;
+  const recovery = ledger && (ledger.state !== 'ready' || ledger.token === failedLedger) ? ledger : undefined;
   const busy = running || updating !== undefined;
 
   // The Installed page and patch banner can survive an installation switch.
@@ -71,6 +74,7 @@ export function useComplockReview(onChanged?: () => void) {
     setReviewScope(scope);
     setRunning(false);
     setReview(undefined);
+    setFailedLedger(undefined);
   }
 
   useEffect(() => {
@@ -115,7 +119,7 @@ export function useComplockReview(onChanged?: () => void) {
       useComplockStore.setState({ overlaps: preview.compatibility });
       const next = { preview, job, direct, hud: choice };
       const fingerprints = approvedFiles(preview, new Set(approved));
-      if (direct && fingerprints && !preview.changes.some(change => change.action === 'adopt')) {
+      if (direct && fingerprints && !preview.adoption && !preview.changes.some(change => change.action === 'adopt')) {
         return apply(next, fingerprints);
       }
       setReview(next);
@@ -128,11 +132,39 @@ export function useComplockReview(onChanged?: () => void) {
         // the draft intact while the user decides whether to adopt those files.
         return prepare({ load: adoptComplockInstall });
       }
+      if (onRecovery && complockIssue(error) === 'performance.issue.externalChanged') {
+        const revision = sequence.current;
+        await useComplockStore.getState().refreshSetup();
+        if (revision !== sequence.current) return 'failed';
+        const ledger = useComplockStore.getState().setup?.externalLedger;
+        if (ledger) {
+          setFailedLedger(ledger.token);
+          onRecovery();
+          return 'failed';
+        }
+      }
       toast.show(t(complockIssue(error)), { tone: 'error' });
       return 'failed';
     } finally {
       if (sequence.current === seq) setRunning(false);
     }
+  };
+
+  const archiveLedger = async (token: string) => {
+    if (scope !== getInstallationScope(useAppStore.getState().settings)) return;
+    setRunning(true);
+    toast.dismiss();
+    try {
+      const next = await archiveExternalComplockLedger(token);
+      if (scope !== getInstallationScope(useAppStore.getState().settings)) return;
+      useComplockStore.getState().changed(next);
+      setFailedLedger(undefined);
+      await useComplockStore.getState().refreshSetup();
+      toast.show(t('performance.catalog.archived'), { tone: 'success' });
+    } catch (error) {
+      await useComplockStore.getState().refreshSetup();
+      toast.show(t(complockIssue(error)), { tone: 'error' });
+    } finally { setRunning(false); }
   };
 
   const rollback = async (id: string) => {
@@ -218,5 +250,5 @@ export function useComplockReview(onChanged?: () => void) {
       onExact={exact && performance
         ? ids => void prepare(exact(performance, review.hud), true, undefined, ids) : undefined} />
   ));
-  return { busy, updating, dialog, updates, prepare, rollback };
+  return { busy, updating, dialog, updates, prepare, rollback, archiveLedger, recovery };
 }

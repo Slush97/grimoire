@@ -132,12 +132,17 @@ export default function ComplockReviewModal({ preview, busy, onClose, onCommit, 
           </Button>
         </div>
       </>}>
+      {preview.adoption && <p className={modalDescription}>
+        {preview.changes.some(change => change.action === 'update' || change.action === 'replace')
+          ? t('performance.install.adoptUpdate', { revision: preview.adoption.revision })
+          : t('performance.install.adoptFiles')}
+      </p>}
       {approvals.map(renderReport)}
       {blocked.map(renderReport)}
       {preview.changes.length > 0 && (
         <div className={modalWell}>
           <dl className={valueTable}>
-            {preview.changes.map(({ componentId, action }) => {
+            {preview.changes.map(({ componentId, action, fileName }) => {
               const selection = preview.selections.find(s => s.componentId === componentId);
               return (
                 <ValueRow key={componentId} label={<>
@@ -147,6 +152,7 @@ export default function ComplockReviewModal({ preview, busy, onClose, onCommit, 
                   {selection?.fov != null && <span className="ml-2">
                     {selection.fov === '0' ? t('performance.module.stock') : t('performance.module.fovValue', { value: selection.fov })}
                   </span>}
+                  {fileName && <code className="mt-1 block font-mono">{fileName}</code>}
                 </>}>
                   {t(`performance.install.action.${action}`)}
                 </ValueRow>

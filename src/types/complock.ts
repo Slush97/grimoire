@@ -152,6 +152,11 @@ export interface CompLockSetup {
     build: GameBuild;
     installed: CompLockInstalled[];
     externallyManaged: boolean;
+    /** Bound to the installation and exact installer file the user saw. */
+    externalLedger?: {
+        token: string;
+        state: 'ready' | 'empty' | 'changed' | 'unrecognized';
+    };
     builderLink?: string;
     policy: PatchPolicy;
     canRestoreHud: boolean;
@@ -197,7 +202,13 @@ export interface CompLockPreview {
     id: string;
     selections: CompLockSelection[];
     builderLink?: string;
-    changes: { componentId: string; action: 'install' | 'enable' | 'disable' | 'update' | 'already-installed' | 'keep-existing' | 'adopt' }[];
+    /** Only an explicit adoption review can archive the external ledger. */
+    adoption?: { revision?: number };
+    changes: {
+        componentId: string;
+        action: 'install' | 'enable' | 'disable' | 'update' | 'already-installed' | 'keep-existing' | 'adopt' | 'replace';
+        fileName?: string;
+    }[];
     compatibility: ModCompatibilityFinding[];
     safety: CompLockSafetyReview[];
     performance?: PerformancePlanPreview;

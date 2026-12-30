@@ -7,6 +7,7 @@ import { basename, dirname, join, relative, resolve, sep } from 'path';
 import { z } from 'zod';
 import { assertSteamIdle } from './gameBuild';
 import { atomicJson, byteDigest } from './complockCatalog';
+import { officialPath, readOfficialInstall } from './complockOwnership';
 import { getCitadelPath, isReservedPriorityVpkArtifact, isPriorityFolderPath } from './deadlock';
 import { getMetadataPath, hashFileSha256, invalidateMetadataCache } from './metadata';
 import { PerformanceHistory, type PerformanceFileChange } from './performanceHistory';
@@ -45,7 +46,8 @@ function validate(root: string, path: string) {
     const history = new PerformanceHistory(root);
     const allowed = [getMetadataPath(), join(history.dir, 'index.json'), join(complockDirectory(root), 'state.json'),
         join(complockDirectory(root), 'adopted.json')];
-    if (allowed.includes(path) || isVideoPath(root, path)) return;
+    if (allowed.includes(path) || isVideoPath(root, path) ||
+        (dirname(path) === complockDirectory(root) && /^adopted-[a-f0-9]{64}\.json$/.test(basename(path)))) return;
     const citadel = getCitadelPath(root);
     const rel = relative(citadel, path).split(sep).join('/');
     if (!['gameinfo.gi', 'gameinfo.gi.grimoire-bak', 'grimoire-performance.json', 'addons/complock.json'].includes(rel) &&
@@ -123,6 +125,24 @@ export class CompLockTransaction {
     async text(file: PerformanceFileChange) {
         await this.put(file.path, file.after === null ? null : Buffer.from(file.after),
             file.before === null ? null : byteDigest(Buffer.from(file.before)));
+    }
+
+    /** Archive raw bytes even for an unparseable descriptor. Stage the backup
+     * before releasing ownership and never overwrite an earlier adoption. */
+    async archiveOfficial(token: string) {
+        const path = officialPath(this.root);
+        validate(this.root, path);
+        const ledger = readOfficialInstall(this.root);
+        if (!ledger || ledger.token !== token) throw new Error('COMPLOCK_STALE');
+        const hash = 'bytes' in ledger ? byteDigest(ledger.bytes) : await live(path);
+        if (!hash) throw new Error('COMPLOCK_STALE');
+        const dir = complockDirectory(this.root);
+        const first = join(dir, 'adopted.json');
+        const backup = existsSync(first) ? join(dir, 'adopted-' + hash + '.json') : first;
+        const previous = await live(backup);
+        if (previous && previous !== hash) throw new Error('COMPLOCK_DAMAGED_CACHE');
+        await this.put(backup, path, previous, hash);
+        await this.put(path, null, hash);
     }
 
     private read(path: string): Journal {

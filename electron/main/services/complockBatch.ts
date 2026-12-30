@@ -13,10 +13,8 @@ import { findChunkSiblingNames } from './vpk';
 import { prepareModulePerformance } from './performanceConfig';
 import { PerformanceHistory } from './performanceHistory';
 import { performanceDigest } from './performancePlan';
-import { assertComplockIdle, CompLockTransaction, complockDirectory } from './complockTransaction';
+import { assertComplockIdle, CompLockTransaction } from './complockTransaction';
 import { moduleStatePath, type CompLockLibrary, type HudBackup } from './complockLibrary';
-import { officialPath } from './complockOwnership';
-import { byteDigest } from './complockCatalog';
 
 export function withComplockMutation<T>(root: string, operation: () => Promise<T>) {
     return runExclusiveModMutation(async () => {
@@ -62,6 +60,10 @@ export class CompLockBatch {
         this.originalConfig = readFileSync(getGameinfoPath(library.root), 'utf8');
         this.mounts = gameSearchPaths(this.originalConfig) ?? [];
         this.occupied = new Set(library.mods.map(mod => mod.path.toLowerCase()));
+        if (library.official?.valid) {
+            const { addonsPath } = peekModFolders(library.root);
+            for (const file of library.official.reserved) this.occupied.add(join(addonsPath, file).toLowerCase());
+        }
     }
 
     /** Leave normal users' first free slots available for skins and effects.
@@ -213,10 +215,7 @@ export class CompLockBatch {
             if (JSON.stringify(state) !== this.originalState) {
                 await transaction.text({ path: moduleStatePath(root), before: this.library.stateText, after: JSON.stringify(state) });
             }
-            if (this.adopt && official?.valid) {
-                await transaction.put(join(complockDirectory(root), 'adopted.json'), official.bytes, null);
-                await transaction.put(officialPath(root), null, byteDigest(official.bytes));
-            }
+            if (this.adopt && official?.valid) await transaction.archiveOfficial(official.token);
             if (performance?.backup) await transaction.text(performance.backup);
             const record = performance?.record();
             for (const file of record?.files ?? []) await transaction.text(file);

@@ -64,6 +64,7 @@ export function mockPerformance(settings: Partial<AppSettings> = {}) {
     chooseComplockHud: vi.fn(async () => batch()),
     importComplockPackZip: vi.fn(async () => batch()),
     adoptComplockInstall: vi.fn(async () => batch()),
+    archiveExternalComplockLedger: vi.fn(async () => setup()),
     setComplockEnabled: vi.fn(async () => setup()),
     pinComplockRevision: vi.fn(async () => setup()),
     resolveHudOwnership: vi.fn(async () => setup()),

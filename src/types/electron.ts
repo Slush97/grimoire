@@ -1356,7 +1356,8 @@ export interface ElectronAPI {
     commitComplockPlan: (id: string, approvedFingerprints?: string[]) => Promise<CompLockSetup>;
     cancelComplockPlan: (id: string) => Promise<void>;
     chooseComplockHud: (id: string, ownership: HudOwnership) => Promise<CompLockPreview>;
-    adoptComplockInstall: (hudOwnership?: HudOwnership) => Promise<CompLockPreview>;
+    adoptComplockInstall: (hudOwnership?: HudOwnership, replaceChangedToken?: string) => Promise<CompLockPreview>;
+    archiveExternalComplockLedger: (token: string) => Promise<CompLockSetup>;
     importComplockPackZip: (hudOwnership?: HudOwnership) => Promise<CompLockPreview | null>;
     setComplockEnabled: (componentId: string, enabled: boolean) => Promise<CompLockSetup>;
     resolveHudOwnership: (ownership: HudOwnership, variantId?: string, approvedFingerprints?: string[]) => Promise<CompLockSetup>;

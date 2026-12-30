@@ -20,7 +20,8 @@ Import these functions from `src/lib/api.ts`. The result column gives the resolv
 | `chooseComplockHud(id: string, ownership: HudOwnership)` | `CompLockPreview` | `choose-complock-hud` |
 | `commitComplockPlan(id: string, approvedFingerprints?: string[])` | `CompLockSetup` | `commit-complock-plan` |
 | `cancelComplockPlan(id: string)` | `void` | `cancel-complock-plan` |
-| `adoptComplockInstall(hudOwnership?: HudOwnership)` | `CompLockPreview` | `adopt-complock-install` |
+| `adoptComplockInstall(hudOwnership?: HudOwnership, replaceChangedToken?: string)` | `CompLockPreview` | `adopt-complock-install` |
+| `archiveExternalComplockLedger(token: string)` | `CompLockSetup` | `archive-external-complock-ledger` |
 | `importComplockPackZip(hudOwnership?: HudOwnership)` | `CompLockPreview \| null` | `import-complock-pack-zip` |
 | `setComplockEnabled(componentId: string, enabled: boolean)` | `CompLockSetup` | `set-complock-enabled` |
 | `resolveHudOwnership(ownership: HudOwnership, variantId?: string, approvedFingerprints?: string[])` | `CompLockSetup` | `resolve-hud-ownership` |
@@ -47,10 +48,21 @@ A local setup read includes `cachedUpdates` from the last verified catalog. Matc
 
 1. Read `getComplockSetup()` locally. Fetch the catalog on a player action. Read setup again after that first fetch to recognize standalone files against the signed artifact list. Show `offline` and `checkedAt` when using cached results.
 2. Pass `{ selections: [{ componentId, variantId?, fov? }], disable?, performance?, hudOwnership? }` to preview an install. Selections describe only the components to add or change. `disable` lists managed IDs to turn off. An optional `performance` request stages the engine changes in the same transaction. Submit only the CompLock token for this combined review. Use the catalog's default variant when omitted. FOV is a string on `gameinfo`, with `"0"` for the stock position. The Pack Builder's link can also select the base modules. The picker accepts a ZIP or a standalone `mods.txt`. Cancel returns `null`. A ZIP must contain the exact signed artifacts it names.
-3. An installer ledger reserves the external files until the player explicitly previews and commits adoption. Adoption verifies the selected VPKs, retains their locations and archives the ledger locally. The general install path refuses to take over an external installation. Without a ledger, adoption can also claim standalone copies verified against the exact published bytes. Custom or changed files stay local.
+3. Only module edits require an ownership check. Engine presets, exact configs, reviews and custom layers work independently of the external installer. Use the adoption and recovery flow below when an installer file is present. Without a ledger, adoption can claim standalone copies that match the exact published bytes.
 4. Render `changes`, `compatibility`, `safety`, optional `performance` and `blockers`. A blocker prevents the whole commit. For `COMPLOCK_HUD_CHOICE`, call `chooseComplockHud(id, choice)` with `keep-existing` or `switch-to-complock`. This consumes the previous preview, preserves the original pack or adoption context and returns a fresh review. Start each review with no accepted fingerprints. Only an explicit switch displaces HUDs. `resolveHudOwnership('keep-existing')` disables the managed HUD and restores the saved mod combination at its original locations. Occupied slots, changed backups and Locker-owned HUDs require manual resolution. Base performance VPKs start at the lowest available mounted priority. If a skin would lose at the bottom of the last folder, preflight stops.
 5. For a plan's safety review, show the publisher digest, installed digest, AST findings and the added and removed risks. `unchangedProfile` compares against an approved profile. A new fingerprint still needs consent. Pass only explicitly accepted `requires-trust` fingerprints to `commitComplockPlan`. Approval is bound to the main window. Without inline consent the normal safety prompt handles untrusted bytes. A blocked or incomplete HUD review cannot be approved.
 6. Cancel discarded previews. Tokens are single-use, expire after 20 minutes and are limited to the three most recent plans. Re-preview on `COMPLOCK_STALE`. The main process checks the active game path, catalog, library, game build, file contents and performance plan again before publishing.
+
+## External installer recovery
+
+`getComplockSetup()` reports an optional `externalLedger` with a state and a token bound to the installation and installer file. Only VPKs still present in the base `addons` folder are candidates. A source path supplies a catalog filename only. A saved pack cannot reinstall missing VPKs.
+
+- **Ready** opens an adoption review. Current signed bytes stay in place. When a file matches the installer’s recorded hash, the review shows any update to the verified catalog revision. The installer hash alone never establishes publisher trust.
+- **Changed** offers **Review replacements** for recognized files. Pass the token as `replaceChangedToken` only for this choice. Show each affected filename and the signed revision. Apply still requires a separate commit and the usual script checks.
+- **Changed** or **unrecognized** offers **Reset & manage in Grimoire**. This calls `archiveExternalComplockLedger(token)` and refreshes setup. It archives only `addons/complock.json`, works offline and leaves all VPKs and engine settings untouched.
+- **Empty** leaves module controls available immediately. Grimoire avoids reusing the old filenames until the player archives the leftover installer file.
+
+Adoption commits the selected modules and the ledger archive in one transaction. The first archive is `adopted.json` in the installation’s CompLock history directory. Later archives use a content digest to preserve previous backups.
 
 ## Presets, diagnostics and sharing
 
