@@ -4095,6 +4095,12 @@
       "invalidValue": "Enter a value without quotes, backslashes, braces, // or line breaks."
     },
     "source": "Source",
+    "launchPending": {
+      "title": "Unapplied performance changes",
+      "description": "You changed settings in Performance without clicking Apply.",
+      "skip": "Launch without applying",
+      "apply": "Apply & launch"
+    },
     "hub": {
       "title": "Performance Hub",
       "sections": "Performance sections",
@@ -4282,6 +4288,7 @@
       "mods": "Installed mods",
       "launchOptions": "Steam launch options",
       "howToFix": "How to fix",
+      "openAutoexec": "Open Autoexec",
       "caps": {
         "video": "Set your preferred limit in Deadlock’s video settings.",
         "launchOptions": "In Steam, open Deadlock’s Properties and check Launch Options.",
@@ -4378,6 +4385,7 @@
       "contributors": "By CompLock contributors",
       "select": "Select {{name}}",
       "inspect": "Inspect {{name}}",
+      "manage": "Manage",
       "installed": "Already installed",
       "disabled": "Disabled",
       "active": "Active",

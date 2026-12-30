@@ -1,9 +1,11 @@
 // @vitest-environment jsdom
 
 import { fireEvent, screen, within } from '@testing-library/react';
+import { Route, Routes } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { PerformanceSetupImport } from '../../types/performance';
 import { useAppStore } from '../../stores/appStore';
+import PerformanceConfigCard from './PerformanceConfigCard';
 import { applied, plan } from './performanceFixtures';
 import { button, click, element, mockPerformance, mountAt, tab } from './performanceTestUtils';
 
@@ -32,10 +34,31 @@ describe('Check my setup', () => {
     expect(element('[data-performance-dialog="diagnostics"] ol').children).toHaveLength(3);
     expect(dialog.getByText(/In Steam, open Deadlock/)).toBeTruthy();
     expect(dialog.getByText(/Check the fps_max line/)).toBeTruthy();
+    expect(element('[data-open-autoexec]').textContent).toBe('Open Autoexec');
     await click('Done');
     expect(screen.queryByRole('dialog')).toBeNull();
     expect(api.previewPerformancePlan).not.toHaveBeenCalled();
     expect(api.commitPerformancePlan).not.toHaveBeenCalled();
+    expect(api.saveSettings).not.toHaveBeenCalled();
+  });
+
+  it('opens Autoexec directly from any finding with autoexec evidence and keeps its other action', async () => {
+    api.diagnosePerformanceSetup.mockResolvedValue([{
+      reasonKey: 'performance.diagnostics.riskyEngine', severity: 'warning', action: 'review-setting',
+      evidence: [{ source: 'autoexec.cfg', key: 'foo' }, { source: 'autoexec.cfg', key: 'bar' }],
+    }]);
+    await mountAt('/settings/performance', <>
+      <PerformanceConfigCard />
+      <Routes>
+        <Route path="/autoexec" element={<div data-autoexec-route="" />} />
+        <Route path="*" element={null} />
+      </Routes>
+    </>);
+    await click('Check my setup');
+    expect(button('Review setting')).toBeTruthy();
+    await click('Open Autoexec');
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(element('[data-autoexec-route]')).toBeTruthy();
     expect(api.saveSettings).not.toHaveBeenCalled();
   });
 
@@ -49,6 +72,7 @@ describe('Check my setup', () => {
     ]);
     await mountAt();
     await click('Check my setup');
+    expect(screen.queryByRole('button', { name: 'Open Autoexec' })).toBeNull();
     const steps = screen.getAllByRole('button', { name: 'How to fix' });
     expect(steps).toHaveLength(count);
     expect(steps.every(step => step.getAttribute('aria-expanded') === String(count <= 2))).toBe(true);

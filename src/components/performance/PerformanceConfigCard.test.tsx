@@ -202,6 +202,41 @@ describe('Performance Hub', () => {
     expect(element('[data-performance-undo]')).toBeTruthy();
   });
 
+  it('dismisses just the setup toast when changing starting points, drafting or opening a dialog', async () => {
+    const unrelated = useToastStore.getState().showToast('Unrelated download');
+    const ids = () => useToastStore.getState().toasts.map(toast => toast.id);
+    await mountAt();
+    await click('Turn on Higher FPS');
+    expect(ids()).toHaveLength(2);
+    await tab('Community');
+    expect(ids()).toEqual([unrelated]);
+    await click(master());
+    expect(ids()).toHaveLength(2);
+    await preset('sqooky-default');
+    expect(ids()).toEqual([unrelated]);
+    await click('Discard');
+    await click(master());
+    expect(ids()).toHaveLength(2);
+    await click('Check my setup');
+    expect(ids()).toEqual([unrelated]);
+  });
+
+  it('clears module success on a new module edit or an engine review', async () => {
+    await mountAt('/settings/performance?tab=complock');
+    const toggle = () => click(screen.getByRole('switch', { name: 'Select Particle Pruning' }));
+    const apply = () => click(element('[data-performance-apply]'));
+    await toggle();
+    await apply();
+    expect(useToastStore.getState().toasts).toHaveLength(1);
+    await toggle();
+    expect(useToastStore.getState().toasts).toHaveLength(0);
+    await apply();
+    expect(useToastStore.getState().toasts).toHaveLength(1);
+    await tab('Setup');
+    await click(element('[data-guided-review]'));
+    expect(useToastStore.getState().toasts).toHaveLength(0);
+  });
+
   it('opens the review on a blocker and rechecks the exact option before committing', async () => {
     await mountAt();
     await click(element('[data-goal="higher"]'));

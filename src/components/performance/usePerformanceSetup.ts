@@ -7,13 +7,14 @@ import { sortPresetsByTier } from '../../lib/performanceSelection';
 import { useAppStore } from '../../stores/appStore';
 import { useGameinfoStore } from '../../stores/gameinfoStore';
 import { useComplockStore } from '../../stores/complockStore';
-import { showToast } from '../../stores/toastStore';
+import { usePerformanceToast } from './usePerformanceToast';
 import type {
   PerformanceConfigStatus, PerformanceHardwareProfile, PerformanceHistoryEntry, PerformancePresetSummary,
 } from '../../types/electron';
 
 export function usePerformanceSetup() {
   const { t } = useTranslation();
+  const { show: showToast } = usePerformanceToast();
   const [status, setStatus] = useState<PerformanceConfigStatus>();
   const [hardware, setHardware] = useState<PerformanceHardwareProfile | null>(null);
   const [presets, setPresets] = useState<PerformancePresetSummary[]>();

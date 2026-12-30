@@ -166,11 +166,23 @@ describe('CompLock catalog', () => {
     })] }));
     await mountAt(route + '&module=cloth');
     expect(row('cloth').getByText(/cloth_update/)).toBeTruthy();
-    expect(row('hpbars').getByRole<HTMLInputElement>('switch').disabled).toBe(true);
+    expect(row('hpbars').queryByRole('switch')).toBeNull();
+    expect(row('hpbars').queryByRole('button', { name: 'Manage' })).toBeNull();
+    expect(row('hpbars').getByText('Custom variant').title).toContain('Automatic updates leave custom variants alone');
     expect(screen.getByRole('link', { name: 'HP Bar Builder' }).getAttribute('href')).toContain('/docs/hpbars/');
     expect(screen.getByRole('link', { name: 'Hitsound Builder' }).getAttribute('href')).toContain('/docs/hitsound/');
     expect(screen.getByText('Local builder connection off')).toBeTruthy();
   });
+
+  it.each([{ locallyModified: true, externallyManaged: true }, { detected: 'embedded' as const }])(
+    'explains why modified files are read-only without offering adoption (%#)', async change => {
+      api.getComplockSetup.mockResolvedValue(setup({ installed: [installed(change)] }));
+      await mountAt(route);
+      expect(row('particles').getByText('Locally modified').title).toContain('Grimoire will leave them alone');
+      expect(row('particles').queryByRole('switch')).toBeNull();
+      expect(row('particles').queryByRole('button', { name: 'Manage' })).toBeNull();
+      expect(api.adoptComplockInstall).not.toHaveBeenCalled();
+    });
 
   it('stages disabling a managed component and keeps all update buttons locked while an update is running', async () => {
     api.getComplockSetup.mockResolvedValue(setup({ installed: [installed()] }));
@@ -465,6 +477,21 @@ describe('CompLock review and ownership', () => {
     expect(dialog.getByText('1 engine variable · 0 section edits · 0 video settings')).toBeTruthy();
   });
 
+  it('shows only real overlaps in a mixed review without dropping the clean module from the install list', async () => {
+    api.importComplockPackZip.mockResolvedValue(batch({
+      changes: [{ componentId: 'hud', action: 'install' }, { componentId: 'soundcap', action: 'install' }],
+      compatibility: [...hudConflict.compatibility, { componentId: 'soundcap', kind: 'none', paths: [] },
+        { componentId: 'particles', kind: 'identical', paths: [] }],
+    }));
+    await mountAt(route);
+    await importPack();
+    const dialog = within(screen.getByRole('dialog'));
+    expect(dialog.getByText('HUD++ · QOL Lock')).toBeTruthy();
+    expect(dialog.getByText('Sound stack update cap')).toBeTruthy();
+    expect(dialog.queryByText(/· Deadlock|No competing files found|No mod conflicts found/)).toBeNull();
+    expect(dialog.queryByText(/Particle Pruning/)).toBeNull();
+  });
+
   it.each([
     batch({ blockers: ['COMPLOCK_INCOMPATIBLE:particles'] }),
     batch({ safety: [{ ...safety, report: { ...safety.report, verdict: 'incomplete' } }] }),
@@ -488,13 +515,34 @@ describe('CompLock review and ownership', () => {
     expect(screen.getByText('Found CompLock files installed outside Grimoire. Manage them here to toggle or update them.')).toBeTruthy();
     expect(row('particles').getByText('Installed outside Grimoire')).toBeTruthy();
     expect(row('particles').queryByText('Already installed')).toBeNull();
-    expect(row('particles').getByRole<HTMLInputElement>('switch').disabled).toBe(true);
-    await click('Manage in Grimoire');
+    expect(row('particles').queryByRole('switch')).toBeNull();
+    expect(element('[data-complock-module="particles"]').className).not.toContain('border-accent');
+    expect(row('particles').getByRole<HTMLSelectElement>('combobox').disabled).toBe(true);
+    const manage = element('[data-complock-manage="particles"]');
+    expect(manage.textContent).toBe('Manage');
+    await click(manage);
     expect(api.adoptComplockInstall).toHaveBeenCalledOnce();
+    expect(within(screen.getByRole('dialog')).getByText('Manage in Grimoire')).toBeTruthy();
+    expect(api.commitComplockPlan).not.toHaveBeenCalled();
+    await click('Cancel');
+    await click('Manage in Grimoire');
+    expect(api.adoptComplockInstall).toHaveBeenCalledTimes(2);
     expect(within(screen.getByRole('dialog')).getByText('Manage in Grimoire')).toBeTruthy();
     expect(api.commitComplockPlan).not.toHaveBeenCalled();
     await click(reviewApply());
     expect(api.commitComplockPlan).toHaveBeenCalledWith('reviewed-pack', []);
+  });
+
+  it('opens Manage for an externally managed row without a detection tag', async () => {
+    api.getComplockSetup.mockResolvedValue(setup({ externallyManaged: true, installed: [
+      installed({ componentId: 'soundcap', name: 'Sound stack update cap', externallyManaged: true }),
+    ] }));
+    await mountAt(route);
+    expect(row('particles').getByRole<HTMLInputElement>('switch').disabled).toBe(true);
+    expect(row('soundcap').queryByRole('switch')).toBeNull();
+    await click(element('[data-complock-manage="soundcap"]'));
+    expect(api.adoptComplockInstall).toHaveBeenCalledOnce();
+    expect(api.commitComplockPlan).not.toHaveBeenCalled();
   });
 
   it('releases late previews after leaving the page, including staged ZIP downloads', async () => {

@@ -9,12 +9,12 @@ import type { PatchGuardResult, PatchPolicy, PerformanceConfigStatus, Performanc
 import { useComplockStore } from '../../stores/complockStore';
 import { useGameinfoStore } from '../../stores/gameinfoStore';
 import { useAppStore } from '../../stores/appStore';
-import { showToast } from '../../stores/toastStore';
 import { Button, SegmentedControl } from '../common/ui';
 import { Disclosure } from './PerformanceUI';
 import { joined, panel } from './performanceStyles';
 import { complockIssue, componentName } from './complockMessages';
 import { refreshAfterComplock } from './useComplockReview';
+import { usePerformanceToast } from './usePerformanceToast';
 
 const recoveryButton = 'disabled:border-border disabled:bg-bg-sunken disabled:text-text-tertiary disabled:opacity-60! disabled:hover:bg-bg-sunken';
 
@@ -28,6 +28,7 @@ export default function PerformanceHistory({ entries, disabled, undo, onRun, onL
   onRefresh: () => void;
 }) {
   const { t, i18n } = useTranslation();
+  const { show: showToast } = usePerformanceToast();
   const { setup, catalog, refreshSetup } = useComplockStore();
   const [busy, setBusy] = useState(false);
   const [report, setReport] = useState<PatchGuardResult>();

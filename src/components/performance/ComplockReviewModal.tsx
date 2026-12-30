@@ -99,7 +99,7 @@ export default function ComplockReviewModal({ preview, busy, onClose, onCommit, 
   const approvals = preview.safety.filter(requiresConsent);
   const blocked = preview.safety.filter(isBlocked);
   const reports = preview.safety.filter(item => !requiresConsent(item) && !isBlocked(item));
-  const clean = preview.compatibility.every(({ kind }) => kind === 'none' || kind === 'identical');
+  const overlaps = preview.compatibility.filter(({ kind }) => kind !== 'none' && kind !== 'identical');
   const offerExact = onExact && preview.performance?.heldBack.some(canAllow);
   const subtitle = approvals.length ? t('performance.install.permissions')
     : update ? t('performance.install.updateReview') : t('performance.install.description');
@@ -167,7 +167,7 @@ export default function ComplockReviewModal({ preview, busy, onClose, onCommit, 
           })}
         </div>
       )}
-      {preview.compatibility.length > 0 && (clean ? (
+      {preview.compatibility.length > 0 && (overlaps.length === 0 ? (
         <p className="flex items-center gap-2 text-xs text-text-secondary">
           <CheckCircle2 aria-hidden className="size-4" />
           {t('performance.install.clean')}
@@ -175,7 +175,7 @@ export default function ComplockReviewModal({ preview, busy, onClose, onCommit, 
       ) : (
         <div className={`${modalWell} divide-y divide-border/60`}>
           <h3 className={`${modalHeading} px-4 py-3`}>{t('performance.install.compatibility')}</h3>
-          {preview.compatibility.map((finding, i) => (
+          {overlaps.map((finding, i) => (
             <div key={i} className="px-4">
               <div className="space-y-0.5 py-3">
                 <p className={`${modalHeading} wrap-anywhere`}>{t('performance.install.overlap', {

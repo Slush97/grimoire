@@ -54,6 +54,8 @@ import {
 import { rollMemeTooltip } from '../lib/easterEggs';
 import { DEFAULT_SIDEBAR_HERO, getSidebarHeroImageStyle, getHeroRenderPath, resolveAppearanceBg } from '../lib/lockerUtils';
 import { useAppStore } from '../stores/appStore';
+import { usePerformanceDraftStore, type PendingPerformanceDraft } from '../stores/performanceDraftStore';
+import PerformanceLaunchDialog from './performance/PerformanceLaunchDialog';
 import UpdateModal from './UpdateModal';
 import { CrashLaunchIndicator } from './CrashAdvisories';
 import { useCrashLaunchSuspect } from '../stores/crashAdvisoryStore';
@@ -130,6 +132,7 @@ export default function Sidebar() {
   const [stashStatus, setStashStatus] = useState<VanillaStashStatus>({ active: false });
   const stashStatusRef = useRef(stashStatus);
   const [launchPending, setLaunchPending] = useState<'modded' | 'vanilla' | null>(null);
+  const draftBusy = usePerformanceDraftStore(s => s.pending && s.busy);
   const [launchMode, setLaunchMode] = useState<LaunchMode>(readLaunchModePreference);
   const [gameRunning, setGameRunning] = useState(false);
   const gameRunningRef = useRef(gameRunning);
@@ -676,11 +679,21 @@ export default function Sidebar() {
     };
   }, [collapsed, navItems.length]);
 
-  const handleLaunchModded = async () => {
+  const handleLaunchModded = () => {
+    if (launchPending || stopPending || draftBusy) return;
+    if (usePerformanceDraftStore.getState().pending) {
+      usePerformanceDraftStore.setState({ launchRequested: true });
+      return;
+    }
+    void startModded();
+  };
+
+  const startModded = async (apply?: PendingPerformanceDraft['apply']) => {
     if (launchPending || stopPending) return;
     setLaunchPending('modded');
     setToast(null);
     try {
+      if (apply && await apply() !== 'applied') return;
       // Re-roll the shuffled skins (no-op unless "Shuffle on launch" is armed)
       // before the game mounts addons. Skipped when a vanilla stash is pending:
       // launchModded restores that stash first, so a shuffle here would operate
@@ -829,7 +842,7 @@ export default function Sidebar() {
         warm: false,
         customSrc: appearanceImages.launchModded,
         // Modded is always available; it auto-restores a stash on the way in.
-        disabled: !canLaunch || !!launchPending || stopPending,
+        disabled: !canLaunch || !!launchPending || stopPending || draftBusy,
         title: !canLaunch
           ? t('sidebar.launch.noPath')
           : stashStatus.active
@@ -1177,8 +1190,9 @@ export default function Sidebar() {
             <>
               <div className="relative min-w-0">
               <button
+                data-launch-modded=""
                 onClick={handleLaunchModded}
-                disabled={!canLaunch || !!launchPending || stopPending}
+                disabled={!canLaunch || !!launchPending || stopPending || draftBusy}
                 title={
                   !canLaunch
                     ? t('sidebar.launch.noPath')
@@ -1254,6 +1268,7 @@ export default function Sidebar() {
               }}
             >
               <button
+                data-launch-modded={isModdedLaunch ? '' : undefined}
                 onClick={launchConfig.onLaunch}
                 disabled={launchConfig.disabled}
                 title={launchConfig.title}
@@ -1401,6 +1416,7 @@ export default function Sidebar() {
         </button>
       </div>
 
+      <PerformanceLaunchDialog onLaunch={startModded} />
       {updateModalOpen && <UpdateModal onClose={() => setUpdateModalOpen(false)} />}
     </aside>
   );

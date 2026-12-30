@@ -90,9 +90,12 @@ interface Props {
   onExpand: () => void;
   onEdit: (value: CompLockSelection | null) => void;
   onUpdate: (restore: boolean) => void;
+  onAdopt?: () => void;
 }
 
-export default function ComplockModuleRow({ item, installed, edit, update, expanded, vram, busy, onExpand, onEdit, onUpdate }: Props) {
+export default function ComplockModuleRow({
+  item, installed, edit, update, expanded, vram, busy, onExpand, onEdit, onUpdate, onAdopt,
+}: Props) {
   const { t } = useTranslation();
   const regionId = useId();
   const row = useRef<HTMLLIElement>(null);
@@ -118,21 +121,23 @@ export default function ComplockModuleRow({ item, installed, edit, update, expan
   const selection = { componentId: item.id, variantId: variant.id, ...(fov != null && { fov }) };
   const paused = installed?.pauseState === 'paused-patch';
   const on = edit === undefined ? !!installed?.wantedEnabled : !!edit;
-  const disabled = busy || !!installed?.customVariant || !!installed?.detected || !!installed?.externallyManaged ||
-    !!installed?.locallyModified || !!(paused && !on && edit === undefined);
+  const external = !!installed?.detected || !!installed?.externallyManaged;
+  const readOnly = installed?.customVariant || installed?.locallyModified || installed?.detected === 'embedded';
+  const disabled = busy || external || !!readOnly || !!(paused && !on && edit === undefined);
   const pinned = !!installed?.pinnedRevision;
-  const updateable = update?.state === 'available';
+  const updateable = !external && !readOnly && update?.state === 'available';
+  const canReview = updateable || (paused && !external && !readOnly);
   const byline = item.credits.length ? t('performance.module.by', { names: item.credits.join(', ') })
     : item.by ?? t('performance.module.contributors');
   const description = item.description ?? variant.description ?? item.details ??
     t([`performance.effect.${item.id}`, 'performance.effect.other']);
   const { impact, Icon } = moduleStyle(item.id);
   const visuals = useMemo(() => moduleVisuals(item, variant), [item, variant]);
-  const highlighted = on || edit !== undefined;
+  const highlighted = !external && !readOnly && (on || edit !== undefined);
   return (
     <li ref={row} data-complock-module={item.id} data-pending={edit !== undefined || undefined}
       className={`rounded-sm border bg-bg-secondary transition-colors motion-reduce:transition-none ${
-        highlighted ? 'border-accent/40' : expanded ? 'border-hl/25' : 'border-border hover:border-hl/25'
+        highlighted ? 'border-accent/40' : expanded && !external ? 'border-hl/25' : 'border-border hover:border-hl/25'
       }`}>
       <div className={`flex flex-wrap items-center gap-x-4 gap-y-3 px-4 py-3 ${highlighted ? 'bg-accent/[0.03]' : ''}`}>
         <button type="button" aria-expanded={expanded} aria-controls={regionId}
@@ -146,9 +151,8 @@ export default function ComplockModuleRow({ item, installed, edit, update, expan
               {byline && <span className="text-xs text-text-secondary">{byline}</span>}
               {!!conflict && <Tag tone="warning">{t('performance.module.overlap')}</Tag>}
               {paused ? <Tag tone="warning">{t('performance.module.paused')}</Tag> : installed &&
-                <span className="text-xs text-text-secondary">{t(installed.detected || installed.externallyManaged
+                <span className="text-xs text-text-secondary">{t(external
                   ? 'performance.module.external' : installed.enabled ? 'performance.module.installed' : 'performance.module.disabled')}</span>}
-              {installed?.customVariant && <span className="text-xs">{t('performance.module.customVariant')}</span>}
               {pinned && <span className="text-xs text-text-secondary">{t('performance.module.pinned')}</span>}
               {updateable && <Tag tone="update">{t('performance.module.update')}</Tag>}
               {edit !== undefined && <span className="text-xs font-medium text-accent light:text-text-primary">{t('performance.hub.pending')}</span>}
@@ -164,7 +168,7 @@ export default function ComplockModuleRow({ item, installed, edit, update, expan
           </span>
         </button>
         <div className="ml-auto flex min-w-0 max-w-full items-center gap-3">
-          {(item.variants.length > 1 || item.fov || paused || updateable) && (
+          {(item.variants.length > 1 || item.fov || canReview) && (
             <div className="w-56 min-w-0 space-y-2 text-right">
               {item.variants.length > 1 && <Select inputSize="sm"
                 className="truncate pr-8! text-xs!" title={variantTitle(variant.id, variant.title)}
@@ -175,16 +179,26 @@ export default function ComplockModuleRow({ item, installed, edit, update, expan
               </Select>}
               {item.fov && fov != null && <FovPicker fov={item.fov} value={fov} disabled={disabled || pinned || paused}
                 onChange={value => onEdit({ ...selection, fov: value })} />}
-              {(updateable || paused) &&
+              {canReview &&
                 <Button variant="ghost" size="sm" disabled={busy || pinned || update?.state === 'incompatible'}
                   onClick={() => onUpdate(paused)}>
                   {t(paused ? 'performance.patch.restore' : 'performance.install.review')}
                 </Button>}
             </div>
           )}
-          <Toggle checked={on} disabled={disabled} className={`${tuningSwitch} shrink-0`}
-            aria-label={t('performance.module.select', { name: title })}
-            onChange={checked => onEdit(checked ? selection : null)} />
+          {readOnly ? (
+            <span className="text-xs text-text-secondary" title={t(installed?.customVariant
+              ? 'performance.module.custom' : 'performance.catalog.modified')}>
+              {t(installed?.customVariant ? 'performance.module.customVariant' : 'performance.updateState.modified')}
+            </span>
+          ) : external && onAdopt ? (
+            <Button variant="secondary" size="sm" data-complock-manage={item.id} disabled={busy}
+              title={t('performance.catalog.adopt')} onClick={onAdopt}>{t('performance.module.manage')}</Button>
+          ) : (
+            <Toggle checked={on} disabled={disabled} className={`${tuningSwitch} shrink-0`}
+              aria-label={t('performance.module.select', { name: title })}
+              onChange={checked => onEdit(checked ? selection : null)} />
+          )}
         </div>
       </div>
       <div hidden={!expanded} id={regionId}>

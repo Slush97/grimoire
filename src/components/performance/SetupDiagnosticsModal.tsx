@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { AlertTriangle, CheckCircle2, Info } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
+import { useNavigate } from 'react-router-dom';
 import { diagnosePerformanceSetup } from '../../lib/api';
 import { useComplockStore } from '../../stores/complockStore';
 import type { PerformanceDiagnostic } from '../../types/performance';
@@ -9,14 +10,16 @@ import { componentName } from './complockMessages';
 import { Disclosure, PerformanceDialog, ValueRow } from './PerformanceUI';
 import { modalDescription, modalHeading, modalWell, valueTable } from './performanceStyles';
 
-function Finding({ item, moduleName, expanded, onReview }: {
+function Finding({ item, moduleName, expanded, onReview, onOpenAutoexec }: {
   item: PerformanceDiagnostic;
   moduleName?: string;
   expanded: boolean;
   onReview: (item: PerformanceDiagnostic) => void;
+  onOpenAutoexec: () => void;
 }) {
   const { t } = useTranslation();
   const { reasonKey, action, evidence } = item;
+  const hasAutoexec = evidence.some(entry => entry.source === 'autoexec.cfg');
   const warning = item.severity === 'warning';
   const Icon = warning ? AlertTriangle : Info;
   const steps = reasonKey === 'performance.diagnostics.frameCaps'
@@ -31,12 +34,16 @@ function Finding({ item, moduleName, expanded, onReview }: {
           <Icon aria-hidden className="size-4" />
         </span>
         <div className="min-w-0 flex-1 space-y-0.5">
-          <h3 className={modalHeading}>{t(`${reasonKey}.title`)}</h3>
+          <div className="flex flex-wrap items-center gap-2">
+            <h3 className={`${modalHeading} mr-auto`}>{t(`${reasonKey}.title`)}</h3>
+            {action && action !== 'review-frame-cap' &&
+              <Button size="sm" variant="secondary" onClick={() => onReview(item)}>{t(`performance.check.${action}`)}</Button>}
+            {hasAutoexec && <Button size="sm" variant="secondary" data-open-autoexec="" onClick={onOpenAutoexec}>
+              {t('performance.check.openAutoexec')}
+            </Button>}
+          </div>
           <p className={modalDescription}>{t(`${reasonKey}.description`)}</p>
         </div>
-        {action && action !== 'review-frame-cap' && (
-          <Button size="sm" variant="secondary" onClick={() => onReview(item)}>{t(`performance.check.${action}`)}</Button>
-        )}
       </div>
       {(moduleName || evidence.length > 0) && (
         <dl className={`${valueTable} border-t border-border/60`}>
@@ -73,6 +80,8 @@ export default function SetupDiagnosticsModal({ onReview, onClose }: {
   onClose: () => void;
 }) {
   const { t } = useTranslation();
+  const navigate = useNavigate();
+  const openAutoexec = () => { onClose(); navigate('/autoexec'); };
   const catalog = useComplockStore(s => s.catalog);
   const setup = useComplockStore(s => s.setup);
   const [items, setItems] = useState<PerformanceDiagnostic[]>();
@@ -105,7 +114,7 @@ export default function SetupDiagnosticsModal({ onReview, onClose }: {
       ) : (
         <ul className="space-y-3.5">
           {items.map((item, i) => (
-            <Finding key={i} item={item} expanded={items.length <= 2} onReview={onReview}
+            <Finding key={i} item={item} expanded={items.length <= 2} onReview={onReview} onOpenAutoexec={openAutoexec}
               moduleName={item.componentId && componentName(t, item.componentId, catalog, setup)} />
           ))}
         </ul>

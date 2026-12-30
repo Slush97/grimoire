@@ -3,12 +3,13 @@ import { useTranslation } from 'react-i18next';
 import { checkPerformanceLatest, getPerformanceLatestInfo, getPerformanceUpstreamDiff } from '../../lib/api';
 import { hasPinnedVersion } from '../../lib/performanceSelection';
 import { useAppStore } from '../../stores/appStore';
-import { showToast } from '../../stores/toastStore';
 import type { EngineChoice } from './performanceDraft';
+import { usePerformanceToast } from './usePerformanceToast';
 import type { PerformanceConfigStatus, PerformanceLatestInfo, PerformancePresetSummary, PerformanceUpstreamDiff } from '../../types/electron';
 
 export function usePresetUpdate(preset?: PerformancePresetSummary, status?: PerformanceConfigStatus) {
   const { t } = useTranslation();
+  const { show: showToast } = usePerformanceToast();
   const settings = useAppStore(s => s.settings);
   const [latest, setLatest] = useState<PerformanceLatestInfo | null>(null);
   const [review, setReview] = useState<PerformanceUpstreamDiff | null>(null);

@@ -10,13 +10,14 @@ import { useAppStore } from '../../stores/appStore';
 import { useComplockStore } from '../../stores/complockStore';
 import { useGameinfoStore } from '../../stores/gameinfoStore';
 import { useModUpdatesStore } from '../../stores/modUpdatesStore';
-import { showToast } from '../../stores/toastStore';
+import type { PerformanceApplyResult } from '../../stores/performanceDraftStore';
 import type { CompLockPreview, CompLockSetup, HudOwnership } from '../../types/complock';
 import type { PerformancePlanPreview } from '../../types/performance';
 import { approvedFiles } from './performanceDraft';
 import { componentName, complockIssue, selectedVariantName } from './complockMessages';
 import HudOwnershipModal from './HudOwnershipModal';
 import ComplockReviewModal from './ComplockReviewModal';
+import { usePerformanceToast } from './usePerformanceToast';
 
 type Load = () => Promise<CompLockPreview | null>;
 export interface CompLockJob {
@@ -52,6 +53,7 @@ export async function refreshAfterComplock(setup: CompLockSetup) {
  * approved fingerprints, and only if the files still match. */
 export function useComplockReview(onChanged?: () => void) {
   const { t } = useTranslation();
+  const toast = usePerformanceToast();
   const [review, setReview] = useState<Review>();
   const [running, setRunning] = useState(false);
   const sequence = useRef(0);
@@ -88,43 +90,46 @@ export function useComplockReview(onChanged?: () => void) {
     setRunning(false);
   };
 
-  const prepare = async (job: CompLockJob, direct = false, choice?: HudOwnership, approved: string[] = []) => {
+  const prepare = async (job: CompLockJob, direct = false, choice?: HudOwnership,
+    approved: string[] = []): Promise<PerformanceApplyResult> => {
     const seq = ++sequence.current;
     const previous = pendingId.current;
+    toast.dismiss();
     setRunning(true);
     try {
       const preview = choice && previous ? await chooseComplockHud(previous, choice) : await job.load();
       if (sequence.current !== seq) {
         if (preview) discard(preview.id);
-        return;
+        return 'failed';
       }
       if (previous && !choice) discard(previous);
       pendingId.current = preview?.id ?? null;
       if (!preview) {
         setReview(undefined);
-        if (job.emptyMessage) showToast(job.emptyMessage);
-        return;
+        if (job.emptyMessage) toast.show(job.emptyMessage);
+        return 'failed';
       }
       if (direct && preview.blockers.some(reason => complockIssue(reason) === 'performance.issue.external')) {
-        await prepare({ load: adoptComplockInstall });
-        return;
+        return prepare({ load: adoptComplockInstall });
       }
       useComplockStore.setState({ overlaps: preview.compatibility });
       const next = { preview, job, direct, hud: choice };
       const fingerprints = approvedFiles(preview, new Set(approved));
       if (direct && fingerprints && !preview.changes.some(change => change.action === 'adopt')) {
-        await apply(next, fingerprints);
-      } else setReview(next);
+        return apply(next, fingerprints);
+      }
+      setReview(next);
+      return 'dialog';
     } catch (error) {
-      if (sequence.current !== seq) return;
+      if (sequence.current !== seq) return 'failed';
       close();
       if (complockIssue(error) === 'performance.issue.external' && job.load !== adoptComplockInstall) {
         // The preview discovered a ledger after the draft was started. Leave
         // the draft intact while the user decides whether to adopt those files.
-        await prepare({ load: adoptComplockInstall });
-        return;
+        return prepare({ load: adoptComplockInstall });
       }
-      showToast(t(complockIssue(error)), { tone: 'error' });
+      toast.show(t(complockIssue(error)), { tone: 'error' });
+      return 'failed';
     } finally {
       if (sequence.current === seq) setRunning(false);
     }
@@ -138,14 +143,14 @@ export function useComplockReview(onChanged?: () => void) {
       if (scope !== getInstallationScope(useAppStore.getState().settings)) return;
       await refreshAfterComplock(previous);
       onChanged?.();
-      showToast(t('performance.history.rolledBack'), { tone: 'success' });
+      toast.show(t('performance.history.rolledBack'), { tone: 'success' });
     } catch (error) {
-      showToast(t(complockIssue(error)), { tone: 'error' });
+      toast.show(t(complockIssue(error)), { tone: 'error' });
     } finally { setRunning(false); }
   };
 
-  const apply = async ({ preview, job }: Review, approvedFingerprints: string[]) => {
-    if (pendingId.current !== preview.id) return;
+  const apply = async ({ preview, job }: Review, approvedFingerprints: string[]): Promise<PerformanceApplyResult> => {
+    if (pendingId.current !== preview.id) return 'failed';
     const token = { planId: preview.id, approvedFingerprints };
     const seq = ++sequence.current;
     pendingId.current = null;
@@ -154,21 +159,23 @@ export function useComplockReview(onChanged?: () => void) {
       const next = job.kind === 'restore' ? await updateAndRestorePatchPausedModules(token)
         : job.kind === 'update' ? await updateComplockComponents(token)
         : await commitComplockPlan(preview.id, approvedFingerprints);
-      if (scope !== getInstallationScope(useAppStore.getState().settings)) return;
+      if (scope !== getInstallationScope(useAppStore.getState().settings)) return 'failed';
       await refreshAfterComplock(next);
-      if (seq !== sequence.current) return;
+      if (seq !== sequence.current) return 'failed';
       setReview(undefined);
       job.after?.();
       onChanged?.();
       const id = next.rollbackId !== setup?.rollbackId ? next.rollbackId : undefined;
-      showToast(t('performance.install.success'), { tone: 'success', duration: 8000,
+      toast.show(t('performance.install.success'), { tone: 'success', duration: 8000,
         ...(id && { actionLabel: t('common.actions.undo'), onAction: () => void rollback(id) }) });
+      return 'applied';
     } catch (error) {
       discard(preview.id);
-      if (seq !== sequence.current) return;
+      if (seq !== sequence.current) return 'failed';
       setReview(undefined);
-      showToast(t(complockIssue(error)), { tone: 'error' });
-      if (String(error).includes('COMPLOCK_STALE')) await prepare(job);
+      if (String(error).includes('COMPLOCK_STALE')) return prepare(job);
+      toast.show(t(complockIssue(error)), { tone: 'error' });
+      return 'failed';
     } finally {
       if (seq === sequence.current) setRunning(false);
     }

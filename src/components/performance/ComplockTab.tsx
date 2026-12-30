@@ -5,7 +5,7 @@ import { adoptComplockInstall, importComplockPackZip, resolveHudOwnership } from
 import { componentUpdate, useComplockStore } from '../../stores/complockStore';
 import { useAppStore } from '../../stores/appStore';
 import { useConflictsStore } from '../../stores/conflictsStore';
-import { showToast } from '../../stores/toastStore';
+import type { CompLockInstalled } from '../../types/complock';
 import { Button } from '../common/ui';
 import { Attention } from './PerformanceUI';
 import { link, panel } from './performanceStyles';
@@ -14,6 +14,7 @@ import ComplockModuleRow from './ComplockModuleRow';
 import { complockIssue } from './complockMessages';
 import { editModule, type ModuleEdits } from './performanceDraft';
 import { refreshAfterComplock, type useComplockReview } from './useComplockReview';
+import { usePerformanceToast } from './usePerformanceToast';
 
 interface Props {
   review: ReturnType<typeof useComplockReview>;
@@ -25,8 +26,14 @@ interface Props {
   onChanged: () => void;
 }
 
+function canManage(item: CompLockInstalled) {
+  return !item.customVariant && !item.locallyModified && item.detected !== 'embedded' &&
+    (item.detected === 'published' || item.detected === 'external' || !!item.externallyManaged);
+}
+
 export default function ComplockTab({ review, edits, setEdits, disabled, vram, focused, onChanged }: Props) {
   const { t, i18n } = useTranslation();
+  const { show: showToast } = usePerformanceToast();
   const { setup, catalog, updates, loading, error, checking, loadCatalog, setupFailed } = useComplockStore();
   const [expanded, setExpanded] = useState<string | undefined>(focused);
   const [restoring, setRestoring] = useState(false);
@@ -34,7 +41,8 @@ export default function ComplockTab({ review, edits, setEdits, disabled, vram, f
   const ignored = useAppStore(state => state.settings?.ignoreConflictsByDefault);
   const busy = disabled || review.busy || restoring || checking;
   const managed = setup?.installed ?? [];
-  const canAdopt = setup?.externallyManaged || managed.some(m => m.detected === 'published');
+  const canAdopt = setup?.externallyManaged || managed.some(canManage);
+  const adopt = () => void review.prepare({ load: adoptComplockInstall });
   const authors = [...new Set(['HoppCX', 'jcStani', ...catalog?.credits ?? []])];
   const unknown = managed.some(m => m.detected === 'embedded' || m.locallyModified);
   const available = managed.filter(m => m.pauseState !== 'paused-patch' && !m.detected && !m.locallyModified &&
@@ -90,8 +98,7 @@ export default function ComplockTab({ review, edits, setEdits, disabled, vram, f
         </div>
       </div>
       {canAdopt && <Attention name="adopt" className="light:border-hl/20 light:bg-bg-tertiary" actions={
-        <Button variant="secondary" size="sm" disabled={busy}
-          onClick={() => void review.prepare({ load: adoptComplockInstall })}>{t('performance.catalog.adopt')}</Button>
+        <Button variant="secondary" size="sm" disabled={busy} onClick={adopt}>{t('performance.catalog.adopt')}</Button>
       }>{t('performance.catalog.files')}</Attention>}
       {unknown && <Attention name="modified" warning>{t('performance.catalog.modified')}</Attention>}
       {setup?.canRestoreHud && <Attention name="hud-backup" actions={
@@ -117,9 +124,10 @@ export default function ComplockTab({ review, edits, setEdits, disabled, vram, f
           {catalog.components.map(item => {
             const installed = managed.find(m => m.componentId === item.id && !m.customVariant) ??
               managed.find(m => m.componentId === item.id);
+            const onAdopt = installed && canManage(installed) ? adopt : undefined;
             return <ComplockModuleRow key={item.id} item={item} installed={installed}
               edit={edits[item.id]} update={componentUpdate(installed, updates)}
-              vram={vram} busy={busy || !!setup?.externallyManaged || setupFailed}
+              vram={vram} busy={busy || setupFailed || (!!setup?.externallyManaged && !onAdopt)} onAdopt={onAdopt}
               expanded={expanded === item.id} onExpand={() => setExpanded(expanded === item.id ? undefined : item.id)}
               onEdit={value => setEdits(editModule(edits, item.id, value, installed))}
               onUpdate={restore => void review.updates([item.id], restore)} />;

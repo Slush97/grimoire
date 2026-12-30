@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { adoptComplockInstall, commitPerformancePlan, previewComplockInstall, removePerformanceConfig, undoLastPerformanceChange } from '../../lib/api';
@@ -7,7 +7,7 @@ import { canAllow, exactChoice } from '../../lib/performanceSelection';
 import { useAppStore } from '../../stores/appStore';
 import { componentUpdate, useComplockStore } from '../../stores/complockStore';
 import { useGameinfoStore } from '../../stores/gameinfoStore';
-import { showToast } from '../../stores/toastStore';
+import { usePerformanceDraftStore, type PerformanceApplyResult } from '../../stores/performanceDraftStore';
 import type { HudOwnership, PerformanceDiagnostic, PerformancePlanPreview, PerformancePresetSummary, PerformanceSetupImport } from '../../types/electron';
 import { LoadingState } from '../common/PageComponents';
 import { Button, SegmentedControl } from '../common/ui';
@@ -21,7 +21,7 @@ import PerformancePlanReviewModal, { TuningFilterModal, UpstreamDiffModal } from
 import PerformanceShareModal from './PerformanceShareModal';
 import { ConfigNotices, PerformanceStatus, SessionNotice } from './PerformanceStatus';
 import { Attention } from './PerformanceUI';
-import { joined, panel } from './performanceStyles';
+import { joined } from './performanceStyles';
 import SetupDiagnosticsModal from './SetupDiagnosticsModal';
 import {
   choosePreset, goals, guidedChoice, importedDraft, moduleRequest, selectedGoal,
@@ -31,6 +31,7 @@ import { componentName } from './complockMessages';
 import { useComplockReview, type CompLockJob } from './useComplockReview';
 import { useEngineReview, usePlanPreview } from './usePlanPreview';
 import { rememberChoice, usePerformanceSetup } from './usePerformanceSetup';
+import { PerformanceToastContext, usePerformanceToast } from './usePerformanceToast';
 import { usePresetUpdate } from './usePresetUpdate';
 
 type Section = 'setup' | 'complock' | 'history';
@@ -38,11 +39,18 @@ type Dialog = 'shield' | 'diagnostics' | 'share';
 
 export default function PerformanceConfigCard() {
   const scope = useAppStore(s => getInstallationScope(s.settings));
-  return <PerformanceHub key={scope} />;
+  const toast = usePerformanceToast();
+  return <PerformanceToastContext value={toast}><PerformanceHub key={scope} /></PerformanceToastContext>;
 }
 
 function PerformanceHub() {
   const { t } = useTranslation();
+  const { show, dismiss } = usePerformanceToast();
+  const mounted = useRef(false);
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; dismiss(); };
+  }, [dismiss]);
   const navigate = useNavigate();
   const { pathname, search } = useLocation();
   const params = new URLSearchParams(search);
@@ -78,6 +86,10 @@ function PerformanceHub() {
   const busy = data.busy || complock.busy || upstream.busy || engineReview.busy;
   const editingModules = Object.keys(edits).length > 0;
   const pending = !!engine || editingModules;
+  const launchRequested = usePerformanceDraftStore(s => s.pending && !!s.launchRequested);
+  useLayoutEffect(() => {
+    if (pending || launchRequested) dismiss();
+  }, [engine, edits, pending, launchRequested, dismiss]);
   const canReviewUpdate = !editingModules && !status?.canRestoreBackup;
   const reviewUpdate = () => { if (canReviewUpdate) void upstream.open(engine ?? undefined); };
   const preview = usePlanPreview(engine || status?.policyWithheld?.length || preset?.tier !== 'clean' ||
@@ -96,18 +108,18 @@ function PerformanceHub() {
   const activeModules = installed.filter(m => m.enabled && !m.externallyManaged && !m.detected && m.pauseState === 'active').length;
   const moduleUndo = setup?.rollbackHistoryId === (history[0]?.id ?? null) && setup.rollbackId;
   const undoEngine = (id?: string) => void run(() => undoLastPerformanceChange(id)).then(done => {
-    if (done) showToast(t('performance.hub.undone'), { tone: 'success' });
+    if (done) show(t('performance.hub.undone'), { tone: 'success' });
   });
   const undo = () => moduleUndo ? void complock.rollback(moduleUndo) : undoEngine();
   const canUndo = !!moduleUndo || !!history[0]?.canUndo;
   const close = () => setDialog(undefined);
-  const discard = () => { setEngine(null); setEdits({}); setGoal(undefined); };
+  const discard = () => { dismiss(); setEngine(null); setEdits({}); setGoal(undefined); };
   const label = (id: string) => id === 'complock-only' ? t('performance.share.modulesOnly')
     : presets?.find(p => p.id === id)?.name ?? id;
   const remember = (request: EngineChoice) => {
     const target = presets?.find(p => p.id === request.presetId);
     if (target) void rememberChoice(target, request.version, request.optIns, request.videoVariant)
-      .catch(() => showToast(t('performance.hub.saveFailed'), { tone: 'warning' }));
+      .catch(() => show(t('performance.hub.saveFailed'), { tone: 'warning' }));
   };
 
   if (!presets || !status) return <LoadingState />;
@@ -135,19 +147,21 @@ function PerformanceHub() {
     setGoal(value);
     setEngine({ ...guidedChoice(value, choosePreset(item, settings, status)), pinnedUpdates: engine?.pinnedUpdates });
   };
-  const commit = async (plan: PerformancePlanPreview, request: EngineChoice) => {
+  const commit = async (plan: PerformancePlanPreview, request: EngineChoice): Promise<PerformanceApplyResult> => {
     const result = await run(() => commitPerformancePlan(plan.planId));
+    if (!mounted.current || getInstallationScope(settings) !== getInstallationScope(useAppStore.getState().settings)) return 'failed';
     engineReview.close();
     upstream.close();
-    if (!result || getInstallationScope(settings) !== getInstallationScope(useAppStore.getState().settings)) return;
+    if (!result || result.state !== 'applied') return 'failed';
     discard();
     remember({ ...request, version: plan.version });
-    showToast(t('performance.switched', { preset: label(plan.presetId) }), { tone: 'success', duration: 8000,
+    show(t('performance.switched', { preset: label(plan.presetId) }), { tone: 'success', duration: 8000,
       ...(result.changeId && { actionLabel: t('common.actions.undo'), onAction: () => undoEngine(result.changeId) }) });
+    return 'applied';
   };
   const applyExact = (plan: PerformancePlanPreview, request: EngineChoice) => {
     upstream.close();
-    void engineReview.prepare(exactChoice(request, plan.heldBack), commit, plan.planId);
+    return engineReview.prepare(exactChoice(request, plan.heldBack), commit, plan.planId);
   };
   const moduleJob = (config: EngineChoice | null, hudOwnership?: HudOwnership): CompLockJob => ({
     load: () => previewComplockInstall({ ...moduleRequest(edits, config), ...(hudOwnership && { hudOwnership }) }),
@@ -160,17 +174,19 @@ function PerformanceHub() {
   });
   const actionableSkipped = preview.current?.heldBack.filter(canAllow).length ?? 0;
   const offerExact = !!engine && engine.safetyShield !== false && actionableSkipped > 0;
-  const submit = (action: 'review' | 'apply' | 'enable' | 'exact') => {
+  const submit = async (action: 'review' | 'apply' | 'enable' | 'exact'): Promise<PerformanceApplyResult> => {
+    if (busy || status.canRestoreBackup) return 'failed';
     // The saved preset changes after a commit. Keep the view that initiated it.
     setStart(startingPoint);
     const direct = action !== 'review';
-    if (setup?.externallyManaged) void complock.prepare({ load: adoptComplockInstall });
-    else if (action === 'exact') {
-      if (!engine || !preview.current || !offerExact) return;
-      if (editingModules) void complock.prepare(moduleJob(exactChoice(engine, preview.current.heldBack)), true);
-      else applyExact(preview.current, engine);
-    } else if (editingModules) void complock.prepare(moduleJob(action === 'enable' ? choice : engine), direct);
-    else void engineReview.prepare(choice, direct ? commit : undefined);
+    if (setup?.externallyManaged) return complock.prepare({ load: adoptComplockInstall });
+    if (action === 'exact') {
+      if (!engine || !preview.current || !offerExact) return 'failed';
+      if (editingModules) return complock.prepare(moduleJob(exactChoice(engine, preview.current.heldBack)), true);
+      return applyExact(preview.current, engine);
+    }
+    if (editingModules) return complock.prepare(moduleJob(action === 'enable' ? choice : engine), direct);
+    return engineReview.prepare(choice, direct ? commit : undefined);
   };
   const repair = () => {
     const layers = { ...current.layers };
@@ -271,7 +287,7 @@ function PerformanceHub() {
                 </p>}
               </div>
               <SegmentedControl<StartingPoint> variant="joined" size="sm" className={joined} panelId="performance-start"
-                label={t('performance.hub.start')} value={startingPoint} onChange={setStart}
+                label={t('performance.hub.start')} value={startingPoint} onChange={value => { dismiss(); setStart(value); }}
                 options={(['guided', 'community', 'custom'] as const).map(value =>
                   ({ value, label: t(`performance.hub.${value}`) }))} />
             </div>
@@ -301,24 +317,8 @@ function PerformanceHub() {
         {tab === 'history' && <PerformanceHistory entries={history} disabled={busy} undo={canUndo ? undo : undefined}
           onRun={action => void run(action)} onLaunch={() => void data.launch()} label={label} onRefresh={() => void refresh()} />}
       </div>
-      {pending && <div data-performance-pending=""
-        className={`${panel} sticky bottom-0 z-30 flex flex-wrap items-center justify-between gap-3 p-4 [anchor-name:--sticky-page-actions]`}>
-        <div className="min-w-0 flex-1 basis-64" aria-live="polite">
-          <p className="font-medium">{t('performance.hub.pending')}</p>
-          <p className="mt-1 line-clamp-2 break-words text-xs text-text-secondary tabular-nums" title={summary}>{summary}</p>
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <Button variant="ghost" disabled={busy} onClick={discard}>{t('performance.hub.discard')}</Button>
-          <Button data-performance-review="" variant="secondary" disabled={busy || !!status.canRestoreBackup}
-            onClick={() => submit('review')}>{t('performance.hub.review')}</Button>
-          <div className="flex flex-wrap gap-2">
-            {offerExact && <Button data-performance-apply-exact="" variant="secondary" disabled={busy || !!status.canRestoreBackup}
-              onClick={() => submit('exact')}>{t('performance.plan.applyExactShort')}</Button>}
-            <Button data-performance-apply="" disabled={busy || !!status.canRestoreBackup}
-              onClick={() => submit('apply')}>{t(offerExact ? 'performance.plan.applyTuned' : 'performance.plan.apply')}</Button>
-          </div>
-        </div>
-      </div>}
+      {pending && <PendingChanges summary={summary} busy={busy} canApply={!busy && !status.canRestoreBackup}
+        offerExact={offerExact} discard={discard} submit={submit} />}
       {engineReview.review && <PerformancePlanReviewModal preview={engineReview.review} label={label(engineReview.review.request.presetId)}
         loading={engineReview.busy} busy={data.busy} onClose={engineReview.close} onCommit={commit}
         onPreview={request => void engineReview.prepare(request)} onExact={applyExact} />}
@@ -331,5 +331,43 @@ function PerformanceHub() {
         onExact={plan => applyExact(plan, { ...choice, version: plan.version, allowedKeys: [], allowDisplayOverrides: false })} />}
       {complock.dialog}
     </section>
+  );
+}
+
+function PendingChanges({ summary, busy, canApply, offerExact, discard, submit }: {
+  summary: string;
+  busy: boolean;
+  canApply: boolean;
+  offerExact: boolean;
+  discard: () => void;
+  submit: (action: 'review' | 'apply' | 'exact') => Promise<PerformanceApplyResult>;
+}) {
+  const { t } = useTranslation();
+  const apply = () => submit('apply');
+  useLayoutEffect(() => {
+    usePerformanceDraftStore.setState({ pending: true, summary, busy, canApply, apply, discard });
+  });
+  useLayoutEffect(() => () => {
+    usePerformanceDraftStore.setState({ pending: false }, true);
+  }, []);
+  return (
+    <div data-performance-pending=""
+      className="sticky bottom-0 z-30 flex flex-wrap items-center justify-between gap-3 rounded-sm border border-accent/45 bg-bg-secondary p-4 [anchor-name:--sticky-page-actions]">
+      <div className="min-w-0 flex-1 basis-64" aria-live="polite">
+        <p className="font-medium">{t('performance.hub.pending')}</p>
+        <p className="mt-1 line-clamp-2 break-words text-xs text-text-secondary tabular-nums" title={summary}>{summary}</p>
+      </div>
+      <div className="flex flex-wrap items-center gap-2">
+        <Button variant="ghost" disabled={busy} onClick={discard}>{t('performance.hub.discard')}</Button>
+        <Button data-performance-review="" variant="secondary" disabled={!canApply}
+          onClick={() => submit('review')}>{t('performance.hub.review')}</Button>
+        <div className="flex flex-wrap gap-2">
+          {offerExact && <Button data-performance-apply-exact="" variant="secondary" disabled={!canApply}
+            onClick={() => submit('exact')}>{t('performance.plan.applyExactShort')}</Button>}
+          <Button data-performance-apply="" disabled={!canApply}
+            onClick={apply}>{t(offerExact ? 'performance.plan.applyTuned' : 'performance.plan.apply')}</Button>
+        </div>
+      </div>
+    </div>
   );
 }

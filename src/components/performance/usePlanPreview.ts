@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { previewExactPerformancePlan, previewPerformancePlan } from '../../lib/api';
+import type { PerformanceApplyResult } from '../../stores/performanceDraftStore';
 import type { PerformancePlanPreview, PerformancePlanRequest } from '../../types/performance';
 import type { EngineChoice } from './performanceDraft';
 
@@ -37,18 +38,22 @@ export function useEngineReview() {
     setReview(undefined);
     setBusy(false);
   };
-  const prepare = async (request: EngineChoice, apply?: (plan: PerformancePlanPreview, request: EngineChoice) => void,
-    exactFrom?: string) => {
+  const prepare = async (request: EngineChoice,
+    apply?: (plan: PerformancePlanPreview, request: EngineChoice) => Promise<PerformanceApplyResult>,
+    exactFrom?: string): Promise<PerformanceApplyResult> => {
     const seq = ++sequence.current;
     setBusy(true);
     if (!apply) setReview({ request, plan: review?.plan });
     try {
       const plan = await (exactFrom ? previewExactPerformancePlan(exactFrom) : previewPerformancePlan(request));
-      if (seq !== sequence.current) return;
-      if (apply && !plan.blockers?.length) apply(plan, request);
-      else setReview({ request, plan });
+      if (seq !== sequence.current) return 'failed';
+      if (apply && !plan.blockers?.length) return await apply(plan, request);
+      setReview({ request, plan });
+      return 'dialog';
     } catch (error) {
-      if (seq === sequence.current) setReview({ request, error: previewError(error) });
+      if (seq !== sequence.current) return 'failed';
+      setReview({ request, error: previewError(error) });
+      return 'dialog';
     } finally {
       if (seq === sequence.current) setBusy(false);
     }

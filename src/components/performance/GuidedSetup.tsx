@@ -86,20 +86,22 @@ export default function GuidedSetup({ presets, selected, applied, disabled, edit
             }} />
         </div>
       )}
-      <p className="text-xs text-text-secondary">{t('performance.goals.protected')}</p>
-      {onStart && selected && (
-        <div className={`${panel} sticky bottom-0 z-20 flex flex-wrap items-center justify-between gap-3 px-4 py-3 [anchor-name:--sticky-page-actions]`}>
-          <p className="text-sm font-medium text-text-primary">{t('performance.goals.ready', { goal: selectedTitle })}</p>
-          <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
-            <Button data-guided-review="" variant="ghost" disabled={disabled} onClick={() => onStart('review')}>
-              {t('performance.hub.review')}
-            </Button>
-            <Button data-guided-apply="" disabled={disabled} onClick={() => onStart('apply')}>
-              {t('performance.goals.start', { goal: selectedTitle })}
-            </Button>
+      <div className={onStart && selected ? 'sticky bottom-0 z-20 space-y-3 bg-bg-primary pt-2 [anchor-name:--sticky-page-actions]' : undefined}>
+        <p data-guided-footnote="" className="text-xs text-text-secondary">{t('performance.goals.protected')}</p>
+        {onStart && selected && (
+          <div className={`${panel} flex flex-wrap items-center justify-between gap-3 px-4 py-3`}>
+            <p className="text-sm font-medium text-text-primary">{t('performance.goals.ready', { goal: selectedTitle })}</p>
+            <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
+              <Button data-guided-review="" variant="ghost" disabled={disabled} onClick={() => onStart('review')}>
+                {t('performance.hub.review')}
+              </Button>
+              <Button data-guided-apply="" disabled={disabled} onClick={() => onStart('apply')}>
+                {t('performance.goals.start', { goal: selectedTitle })}
+              </Button>
+            </div>
           </div>
-        </div>
-      )}
+        )}
+      </div>
     </div>
   );
 }

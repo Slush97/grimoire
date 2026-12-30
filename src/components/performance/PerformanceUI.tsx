@@ -1,9 +1,10 @@
-import { useId, useState, type ReactNode } from 'react';
+import { useId, useLayoutEffect, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ChevronDown } from 'lucide-react';
 import { Modal, ModalBody, ModalFooter } from '../common/Modal';
 import { ModalHeader, Toggle } from '../common/ui';
 import { quietFocus, tuningSwitch, valueBadge } from './performanceStyles';
+import { usePerformanceToast } from './usePerformanceToast';
 
 export function ExactConfigToggle({ checked, disabled, onChange }: {
   checked: boolean; disabled?: boolean; onChange: (value: boolean) => void;
@@ -28,6 +29,8 @@ export function PerformanceDialog({ title, subtitle, children, footer, onClose, 
   name: string;
 }) {
   const id = useId();
+  const { dismiss } = usePerformanceToast();
+  useLayoutEffect(dismiss, [dismiss]);
   return (
     <Modal onClose={onClose} labelledBy={id} dismissable={!busy}
       size={size === 'lg' ? 'none' : 'md'} panelClassName={size === 'lg' ? 'max-w-xl' : undefined}>
