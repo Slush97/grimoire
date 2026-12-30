@@ -3,10 +3,10 @@ import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router-dom';
 import { useAppStore, type BrowseArtistRef } from '../../stores/appStore';
 import type { PerformanceConfigStatus, PerformanceLatestInfo, PerformancePresetSummary, PerformancePresetVersion } from '../../types/electron';
-import { Button, SegmentedControl } from '../common/ui';
+import { Button, SegmentedControl, Toggle } from '../common/ui';
 import VersionPicker from './VersionPicker';
 import type { EngineChoice } from './performanceDraft';
-import { checkbox, joined, link, panel, quietFocus, selectedCard } from './performanceStyles';
+import { checkbox, joined, link, panel, quietFocus, selectedCard, tuningSwitch } from './performanceStyles';
 import { ExactConfigToggle } from './PerformanceUI';
 import sqookyAvatar from '../../assets/performance-authors/sqooky.png';
 import dacooderAvatar from '../../assets/performance-authors/dacooder.jpg';
@@ -44,6 +44,8 @@ interface Props {
   preset: PerformancePresetSummary;
   release: PerformancePresetVersion;
   latest: PerformanceLatestInfo | null;
+  tracking: boolean;
+  onTrack: (enabled: boolean) => void;
   disabled: boolean;
   tuningBusy: boolean;
   onExactChange: (exact: boolean) => void;
@@ -55,11 +57,13 @@ interface Props {
 }
 
 export default function CommunityPresets({
-  choice, status, presets, preset, release, latest, disabled, tuningBusy, onChange, onExactChange, onPick, onCheck, onReview, onComplock,
+  choice, status, presets, preset, release, latest, tracking, onTrack, disabled, tuningBusy,
+  onChange, onExactChange, onPick, onCheck, onReview, onComplock,
 }: Props) {
   const { t } = useTranslation();
   const navigate = useNavigate();
   const setBrowseUi = useAppStore(s => s.setBrowseUi);
+  const saving = useAppStore(s => s.settingsLoading);
   const applied = status.state === 'applied' && status.appliedPresetId !== 'complock-only';
   const current = status.appliedPresetId === preset.id && applied;
   const videoChanged = current && status.video ? status.video.total - status.video.applied : 0;
@@ -86,7 +90,7 @@ export default function CommunityPresets({
                 } ${disabled ? 'cursor-not-allowed' : ''}`}>
                 <span className="flex items-start gap-2">
                   <input type="radio" className="sr-only" checked={checked} name="performance-preset"
-                    disabled={disabled} onChange={() => onPick(item)} />
+                    disabled={disabled} onChange={() => onPick(item)} onClick={checked ? () => onPick(item) : undefined} />
                   {avatar ? <img alt="" src={avatar} className="size-7 shrink-0 rounded-full object-cover ring-1 ring-hl/10" /> :
                     <span aria-hidden className="grid size-7 shrink-0 place-items-center rounded-full bg-bg-tertiary text-xs font-medium text-text-secondary ring-1 ring-hl/10">
                       {item.author.charAt(0)}
@@ -103,7 +107,8 @@ export default function CommunityPresets({
                 <span className="text-xs leading-relaxed text-pretty text-text-secondary">{t(`performance.preset.tierBlurb.${item.tier}`)}</span>
                 <span className="mt-auto flex items-center justify-between gap-2 border-t border-border/40 pt-2.5 text-2xs text-text-tertiary">
                   {item.author}
-                  {checked && <Check aria-hidden className="size-3.5 text-accent" />}
+                  {applied && item.id === status.appliedPresetId && <span className="ml-auto text-text-secondary">{t('performance.hub.active')}</span>}
+                  {checked && <Check aria-hidden className="ml-2 size-3.5 text-accent" />}
                 </span>
               </label>
             );
@@ -125,8 +130,6 @@ export default function CommunityPresets({
         </button>
       </div>
       <div data-state={applied ? 'active' : 'inactive'} className={`${panel} space-y-4 p-4`}>
-        {preset.tier !== 'clean' && <ExactConfigToggle checked={choice.safetyShield === false}
-          disabled={disabled || tuningBusy} onChange={onExactChange} />}
         <div className="flex flex-wrap items-end gap-3">
           <div className="min-w-0 flex-1 basis-52">
             <VersionPicker versions={preset.versions} selected={choice.version} tracked={tracked}
@@ -139,6 +142,12 @@ export default function CommunityPresets({
             </Button>
           )}
         </div>
+        {preset.tier !== 'clean' && <div className="grid gap-4 @min-[40rem]:grid-cols-2">
+          <Toggle checked={tracking} onChange={onTrack} disabled={disabled || saving} className={tuningSwitch}
+            label={t('performance.trackLatest.toggle')} aria-label={t('performance.trackLatest.toggle')}
+            description={t('performance.trackLatest.hint')} />
+          <ExactConfigToggle checked={choice.safetyShield === false} disabled={disabled || tuningBusy} onChange={onExactChange} />
+        </div>}
         {release.videoSettingCount > 0 && <div className="space-y-2 text-xs text-text-secondary tabular-nums">
           <p>{t('performance.video.description', { count: release.videoSettingCount })}</p>
           {preset.id.startsWith('optilock-') && (

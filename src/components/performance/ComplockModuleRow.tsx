@@ -43,7 +43,7 @@ function ModulePreview({ src, compare, Icon }: { src?: string; compare: boolean;
     </span>
   );
   return (
-    <span aria-hidden className="always-dark relative aspect-video w-24 shrink-0 overflow-hidden rounded-sm border border-border bg-bg-sunken">
+    <span aria-hidden className="always-dark relative aspect-video w-20 shrink-0 overflow-hidden rounded-sm border border-border bg-bg-sunken @min-[32rem]:w-24">
       <img src={src} alt="" loading="lazy" decoding="async" draggable={false} onError={() => setFailed(true)}
         className="size-full object-cover" />
       {compare && <span className="absolute right-1 bottom-1 rounded-sm bg-shade/80 px-1.5 py-0.5 text-2xs text-text-primary backdrop-blur-xs">
@@ -99,7 +99,7 @@ export default function ComplockModuleRow({
   const { t } = useTranslation();
   const regionId = useId();
   const row = useRef<HTMLLIElement>(null);
-  const title = item.id === 'gameinfo' ? t('performance.component.gameinfo') : item.title;
+  const title = item.id === 'gameinfo' || item.id === 'ragdolls' ? t(`performance.component.${item.id}`) : item.title;
   useEffect(() => {
     if (!expanded || !row.current) return;
     // Tall inspectors may extend beyond both edges. Keep the comparison in view.
@@ -127,6 +127,7 @@ export default function ComplockModuleRow({
   const pinned = !!installed?.pinnedRevision;
   const updateable = !external && !readOnly && update?.state === 'available';
   const canReview = updateable || (paused && !external && !readOnly);
+  const showOptions = expanded || (on && !external && !readOnly);
   const byline = item.credits.length ? t('performance.module.by', { names: item.credits.join(', ') })
     : item.by ?? t('performance.module.contributors');
   const description = item.description ?? variant.description ?? item.details ??
@@ -139,10 +140,10 @@ export default function ComplockModuleRow({
       className={`rounded-sm border bg-bg-secondary transition-colors motion-reduce:transition-none ${
         highlighted ? 'border-accent/40' : expanded && !external ? 'border-hl/25' : 'border-border hover:border-hl/25'
       }`}>
-      <div className={`flex flex-wrap items-center gap-x-4 gap-y-3 px-4 py-3 ${highlighted ? 'bg-accent/[0.03]' : ''}`}>
+      <div className={`flex flex-wrap items-center gap-x-4 gap-y-2 px-4 py-2 ${highlighted ? 'bg-accent/[0.03]' : ''}`}>
         <button type="button" aria-expanded={expanded} aria-controls={regionId}
           aria-label={t('performance.module.inspect', { name: title })} onClick={onExpand}
-          className={`${quietFocus} group flex min-w-0 flex-1 basis-80 cursor-pointer items-center gap-3 text-left`}>
+          className={`${quietFocus} group flex min-w-0 flex-1 basis-64 cursor-pointer items-center gap-2 text-left @min-[32rem]:basis-72 @min-[32rem]:gap-3`}>
           <ChevronDown className={`size-4 shrink-0 text-text-secondary group-hover:text-text-primary ${expanded ? '' : '-rotate-90'}`} aria-hidden />
           <ModulePreview key={visuals.thumbnail} src={visuals.thumbnail} compare={!!visuals.pair} Icon={Icon} />
           <span className="min-w-0 flex-1 break-words">
@@ -154,22 +155,22 @@ export default function ComplockModuleRow({
                 <span className="text-xs text-text-secondary">{t(external
                   ? 'performance.module.external' : installed.enabled ? 'performance.module.installed' : 'performance.module.disabled')}</span>}
               {pinned && <span className="text-xs text-text-secondary">{t('performance.module.pinned')}</span>}
+              {item.patchFragility === 'fragile' && <span className="rounded-sm bg-hl/5 px-1.5 text-2xs text-text-secondary">
+                {t('performance.fragility.fragile')}
+              </span>}
               {updateable && <Tag tone="update">{t('performance.module.update')}</Tag>}
               {edit !== undefined && <span className="text-xs font-medium text-accent light:text-text-primary">{t('performance.hub.pending')}</span>}
             </span>
-            <span className="mt-1 block text-xs leading-relaxed text-pretty text-text-secondary">{description}</span>
-            <span className="mt-1 flex flex-wrap gap-x-3 gap-y-1 text-2xs text-text-tertiary tabular-nums">
+            <span className={`mt-1 text-xs leading-relaxed text-pretty text-text-secondary ${expanded ? 'block' : 'line-clamp-2'}`}>{description}</span>
+            {expanded && <span className="mt-1 flex flex-wrap gap-x-3 gap-y-1 text-2xs text-text-tertiary tabular-nums">
               <span>{t(`performance.impact.${impact}`)}</span>
               <span><HardwareHint id={item.id} vram={vram} /></span>
-              {item.patchFragility === 'fragile' && <span className="rounded-sm bg-hl/5 px-1.5 text-text-secondary">
-                {t('performance.fragility.fragile')}
-              </span>}
-            </span>
+            </span>}
           </span>
         </button>
         <div className="ml-auto flex min-w-0 max-w-full items-center gap-3">
-          {(item.variants.length > 1 || item.fov || canReview) && (
-            <div className="w-56 min-w-0 space-y-2 text-right">
+          {showOptions && (item.variants.length > 1 || item.fov || canReview) && (
+            <div className="w-56 min-w-0 space-y-2 text-right motion-safe:animate-[fadeIn_150ms_ease-out]">
               {item.variants.length > 1 && <Select inputSize="sm"
                 className="truncate pr-8! text-xs!" title={variantTitle(variant.id, variant.title)}
                 aria-label={t('performance.module.variant', { name: title })} value={variant.id}

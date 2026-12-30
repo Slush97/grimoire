@@ -140,7 +140,8 @@ export default function Settings() {
   const displayedSection = searching && !counts.has(section)
     ? SECTION_IDS.find((id) => id === matches[0]?.section) ?? section
     : section;
-  const filter = searching ? settingsContentFilter(matches) : null;
+  const filter = useMemo(() => searching ? settingsContentFilter(matches) : null, [searching, matches]);
+  const firstResult = searching ? matches.find(match => match.section === displayedSection)?.target : undefined;
   const matchCount = [...counts.values()].reduce((sum, targets) => sum + targets.size, 0);
   const ready = !(settingsLoading && !settings);
 
@@ -165,7 +166,7 @@ export default function Settings() {
           active={displayedSection}
           onSelect={(id) => navigate(`/settings/${id}`, { replace: true })}
           label={t('settings.nav.label')}
-          search={<SettingsSearch query={query} count={matchCount} onQueryChange={setQuery} />}
+          search={<SettingsSearch query={query} count={matchCount} onQueryChange={setQuery} firstResult={firstResult} />}
         />
 
         <ContentFilterContext value={filter}>

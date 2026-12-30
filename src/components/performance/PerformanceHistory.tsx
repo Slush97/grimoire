@@ -63,9 +63,9 @@ export default function PerformanceHistory({ entries, disabled, undo, onRun, onL
   const policy = setup?.policy ?? guard?.policy ?? 'protective';
   const findings = report?.findings ?? guard?.findings ?? [];
   return (
-    <div data-performance-view="history" className="space-y-6">
-      <section className="space-y-3">
-        <h3 className="text-base font-medium text-text-primary">{t('performance.history.recovery')}</h3>
+    <div className="space-y-4">
+      <section id="settings-performance-recovery" tabIndex={-1} aria-labelledby="performance-recovery-title" className={`${panel} space-y-3 p-4`}>
+        <h3 id="performance-recovery-title" className="text-base font-medium text-text-primary">{t('performance.history.recovery')}</h3>
         <div className="flex flex-wrap gap-2">
           <Button variant="secondary" size="sm" className={recoveryButton} disabled={locked || !undo}
             onClick={undo}>{t('performance.history.undo')}</Button>
@@ -78,9 +78,9 @@ export default function PerformanceHistory({ entries, disabled, undo, onRun, onL
         </div>
         <p className="text-xs text-text-secondary">{t('performance.history.scope')}</p>
       </section>
-      <section id="settings-performance-guard" className={`${panel} space-y-3 p-4`}>
+      <section id="settings-performance-guard" tabIndex={-1} aria-labelledby="performance-guard-title" className={`${panel} space-y-3 p-4`}>
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <h3 className="text-sm font-medium text-text-primary">{t('performance.patch.title')}</h3>
+          <h3 id="performance-guard-title" className="text-base font-medium text-text-primary">{t('performance.patch.title')}</h3>
           <SegmentedControl<PatchPolicy> value={policy} variant="joined" className={joined} size="sm" disabled={locked || !setup}
             label={t('performance.patch.policy')} onChange={value => void changePolicy(value)}
             options={(['protective', 'warn-only', 'strict'] as const).map(value =>
@@ -105,8 +105,8 @@ export default function PerformanceHistory({ entries, disabled, undo, onRun, onL
           </div>
         ))}
       </section>
-      <section className="space-y-3">
-        <h3 className="text-base font-medium text-text-primary">{t('performance.history.title')}</h3>
+      <section id="settings-performance-history" tabIndex={-1} aria-labelledby="performance-history-title" className={`${panel} space-y-3 p-4`}>
+        <h3 id="performance-history-title" className="text-base font-medium text-text-primary">{t('performance.history.title')}</h3>
         {!entries.length && <p className="text-sm text-text-secondary">{t('performance.history.empty')}</p>}
         <ol className="ml-1.5 space-y-3 border-l border-border pl-4">
           {entries.map((entry, index) => {
@@ -114,7 +114,7 @@ export default function PerformanceHistory({ entries, disabled, undo, onRun, onL
             const date = new Date(entry.createdAt).toLocaleString(i18n.resolvedLanguage);
             return (
               <li key={entry.id} className="relative flex flex-wrap items-center justify-between gap-3" data-history-entry={entry.id}>
-                <span aria-hidden className="absolute top-1.5 -left-4 -translate-x-1/2 rounded-sm bg-bg-primary ring-4 ring-bg-primary">
+                <span aria-hidden className="absolute top-1.5 -left-4 -translate-x-1/2 rounded-sm bg-bg-secondary ring-4 ring-bg-secondary">
                   <span className={`block size-2 rounded-sm ${index === 0 ? 'bg-accent' : 'bg-hl/25'}`} />
                 </span>
                 <div className="min-w-0 space-y-1">

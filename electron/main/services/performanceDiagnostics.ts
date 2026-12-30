@@ -5,20 +5,41 @@ import type {
 import { getAutoexecPath } from './autoexec';
 import { readComplockLibrary } from './complockLibrary';
 import type { VerifiedCatalog } from './complockCatalog';
-import { getGameinfoPath } from './deadlock';
+import { gameinfoBackupPathFor, getGameinfoPath } from './deadlock';
 import { readLaunchOptions } from './launchOptions';
 import { modCompatibilityPlan } from './modCompatibilityPlan';
 import { getHardwareProfile } from './performanceHardware';
 import { readPerformanceFile } from './performanceHistory';
-import { classifyPerformanceOperation } from './performancePolicy';
+import { classifyPerformanceOperation, operationId } from './performancePolicy';
 import { normalizeConvarValue, parseConfig, parseVideoConfig } from './performancePresetGen';
 import { getVideoPath } from './performanceVideo';
 import stock from './__fixtures__/stock-gameinfo.gi?raw';
 
 // Stock declares settings for multiple platforms and renderers, including
 // an ordinary engine-default FPS limit. Only diagnose active overrides.
-const defaults = new Map([...parseConfig(stock).entries].map(([key, op]) =>
-    [key.toLowerCase(), normalizeConvarValue(op.value)]));
+function gameinfoValues(content: string) {
+    return new Map([...parseConfig(content).entries].map(([key, op]) =>
+        [key.toLowerCase(), normalizeConvarValue(op.value)]));
+}
+const defaults = gameinfoValues(stock);
+// Valve changed these after the pinned preset generator snapshot. Keep both
+// baselines valid without changing which operations the generator produces.
+const newerDefaults = new Map([
+    ['convars/cl_tickpacket_desired_queuelength', '1'],
+    ['convars/cl_interp_parallel', '1'],
+    ['convars/net_gather_child_fields_only', '1'],
+]);
+
+function originalGameinfo(path: string) {
+    for (const file of [gameinfoBackupPathFor(path), path + '.grimoire-backup']) {
+        try {
+            const content = readPerformanceFile(file);
+            if (!content) continue;
+            const values = gameinfoValues(content);
+            if (values.size) return values;
+        } catch { /* A missing or unreadable snapshot must not prevent a live check. */ }
+    }
+}
 
 interface DiagnosticInputs {
     hardware?: PerformanceHardwareProfile;
@@ -81,7 +102,9 @@ export async function diagnosePerformanceSetup(root: string, inputs: DiagnosticI
         try { options = (await readLaunchOptions())?.currentValue ?? null; }
         catch { add('unreadable', [{ source: 'launchOptions' }]); }
     }
-    const gameinfo = parseConfig(read('gameinfo.gi', () => getGameinfoPath(root)));
+    const gameinfoPath = getGameinfoPath(root);
+    const gameinfo = parseConfig(read('gameinfo.gi', () => gameinfoPath));
+    const original = originalGameinfo(gameinfoPath);
     const video = parseVideoConfig(read('video.txt', () => getVideoPath(root)));
     const cfg = cfgValues(read('autoexec.cfg', () => getAutoexecPath(root)));
     const sources: [PerformanceDiagnosticSource, PerformanceOperation[]][] = [
@@ -91,12 +114,17 @@ export async function diagnosePerformanceSetup(root: string, inputs: DiagnosticI
     ];
     const caps: Evidence[] = [];
     const readability: Evidence[] = [];
+    const timing: Evidence[] = [];
     for (const [source, operations] of sources) {
         for (const op of operations) {
             const key = op.key.toLowerCase();
             const raw = op.value ?? '';
-            if (source === 'gameinfo.gi' && defaults.get([...op.path, key].join('/').toLowerCase()) ===
-                normalizeConvarValue(raw)) continue;
+            if (source === 'gameinfo.gi') {
+                const id = operationId(op).toLowerCase();
+                const normalized = normalizeConvarValue(raw);
+                if (defaults.get(id) === normalized || newerDefaults.get(id) === normalized ||
+                    (id.startsWith('convars/') && original?.get(id) === normalized)) continue;
+            }
             const value = numeric.test(raw) || /^(true|false)$/i.test(raw) ? raw : undefined;
             const evidence = { source, key, value };
             if (key === 'fps_max' && value && Number(value) >= 0) caps.push(evidence);
@@ -110,9 +138,10 @@ export async function diagnosePerformanceSetup(root: string, inputs: DiagnosticI
                     ['amd', 'intel'].includes(hardware.gpu.vendor) && !/^(?:0|false)$/i.test(raw))) {
                 add('vendorMismatch', [evidence], 'review-setting');
             } else if (rule?.tier === 'engine' || (rule && ['queuedBuffers', 'frameSync', 'physics', 'slowCpu'].includes(rule.reason)) ||
-                (source === 'launchOptions' && key === 'threads')) add('riskyEngine', [evidence], 'review-setting');
+                (source === 'launchOptions' && key === 'threads')) timing.push(evidence);
         }
     }
+    if (timing.length) add('riskyEngine', timing, 'review-setting');
     if (new Set(caps.map(c => Number(c.value))).size > 1) add('frameCaps', caps, 'review-frame-cap');
     try {
         const library = await readComplockLibrary(root, inputs.catalog);

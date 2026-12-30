@@ -9,7 +9,7 @@ import type { PerformanceConfigStatus } from '../../types/electron';
 import Sidebar from '../Sidebar';
 import PerformanceConfigCard from './PerformanceConfigCard';
 import { applied, batch, hudConflict, NOT_APPLIED, plan, safety } from './performanceFixtures';
-import { button, click, deferred, element, mockPerformance, mountAt, reviewApply, tab } from './performanceTestUtils';
+import { button, cancelDialog, click, deferred, element, mockPerformance, mountAt, reviewApply } from './performanceTestUtils';
 
 async function mountLauncher(unifiedLaunchButton = false) {
   const api = mockPerformance({ deadlockPath: 'fixture', unifiedLaunchButton });
@@ -30,7 +30,6 @@ async function mountLauncher(unifiedLaunchButton = false) {
 describe('Launch Modded with a Performance draft', () => {
   it('leaves vanilla alone, cancels without losing edits and can launch with the installed settings', async () => {
     const api = await mountLauncher();
-    await tab('CompLock');
     await click(screen.getByRole('switch', { name: 'Select HUD++' }));
     await click(screen.getByRole('switch', { name: 'Select Particle Pruning' }));
     expect(element('[data-performance-pending]').className).toContain('border-accent/45');
@@ -38,8 +37,8 @@ describe('Launch Modded with a Performance draft', () => {
     expect(api.launchVanilla).toHaveBeenCalledOnce();
     await click('Launch Modded');
     expect(screen.getByRole('dialog', { name: 'Unapplied performance changes' })).toBeTruthy();
-    expect(element('[data-performance-dialog="launch-pending"]').textContent).toBe('Enable HUD++ · Enable Particle Pruning');
-    await click('Cancel');
+    expect(element('[data-performance-dialog="launch-pending"]').textContent).toBe('HUD++ · Particle Pruning');
+    await cancelDialog();
     expect(screen.queryByRole('dialog')).toBeNull();
     expect(api.shuffle).not.toHaveBeenCalled();
     expect(api.launchModded).not.toHaveBeenCalled();
@@ -50,7 +49,7 @@ describe('Launch Modded with a Performance draft', () => {
     expect(api.shuffle).toHaveBeenCalledOnce();
     expect(api.launchModded).toHaveBeenCalledOnce();
     expect(usePerformanceDraftStore.getState().pending).toBe(true);
-    await click('Discard');
+    await click('Cancel');
     expect(usePerformanceDraftStore.getState().pending).toBe(false);
     await click('Launch Modded');
     expect(api.launchModded).toHaveBeenCalledTimes(2);
@@ -60,7 +59,6 @@ describe('Launch Modded with a Performance draft', () => {
     const api = await mountLauncher(true);
     const write = deferred<PerformanceConfigStatus>();
     api.commitPerformancePlan.mockReturnValueOnce(write.promise);
-    await tab('Community');
     await click(element('[data-preset="sqooky-default"] input'));
     await click('Launch Modded');
     expect(element('[data-performance-dialog="launch-pending"]').textContent).toContain("Sqooky's Default");
@@ -78,7 +76,6 @@ describe('Launch Modded with a Performance draft', () => {
 
   it('commits a clean module plan once and launches immediately', async () => {
     const api = await mountLauncher();
-    await tab('CompLock');
     await click(screen.getByRole('switch', { name: 'Select Particle Pruning' }));
     await click('Launch Modded');
     await click('Apply & launch');
@@ -91,7 +88,7 @@ describe('Launch Modded with a Performance draft', () => {
     const api = await mountLauncher();
     const write = deferred<PerformanceConfigStatus>();
     api.commitPerformancePlan.mockReturnValueOnce(write.promise);
-    await click(element('[data-goal="higher"]'));
+    await click(element('[data-preset="grimoire-clean"] input'));
     await click('Launch Modded');
     await click('Apply & launch');
     expect(api.commitPerformancePlan).toHaveBeenCalledOnce();
@@ -109,7 +106,7 @@ describe('Launch Modded with a Performance draft', () => {
     const api = await mountLauncher();
     const write = deferred<PerformanceConfigStatus>();
     api.commitPerformancePlan.mockReturnValueOnce(write.promise);
-    await click(element('[data-goal="higher"]'));
+    await click(element('[data-preset="grimoire-clean"] input'));
     await click(element('[data-performance-apply]'));
     expect(button('Launch Modded').disabled).toBe(true);
     await act(async () => write.resolve({ ...NOT_APPLIED, state: 'error', errorKey: 'write' }));
@@ -122,7 +119,6 @@ describe('Launch Modded with a Performance draft', () => {
     const api = await mountLauncher();
     api.previewComplockInstall.mockRejectedValueOnce(new Error('COMPLOCK_EXTERNAL'));
     api.adoptComplockInstall.mockResolvedValue(batch({ changes: [{ componentId: 'hud', action: 'adopt' }] }));
-    await tab('CompLock');
     await click(screen.getByRole('switch', { name: 'Select Particle Pruning' }));
     await click('Launch Modded');
     await click('Apply & launch');
@@ -137,8 +133,7 @@ describe('Launch Modded with a Performance draft', () => {
   it('keeps combined edits staged when scripts require approval without a HUD conflict', async () => {
     const api = await mountLauncher();
     api.previewComplockInstall.mockResolvedValue(batch({ safety: [safety], performance: plan() }));
-    await click(element('[data-goal="higher"]'));
-    await tab('CompLock');
+    await click(element('[data-preset="grimoire-clean"] input'));
     await click(screen.getByRole('switch', { name: 'Select HUD++' }));
     await click('Launch Modded');
     await click('Apply & launch');
@@ -147,7 +142,7 @@ describe('Launch Modded with a Performance draft', () => {
       selections: [expect.objectContaining({ componentId: 'hud' })],
     }));
     expect(reviewApply().disabled).toBe(true);
-    await click('Cancel');
+    await cancelDialog();
     expect(usePerformanceDraftStore.getState().pending).toBe(true);
     expect(api.launchModded).not.toHaveBeenCalled();
     expect(api.commitComplockPlan).not.toHaveBeenCalled();
@@ -158,7 +153,6 @@ describe('Launch Modded with a Performance draft', () => {
     const api = await mountLauncher();
     api.previewComplockInstall.mockResolvedValue(hudConflict);
     api.chooseComplockHud.mockResolvedValue(batch({ id: 'approved-hud', safety: [safety] }));
-    await tab('CompLock');
     await click(screen.getByRole('switch', { name: 'Select HUD++' }));
     await click('Launch Modded');
     await click('Apply & launch');
@@ -176,12 +170,12 @@ describe('Launch Modded with a Performance draft', () => {
 
   it('keeps the draft on blockers and failed writes and releases the prompt on unmount', async () => {
     const api = await mountLauncher();
-    await click(element('[data-goal="higher"]'));
+    await click(element('[data-preset="grimoire-clean"] input'));
     api.previewPerformancePlan.mockResolvedValueOnce(plan({ blockers: ['clothConflict'] }));
     await click('Launch Modded');
     await click('Apply & launch');
     expect(reviewApply().disabled).toBe(true);
-    await click('Cancel');
+    await cancelDialog();
     api.commitPerformancePlan.mockResolvedValueOnce({ ...NOT_APPLIED, state: 'error', errorKey: 'write' });
     await click('Launch Modded');
     await click('Apply & launch');

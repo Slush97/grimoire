@@ -228,7 +228,18 @@ This also handles authors reusing a version label for a different commit.
 The bundled-only option keeps offline reviews independent of the update cache.
 Clean FPS never checks a remote feed.
 
-Setup keeps Guided, Community and Custom choices in one local draft.
+Setup keeps the FPS preset, custom layers and CompLock selections in one local draft.
+The four featured cards use the same preset IDs as **All presets & custom**.
+The latter also exposes version selection, tracking and the layer editor.
+The exact author option changes the draft until the player chooses **Apply**.
+**Tools** holds the PC tuning filter and optional review of an existing config.
+
+**Check my setup** ignores unchanged ConVars from the first-edit
+`gameinfo.gi.grimoire-bak` snapshot, falling back to `gameinfo.gi.grimoire-backup`.
+It also recognizes Valve's stock defaults, including newer timing values than
+the pinned generator fixture. Both checks apply to `gameinfo.gi` only.
+Explicit `autoexec.cfg` and launch overrides still appear in the diagnostic.
+
 `getPerformanceUpstreamDiff(presetId, bundledOnly, draft?)` can carry the
 draft's layers, opt-ins and pins into a review with PC tuning on. It resets display
 consent, per-key exceptions and texture-cut consent. A draft with module

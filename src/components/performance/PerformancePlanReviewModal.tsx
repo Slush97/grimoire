@@ -46,9 +46,10 @@ export default function PerformancePlanReviewModal({ preview, label, loading, bu
   );
 }
 
-export function TuningFilterModal({ choice, preview, onClose, onStage, onExactChange }: {
+export function TuningFilterModal({ choice, preview, onClose, onStage, onExactChange, repair }: {
   choice: EngineChoice; preview: ReturnType<typeof usePlanPreview>;
   onClose: () => void; onStage: (choice: EngineChoice) => void; onExactChange: (exact: boolean) => void;
+  repair?: () => void;
 }) {
   const { t } = useTranslation();
   const { busy, error, current: plan } = preview;
@@ -57,6 +58,9 @@ export function TuningFilterModal({ choice, preview, onClose, onStage, onExactCh
       footer={<Button variant="secondary" onClick={onClose}>{t('common.actions.done')}</Button>}>
       <div className={`${modalWell} px-4 py-3`}>
         <ExactConfigToggle checked={choice.safetyShield === false} onChange={onExactChange} disabled={busy} />
+        {repair && <div className="mt-3 border-t border-border/60 pt-3">
+          <Button variant="secondary" size="sm" disabled={busy} onClick={repair}>{t('performance.review.repair')}</Button>
+        </div>}
       </div>
       {busy && <p role="status" className={`${modalWell} px-4 py-3 text-xs`}>{t('performance.plan.loading')}</p>}
       {error && <p role="alert" className={`${modalWell} px-4 py-3 text-xs text-state-danger`}>{t(error)}</p>}

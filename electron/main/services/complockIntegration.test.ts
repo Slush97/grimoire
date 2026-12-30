@@ -514,6 +514,78 @@ describe('CompLock mixed library transactions', () => {
             expect(fixture.state.requests.some(r => r.path.endsWith('.z'))).toBe(false);
         });
 
+    it.each([
+        { presetId: 'grimoire-clean', records: true, occupied: true },
+        { presetId: 'sqooky-default', records: true, occupied: true },
+        { presetId: 'sqooky-default', records: false, occupied: true },
+        { presetId: 'grimoire-clean', records: true, occupied: false },
+    ])('applies $presetId and adopts a renumbered App 6 install after reset (records $records, occupied $occupied)',
+        async ({ presetId, records, occupied }) => {
+            deploy(325000001);
+            await fixture.client.load();
+            const { vpks } = fixture.state.feed;
+            const json = join(addons, 'complock.json');
+            const files = {
+                'pak11_dir.vpk': 'hud.vpk',
+                'pak81_dir.vpk': 'particlepruning_stocktracers.vpk',
+                'pak82_dir.vpk': 'soundcap.vpk',
+                'pak83_dir.vpk': 'hpbars.vpk',
+                'pak84_dir.vpk': 'lowdetailmap.vpk',
+            };
+            const ledger = JSON.stringify({
+                app: 6, revision: 325000001, pack: 'soundcap,particles:stock,lowdetailmap,hpbars',
+                files: records ? Object.fromEntries(Object.entries(files).map(([slot, src]) =>
+                    [slot, { src, sha256: byteDigest(vpks[src]) }])) : files,
+                slots: [11, 81, 82, 83, 84], video: true, render_scale: 100, videos: [], mods: [],
+            });
+            writeFileSync(json, ledger);
+            mkdirSync(join(addons, '.disabled'), { recursive: true });
+            const surviving: Record<string, Buffer> = {
+                '.disabled/pak11_dir.vpk': vpks['hud.vpk'],
+                'pak21_dir.vpk': vpks['particlepruning_stocktracers.vpk'],
+                'pak22_dir.vpk': vpks['soundcap.vpk'],
+                '.disabled/pak83_dir.vpk': vpks['hpbars.vpk'],
+                'pak24_dir.vpk': vpks['lowdetailmap.vpk'],
+            };
+            // Another mod may have taken a claimed slot. Reset must never replace it.
+            if (occupied) surviving['pak82_dir.vpk'] = vpk({ 'materials/skin.vmat_c': 'unrelated' });
+            for (const [slot, bytes] of Object.entries(surviving)) writeFileSync(join(addons, slot), bytes);
+            const before = await setup();
+            expect(before).toMatchObject({
+                externallyManaged: occupied, externalLedger: { state: occupied ? 'unrecognized' : 'empty' },
+            });
+            expect(applyPerformanceConfig(h.root, { presetId })).toMatchObject({ state: 'applied', appliedPresetId: presetId });
+            const applied = read();
+            expect(readFileSync(json, 'utf8')).toBe(ledger);
+            if (occupied) {
+                await expect(adoptComplockInstall(h.root, fixture.client)).rejects.toThrow(
+                    records ? 'COMPLOCK_ADOPTION_MISMATCH' : 'COMPLOCK_INVALID_EXTERNAL');
+            }
+            const reset = await archiveExternalComplockLedger(h.root, before.externalLedger!.token, fixture.client.cached());
+            expect(reset.externallyManaged).toBe(false);
+            expect(reset.installed).toHaveLength(5);
+            expect(reset.installed.every(m => m.detected === 'published')).toBe(true);
+            expect(read()).toBe(applied);
+            expect(existsSync(json)).toBe(false);
+            expect(readFileSync(join(complockDirectory(h.root), 'adopted.json'), 'utf8')).toBe(ledger);
+            const preview = await adoptComplockInstall(h.root, fixture.client);
+            expect(preview.changes).toHaveLength(5);
+            expect(preview.changes.every(change => change.action === 'adopt')).toBe(true);
+            const result = await commit(preview);
+            expect(result.installed).toEqual(expect.arrayContaining([
+                expect.objectContaining({ componentId: 'hud', enabled: false, wantedEnabled: false }),
+                expect.objectContaining({ componentId: 'particles', variantId: 'stock', priority: 21, enabled: true }),
+                expect.objectContaining({ componentId: 'soundcap', priority: 22, enabled: true }),
+                expect.objectContaining({ componentId: 'hpbars', enabled: false, wantedEnabled: false }),
+                expect.objectContaining({ componentId: 'lowdetailmap', priority: 24, enabled: true }),
+            ]));
+            expect(result.installed.some(m => m.detected || m.externallyManaged)).toBe(false);
+            expect(approvedPerformanceSetup(h.root).presetId).toBe(presetId);
+            expect(await mods()).toHaveLength(Object.keys(surviving).length);
+            for (const [slot, bytes] of Object.entries(surviving)) expect(readFileSync(join(addons, slot))).toEqual(bytes);
+            expect(fixture.state.requests.some(r => r.path.endsWith('.z'))).toBe(false);
+        });
+
     it('installs alongside a stale ledger without taking a missing slot or modifying the installer file', async () => {
         const json = join(addons, 'complock.json');
         const ledger = JSON.stringify({ files: { 'pak99_dir.vpk': { src: 'particles.vpk' } } });
@@ -1045,6 +1117,50 @@ describe('Setup diagnostics and portable reviews', () => {
         platform: 'win32', launchOptions: '-dx11', physicalCores: 8, ramMB: 65536,
         adapters: [{ vendorId: 0x1002, deviceId: 123, vramMB: 8192, model: 'PrivateGPU', source: 'windows-cim' }],
         display: { width: 3440, height: 1440, refreshHz: 165 },
+    });
+
+    it('ignores both Valve timing baselines on a fresh install and after auto-tuning Sqooky', async () => {
+        const input = { hardware, launchOptions: null };
+        expect(await diagnosePerformanceSetup(h.root, input)).toEqual([]);
+        const current = stockText.replace(/cl_tickpacket_desired_queuelength\s+"0"/,
+            '"cl_tickpacket_desired_queuelength" "1"\n        "cl_interp_parallel" "1"\n        "net_gather_child_fields_only" "1"');
+        writeFileSync(gi, current);
+        expect(convar('cl_tickpacket_desired_queuelength')).toBe('1');
+        expect(await diagnosePerformanceSetup(h.root, input)).toEqual([]);
+        expect(applyPerformanceConfig(h.root, { presetId: 'sqooky-default', hardware }).state).toBe('applied');
+        expect(await diagnosePerformanceSetup(h.root, input)).toEqual([]);
+    });
+
+    it.each(['.grimoire-bak', '.grimoire-backup'])(
+        'exempts only unchanged gameinfo values from %s, never an explicit autoexec override', async suffix => {
+            const input = { hardware, launchOptions: null };
+            const original = stockText.replace('custom_player_setting "44"', 'Thread_Pool_Option "4"');
+            writeFileSync(gi + suffix, original);
+            writeFileSync(gi, original.replace('Thread_Pool_Option "4"', 'thread_pool_option "4.0"'));
+            expect(await diagnosePerformanceSetup(h.root, input)).toEqual([]);
+            writeFileSync(join(citadel, 'cfg', 'autoexec.cfg'), 'thread_pool_option 4');
+            writeFileSync(gi, original.replace('Thread_Pool_Option "4"', 'thread_pool_option "5"'));
+            expect(await diagnosePerformanceSetup(h.root, input)).toEqual([{
+                reasonKey: 'performance.diagnostics.riskyEngine', severity: 'warning', action: 'review-setting',
+                evidence: [
+                    { source: 'gameinfo.gi', key: 'thread_pool_option', value: '5' },
+                    { source: 'autoexec.cfg', key: 'thread_pool_option', value: '4' },
+                ],
+            }]);
+        });
+
+    it('groups all genuine timing overrides into one finding, retaining sources and effective values', async () => {
+        writeFileSync(gi, stockText.replace(/cl_tickpacket_desired_queuelength\s+"0"/, 'cl_tickpacket_desired_queuelength "3"'));
+        writeFileSync(join(citadel, 'cfg', 'autoexec.cfg'), 'cl_interp_parallel 1; cl_interp_parallel 0\nnet_gather_child_fields_only 1\n');
+        expect(await diagnosePerformanceSetup(h.root, { hardware, launchOptions: '-threads 7' })).toEqual([{
+            reasonKey: 'performance.diagnostics.riskyEngine', severity: 'warning', action: 'review-setting',
+            evidence: [
+                { source: 'gameinfo.gi', key: 'cl_tickpacket_desired_queuelength', value: '3' },
+                { source: 'autoexec.cfg', key: 'cl_interp_parallel', value: '0' },
+                { source: 'autoexec.cfg', key: 'net_gather_child_fields_only', value: '1' },
+                { source: 'launchOptions', key: 'threads', value: '7' },
+            ],
+        }]);
     });
 
     it('reads all cap sources and active settings, warns about readability and reports effective shadowing', async () => {

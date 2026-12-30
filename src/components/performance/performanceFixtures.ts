@@ -177,6 +177,10 @@ export const catalog: CompLockCatalog = {
       variants: [{ id: 'stock', title: 'Default', convars: { cloth_update: 'false' }, visuals: [], benchmark }],
     }),
     component('hpbars', 'HP Bars', ['stock'], { builderUrl: 'https://deadlockconfig.com/docs/hpbars/' }),
+    component('ragdolls', 'No Ragdolls'),
+    component('brighterlighting', 'Brighter Lighting'),
+    component('lowdetailmap', 'Low Detail Map'),
+    component('hitsounds', 'Hit Sounds'),
   ],
 };
 

@@ -8,9 +8,10 @@ interface SettingsSearchProps {
   query: string;
   count: number;
   onQueryChange: (query: string) => void;
+  firstResult?: string;
 }
 
-export default function SettingsSearch({ query, count, onQueryChange }: SettingsSearchProps) {
+export default function SettingsSearch({ query, count, onQueryChange, firstResult }: SettingsSearchProps) {
   const { t } = useTranslation();
   const input = useRef<HTMLInputElement>(null);
   const clear = () => {
@@ -41,7 +42,11 @@ export default function SettingsSearch({ query, count, onQueryChange }: Settings
             }
             if (event.key === 'Enter') {
               event.preventDefault();
-              document.querySelector<HTMLElement>('#settings-content input:not(:disabled), #settings-content button:not(:disabled), #settings-content select:not(:disabled)')?.focus();
+              const controls = 'input:not(:disabled), button:not(:disabled), select:not(:disabled)';
+              const match = firstResult ? document.getElementById(firstResult) : null;
+              const target = match?.matches(controls) || match?.hasAttribute('tabindex')
+                ? match : match?.querySelector<HTMLElement>(controls);
+              (target ?? document.getElementById('settings-content')?.querySelector<HTMLElement>(controls))?.focus();
             }
           }}
         />

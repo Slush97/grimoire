@@ -111,6 +111,15 @@ export async function click(target: HTMLElement | string | RegExp) {
 
 export const tab = (name: string | RegExp) => click(screen.getByRole('tab', { name }));
 
+export async function openWorkbench(view: 'Community presets' | 'Custom layers') {
+  const disclosure = element('[data-performance-presets]');
+  if (disclosure.getAttribute('aria-expanded') === 'false') await click(disclosure);
+  const segment = screen.getByRole('tab', { name: view });
+  if (segment.getAttribute('aria-selected') === 'false') await click(segment);
+}
+
+export const cancelDialog = () => click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Cancel' }));
+
 export function deferred<T>() {
   let resolve!: (value: T) => void;
   const promise = new Promise<T>(done => { resolve = done; });

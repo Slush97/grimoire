@@ -30,6 +30,8 @@ export function fixtureFeed(revision = 1, hudVersion = 1, compatibleClient?: str
         'hpbars.vpk': vpk({ [bars]: 'bars' }, true),
         'nocloth_dir.vpk': vpk({ [model]: 'no cloth' }, true),
         'particles.vpk': vpk({ 'particles/ivy.vpcf_c': 'reduced' }),
+        'particlepruning_stocktracers.vpk': vpk({ 'particles/ivy.vpcf_c': 'stock tracers' }),
+        'lowdetailmap.vpk': vpk({ 'maps/street.vmap_c': 'low detail' }),
     };
     const blobs = new Map<string, Buffer>();
     const files = Object.fromEntries(Object.entries(vpks).map(([file, bytes], i) => {
@@ -63,7 +65,11 @@ export function fixtureFeed(revision = 1, hudVersion = 1, compatibleClient?: str
             { id: 'cloth', title: 'No Cloth', pak: 'nocloth_dir.vpk', gameinfo: { cloth_update: 'false' } },
             { id: 'ragdolls', title: 'Ragdolls off', gameinfo: { cl_disable_ragdolls: 'true' } },
             { id: 'ticklines', title: 'Health ticks', gameinfo: { citadel_unit_status_breakpoint_line_small_amt: '1000000' } },
-            { id: 'particles', title: 'Particles', pak: 'particles.vpk' },
+            { id: 'particles', title: 'Particles', pak: 'particles.vpk', choice: [
+                { id: 'default', title: 'Reduced', default: true },
+                { id: 'stock', title: 'Stock tracers', pak: 'particlepruning_stocktracers.vpk' },
+            ] },
+            { id: 'lowdetailmap', title: 'Low Detail Map', pak: 'lowdetailmap.vpk' },
         ],
     };
     return { vpks, blobs, data };

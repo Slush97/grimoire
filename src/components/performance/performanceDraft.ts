@@ -1,13 +1,13 @@
 import type { AppSettings } from '../../types/mod';
 import type {
-  CompLockInstalled, CompLockPreview, CompLockSafetyReview, CompLockSelection, PerformanceConfigStatus, PerformanceConvarPins, PerformanceLayer,
+  CompLockInstalled, CompLockPreview, CompLockSafetyReview, CompLockSelection, PerformanceConfigStatus, PerformanceConvarPins,
   PerformancePlanRequest, PerformancePresetSummary, PerformanceSetupImport,
 } from '../../types/electron';
 import { savedOptIns, savedVersion, savedVideoVariant } from '../../lib/performanceSelection';
 
 export type EngineChoice = PerformancePlanRequest & { presetId: string; version: string; optIns: string[] };
 export type ModuleEdits = Record<string, CompLockSelection | null>;
-export type StartingPoint = 'guided' | 'community' | 'custom';
+export type PresetView = 'featured' | 'community' | 'custom';
 
 export function requiresConsent(item: CompLockSafetyReview) {
   return !item.trusted && item.report.verdict === 'requires-trust';
@@ -25,22 +25,12 @@ export function approvedFiles(preview: CompLockPreview, approved: Set<string>) {
   return [...required].every(id => approved.has(id)) ? [...required] : null;
 }
 
-export const goals = {
-  smoother: { preset: 'grimoire-clean', off: ['shadows-fog', 'textures-memory', 'draw-distance', 'visibility-camera', 'experimental'], module: 'soundcap' },
-  higher: { preset: 'grimoire-clean', off: ['experimental'], module: 'ragdolls' },
-  clearer: { preset: 'optilock-fps', off: ['draw-distance', 'textures-memory', 'experimental'], module: 'particles' },
-  maximum: { preset: 'boot-max-fps', off: ['experimental'], module: 'particles' },
-} as const;
-export type Goal = keyof typeof goals;
-
-export function selectedGoal(choice: EngineChoice): Goal | undefined {
-  const disabled = Object.keys(choice.layers ?? {}).filter(key => choice.layers?.[key as PerformanceLayer] === false);
-  if (!disabled.length && choice.presetId === goals.higher.preset) return 'higher';
-  return (Object.keys(goals) as Goal[]).find(key => {
-    const { preset, off } = goals[key];
-    return choice.presetId === preset && disabled.length === off.length && off.every(layer => disabled.includes(layer));
-  });
-}
+export const featuredPresets = [
+  { id: 'grimoire-clean', label: 'performance.preset.recommended', tier: 'balanced', strength: 2 },
+  { id: 'sqooky-default', label: 'performance.preset.popular', tier: 'balanced', strength: 2 },
+  { id: 'optilock-fps', label: 'performance.preset.tier.competitive', tier: 'competitive', strength: 3 },
+  { id: 'boot-max-fps', label: 'performance.preset.tier.maximum', tier: 'max', strength: 4 },
+] as const;
 
 export function choosePreset(preset: PerformancePresetSummary, settings: AppSettings | null,
   status: PerformanceConfigStatus | null, version?: string): EngineChoice {
@@ -58,15 +48,6 @@ export function choosePreset(preset: PerformancePresetSummary, settings: AppSett
     layers: installed ? status.policy?.layers ?? {} : {},
     allowedKeys: installed ? status.policy?.allowedKeys ?? [] : [],
     replaceLayers: true,
-  };
-}
-
-export function guidedChoice(goal: Goal, choice: EngineChoice): EngineChoice {
-  const layers: Partial<Record<PerformanceLayer, boolean>> = {};
-  for (const layer of goals[goal].off) layers[layer] = false;
-  return {
-    ...choice, layers, optIns: [], allowedKeys: [], safetyShield: true, allowDisplayOverrides: false,
-    videoVariant: null,
   };
 }
 

@@ -391,6 +391,11 @@ export function getGameinfoPath(deadlockPath: string): string {
     return join(deadlockPath, 'game', 'citadel', 'gameinfo.gi');
 }
 
+/** Shared first-edit snapshot for search path repairs and performance changes. */
+export function gameinfoBackupPathFor(gameinfoPath: string): string {
+    return `${gameinfoPath}.grimoire-bak`;
+}
+
 /**
  * Get the citadel directory path
  */

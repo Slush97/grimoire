@@ -27,7 +27,7 @@ import { createHash } from 'crypto';
 import { existsSync, readFileSync, writeFileSync } from 'fs';
 import { dirname, join } from 'path';
 import { exactChoice } from '../../../src/lib/performanceSelection';
-import { getGameinfoPath } from './deadlock';
+import { gameinfoBackupPathFor, getGameinfoPath } from './deadlock';
 import { assertSteamIdle } from './gameBuild';
 import { applyVideo, getVideoPath, isVideoPath, revertVideo, videoApplied, type VideoState } from './performanceVideo';
 import type {
@@ -115,7 +115,6 @@ const MARKER = 'grimoire-perf';
 // parse; a missing commit reads as "cannot prove it matches".
 const BEGIN_RE =
     /Grimoire Performance Config BEGIN \(preset=([\w-]+) v(.+?)(?: @([0-9a-f]{6,40}))?\)/;
-const GAMEINFO_BACKUP_SUFFIX = '.grimoire-bak';
 // Applied-state sidecar, stored next to gameinfo.gi (game updates replace
 // gameinfo.gi but leave foreign files alone). Owned by the main process only,
 // so a renderer settings save can never clobber it. Its presence without the
@@ -173,10 +172,6 @@ function statePath(gameinfoPath: string): string {
     return join(dirname(gameinfoPath), STATE_FILENAME);
 }
 
-function backupPathFor(gameinfoPath: string): string {
-    return `${gameinfoPath}${GAMEINFO_BACKUP_SUFFIX}`;
-}
-
 function hasConVars(text: string): boolean {
     const normalized = text.includes('\r\n') ? text.split('\r\n').join('\n') : text;
     return findSectionByPath(normalized, ['ConVars']) !== null;
@@ -191,7 +186,7 @@ function hasConVars(text: string): boolean {
 function canRestoreBackup(gameinfoPath: string, content: string): boolean {
     if (hasConVars(content)) return false;
     try {
-        return hasConVars(readFileSync(backupPathFor(gameinfoPath), 'utf-8'));
+        return hasConVars(readFileSync(gameinfoBackupPathFor(gameinfoPath), 'utf-8'));
     } catch {
         return false; // no backup, or unreadable
     }
@@ -379,7 +374,7 @@ function unmarkedPerformanceStatus(
 ): PerformanceConfigStatus | null {
     let baseline: Map<string, string> | null = null;
     try {
-        const parsed = activeConvars(readFileSync(backupPathFor(gameinfoPath), 'utf-8'));
+        const parsed = activeConvars(readFileSync(gameinfoBackupPathFor(gameinfoPath), 'utf-8'));
         if (parsed.kind === 'ok') baseline = parsed.convars;
     } catch {
         // The recovery snapshot is best-effort, even on normal installations.
@@ -1059,7 +1054,7 @@ function writePrepared(
     const gameinfo = files[0];
     if (gameinfo.before && hasConVars(gameinfo.before)) {
         try {
-            writeFileSync(backupPathFor(gameinfo.path), withoutManagedEdits(gameinfo.before), { flag: 'wx' });
+            writeFileSync(gameinfoBackupPathFor(gameinfo.path), withoutManagedEdits(gameinfo.before), { flag: 'wx' });
         } catch { /* Shared, one-time pre-Grimoire recovery copy. */ }
     }
     const changeId = new PerformanceHistory(deadlockPath).record(files, {
@@ -1107,7 +1102,7 @@ export function prepareModulePerformance(deadlockPath: string, modules: Performa
     }, false, undefined, true);
     if (!('plan' in prepared)) throw new Error('COMPLOCK_CONFIG_INVALID');
     const history = new PerformanceHistory(deadlockPath);
-    const backup = backupPathFor(getGameinfoPath(deadlockPath));
+    const backup = gameinfoBackupPathFor(getGameinfoPath(deadlockPath));
     const before = prepared.files[0].before;
     return {
         preview: prepared.plan,
@@ -1427,7 +1422,7 @@ export function restorePerformanceConfigBackup(
 ): PerformanceConfigStatus {
     if (!deadlockPath) return status('error', 'Deadlock path not configured.');
     const gameinfoPath = getGameinfoPath(deadlockPath);
-    const backupPath = backupPathFor(gameinfoPath);
+    const backupPath = gameinfoBackupPathFor(gameinfoPath);
     if (!existsSync(backupPath)) {
         return status(
             'error',

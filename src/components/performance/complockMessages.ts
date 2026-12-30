@@ -54,7 +54,7 @@ const known = new Set(['hud', 'gameinfo', 'soundcap', 'particles', 'lowdetailmap
   'cloth', 'ragdolls', 'hpbars', 'hitsounds', 'ticklines']);
 
 export function componentName(t: TFunction, id: string, catalog?: CompLockCatalog | null, setup?: CompLockSetup | null) {
-  if (id === 'gameinfo') return t('performance.component.gameinfo');
+  if (id === 'gameinfo' || id === 'ragdolls') return t(`performance.component.${id}`);
   return catalog?.components.find(c => c.id === id)?.title ?? setup?.installed.find(c => c.componentId === id)?.name ??
     (known.has(id) ? t(`performance.component.${id}`) : id);
 }

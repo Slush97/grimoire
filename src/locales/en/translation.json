@@ -3907,8 +3907,8 @@
       },
       "riskyEngine": {
         "title": "Engine timing may be unstable",
-        "description": "This override can cause stutter or disrupt physics.",
-        "fix": "Restore the default value for the setting above.",
+        "description": "Timing overrides can cause stutter or disrupt physics.",
+        "fix": "Restore the listed settings to their default values.",
         "verify": "Restart Deadlock and check for stutter."
       },
       "shadowedModule": {
@@ -3937,7 +3937,7 @@
     "editor": {
       "chooseTitle": "Choose an editor application",
       "title": "Open gameinfo.gi with",
-      "description": "Pick the app for editing gameinfo.gi. Change it later under Custom.",
+      "description": "Choose an app for editing gameinfo.gi. Change it later under Custom layers.",
       "systemDefaultHint": "Whatever your OS opens text files with",
       "browse": "Browse for an application..."
     },
@@ -3952,7 +3952,8 @@
         "aggressive": "Aggressive",
         "maximum": "Maximum",
         "potato": "Potato",
-        "ultraPotato": "Ultra Potato"
+        "ultraPotato": "Ultra Potato",
+        "max": "Max"
       },
       "tierBlurb": {
         "clean": "Cuts shadows, fog and combat effects while keeping sharp textures, full draw distance and your display settings.",
@@ -3966,7 +3967,15 @@
         "ultraPotato": "Cuts detail further than Potato, especially in the Hideout."
       },
       "recommended": "Recommended",
-      "experimental": "Experimental"
+      "experimental": "Experimental",
+      "popular": "Popular",
+      "selected": "Selected",
+      "featured": {
+        "grimoire-clean": "Keeps textures sharp and cuts shadows and clutter.",
+        "sqooky-default": "Boosts FPS with little change to the visuals.",
+        "optilock-fps": "Cuts visual clutter for clearer fights.",
+        "boot-max-fps": "Max FPS with simpler lighting and shorter draw distance."
+      }
     },
     "optIn": {
       "title": "Gameplay settings from the author",
@@ -3990,15 +3999,15 @@
     },
     "trackLatest": {
       "label": "Check for updates",
-      "description": "Check the author's GitHub for new versions. Your current version stays installed until you review and accept an update."
+      "description": "Check the author's GitHub for new versions. Your current version stays installed until you review and accept an update.",
+      "toggle": "Track latest",
+      "hint": "Show known updates for community presets. You choose when to install them."
     },
     "review": {
       "title": "Review performance update",
       "summary": "{{from}} to {{to}} · +{{added}} added, {{changed}} changed, {{removed}} removed",
       "revision": "Revised version {{to}} · +{{added}} added, {{changed}} changed, {{removed}} removed",
-      "active_one": "Grimoire can tune {{count}} setting in your current config for this PC.",
-      "active_other": "Grimoire can tune {{count}} settings in your current config for this PC.",
-      "repair": "Review tuning",
+      "repair": "Review tuning for your current config",
       "apply": "Apply",
       "keep": "Keep current"
     },
@@ -4106,15 +4115,10 @@
       "sections": "Performance sections",
       "setup": "Setup",
       "complock": "CompLock",
-      "history": "Recovery",
-      "start": "Starting point",
-      "guided": "Guided",
-      "community": "Community",
-      "custom": "Custom",
+      "community": "Community presets",
+      "custom": "Custom layers",
       "active": "Active",
       "off": "Performance off",
-      "modules_one": "{{count}} CompLock module active",
-      "modules_other": "{{count}} CompLock modules active",
       "vram": "{{value}} GB",
       "refresh": "{{value}} Hz",
       "dx11": "DX11",
@@ -4122,11 +4126,11 @@
       "separator": " · ",
       "unknown": "Hardware details unavailable",
       "diagnose": "Check my setup",
-      "share": "Share / Import",
+      "share": "Share or import setup",
       "session": "How did your last session feel?",
       "keep": "Keep",
       "pending": "Pending changes",
-      "finishModules": "A preset update is available. Apply or discard your module changes before reviewing it.",
+      "finishModules": "A preset update is available. Apply or cancel your module changes before reviewing it.",
       "displayOverrides": "Display overrides",
       "disabledLayers_one": "{{count}} layer off",
       "disabledLayers_other": "{{count}} layers off",
@@ -4137,9 +4141,7 @@
       "gameplay_one": "{{count}} gameplay setting on",
       "gameplay_other": "{{count}} gameplay settings on",
       "gameplayOff": "Gameplay settings off",
-      "review": "Review",
-      "discard": "Discard",
-      "add": "Enable {{name}}",
+      "review": "Review details",
       "disable": "Disable {{name}}",
       "previewFailed": "Could not preview these settings. Check your Deadlock folder and try again.",
       "saveFailed": "The setup was applied, but Grimoire couldn't save your selection for next time.",
@@ -4155,36 +4157,12 @@
       "complockBlurb": "Choose your engine settings and field of view.",
       "openComplock": "Open in CompLock",
       "undone": "Undid the last change.",
-      "customSettings": "Custom settings",
-      "editing": "Editing: {{name}}"
-    },
-    "goals": {
-      "smoother": {
-        "title": "Smoother team fights",
-        "description": "Reduce ragdoll physics and audio work in busy fights. Keep the map looking the same."
-      },
-      "higher": {
-        "title": "Higher FPS",
-        "description": "Trim shadows, fog and effects. Keep textures sharp and distant objects visible."
-      },
-      "clearer": {
-        "title": "Clearer fights",
-        "description": "Cut visual clutter while keeping your camera, texture detail and draw distance."
-      },
-      "maximum": {
-        "title": "Maximum performance",
-        "description": "Simplify lighting and effects, and shorten draw distance for a higher frame rate."
-      },
-      "protected": "Display settings stay untouched. Settings are tuned for your PC before applying.",
-      "optional": "Add {{name}} from CompLock",
-      "soundcap": "Limit how often playing sounds update. This optional download leaves the image unchanged.",
-      "particles": "Reduce glows, smoke and sparks. Keep the original bullet tracers.",
-      "ragdolls": "Remove death animations driven by ragdoll physics.",
-      "selected": "Selected",
-      "active": "Active",
-      "max": "Max",
-      "ready": "Ready to apply {{goal}}",
-      "start": "Turn on {{goal}}"
+      "editing": "Editing {{name}}",
+      "tools": "Tools",
+      "fps": "FPS config",
+      "allPresets": "All presets & custom",
+      "turnOn": "Turn on {{name}}",
+      "protected": "Grimoire keeps your display settings and tunes the preset for your PC."
     },
     "layers": {
       "cpu-engine": "CPU & engine",
@@ -4217,8 +4195,7 @@
       "title": "PC tuning filter",
       "label": "Use exact author config",
       "description": "Skips PC filtering and applies the preset as written. You can Undo anytime.",
-      "on": "Auto-tuned",
-      "skipped": "Auto-tuned · {{count}} skipped",
+      "skipped": "{{count}} skipped",
       "off": "Exact author config",
       "count_one": "{{count}} setting skipped for your PC",
       "count_other": "{{count}} settings skipped for your PC",
@@ -4226,8 +4203,7 @@
       "other_other": "{{count}} settings for other OS/API ignored",
       "unchanged_one": "{{count}} other setting left unchanged",
       "unchanged_other": "{{count}} other settings left unchanged",
-      "scope": "Display settings stay as they are unless you choose to change them.",
-      "pending": "Auto-tuned ({{count}} skipped for your PC)"
+      "scope": "Display settings stay as they are unless you choose to change them."
     },
     "plan": {
       "title": "Review performance changes",
@@ -4256,7 +4232,6 @@
       "overridden": "Overrides {{source}}",
       "risky": "New or changed settings skipped for your PC",
       "applyExact": "Apply exact config",
-      "applyExactShort": "Apply exact",
       "applyTuned": "Apply auto-tuned",
       "settings_one": "{{count}} game setting",
       "settings_other": "{{count}} game settings"
@@ -4293,7 +4268,7 @@
         "video": "Set your preferred limit in Deadlock’s video settings.",
         "launchOptions": "In Steam, open Deadlock’s Properties and check Launch Options.",
         "autoexec": "Check the fps_max line in autoexec.cfg for a second limit.",
-        "gameinfo": "Check Custom for a pinned fps_max value in gameinfo.gi.",
+        "gameinfo": "Check Custom layers for a pinned fps_max value in gameinfo.gi.",
         "mods": "Review the engine settings paired with your installed modules."
       },
       "lightFix": "Sinner's Light Fix",
@@ -4301,7 +4276,8 @@
       "review-companion": "Find the light fix",
       "inspect-overlap": "Inspect overlap",
       "video": "In-game video settings",
-      "gameinfo": "Game settings"
+      "gameinfo": "Game settings",
+      "reviewSettings": "Review settings"
     },
     "share": {
       "title": "Share setup or import a code",
@@ -4351,7 +4327,7 @@
     "catalog": {
       "site": "deadlockconfig.com",
       "credits": "By {{names}}",
-      "search": "Performance mods, HUD++, Particle Pruning, HP bars, hitsounds, pack import and conflicts.",
+      "search": "Sound stack update cap, Particle Pruning, No Ragdolls, HUD++, HP Bars, Hit Sounds, pack import and conflicts.",
       "offline": "Offline · Last checked {{date}}",
       "checked": "Checked {{date}}",
       "refresh": "Refresh",
@@ -4369,11 +4345,13 @@
       "loading": "Loading the signed catalog…",
       "failed": "Could not refresh the signed catalog. Check your connection and try again.",
       "setupFailed": "Could not read the installed modules. Check your Deadlock folder.",
-      "help": "Click a module to preview it. Use the switches to choose modules, then click Apply.",
       "builder": "Open saved pack",
       "modules": "CompLock modules",
       "files": "Found CompLock files installed outside Grimoire. Manage them here to toggle or update them.",
-      "formats": "Import a .zip file or mods.txt"
+      "formats": "Install from a CompLock .zip file or mods.txt.",
+      "more": "Show all modules",
+      "all": "Show all ({{count}})",
+      "less": "Show fewer"
     },
     "component": {
       "hud": "HUD++",
@@ -4383,7 +4361,7 @@
       "lowdetailmap": "Low detail map",
       "brighterlighting": "Brighter lighting",
       "cloth": "No Cloth",
-      "ragdolls": "Ragdolls off",
+      "ragdolls": "No Ragdolls",
       "hpbars": "HP Bars",
       "hitsounds": "Hitsounds",
       "ticklines": "Health tick lines off"
@@ -4410,7 +4388,7 @@
       "changelog": "{{date}} · {{text}}",
       "paired": "Paired engine settings",
       "unsupported": "Not compatible with {{names}}.",
-      "builders": "Custom health bars and hit sounds",
+      "builders": "Custom builders",
       "bridgeOn": "Local builder connection allowed",
       "bridgeOff": "Local builder connection off",
       "hpbarsBuilder": "HP Bar Builder",
@@ -4637,7 +4615,7 @@
       "working": "Restore last working setup",
       "rollback": "Roll back last CompLock change",
       "rolledBack": "Restored the previous CompLock files.",
-      "useRollback": "This change includes CompLock files. Use the CompLock rollback in Recovery.",
+      "useRollback": "This change includes CompLock files. Open Tools and roll back the last CompLock change under Recovery.",
       "scope": "Restoring a preset keeps current mod files. A temporary launch keeps mods and their required settings.",
       "title": "Setup history",
       "empty": "Your approved changes will appear here.",
@@ -4685,6 +4663,14 @@
       "external": "Externally managed",
       "unavailable": "Variant unavailable",
       "incompatible": "Awaiting a compatible release"
+    },
+    "tools": {
+      "title": "Setup tools",
+      "check": "Check configs, launch options, autoexec.cfg and mod overlaps.",
+      "filter": "See skipped settings or switch to the exact author config.",
+      "share": "Copy or paste a portable GRIM-PERF-1: setup code.",
+      "import": "Import CompLock pack",
+      "external": "Manage the detected CompLock installation in Setup before importing a pack."
     }
   },
   "lockerOverrides": {

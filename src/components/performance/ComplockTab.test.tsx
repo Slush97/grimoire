@@ -6,17 +6,94 @@ import type { CompLockPreview } from '../../types/complock';
 import { useModUpdatesStore } from '../../stores/modUpdatesStore';
 import { useToastStore } from '../../stores/toastStore';
 import { batch, catalog, hudConflict, installed, plan, safety, setup, update } from './performanceFixtures';
-import { button, click, deferred, element, mockPerformance, mountAt, reviewApply, tab } from './performanceTestUtils';
+import { button, cancelDialog, click, deferred, element, mockPerformance, mountAt, openWorkbench, reviewApply, tab } from './performanceTestUtils';
 import BeforeAfterCompare from './BeforeAfterCompare';
 
 const route = '/settings/performance?tab=complock';
 const row = (id: string) => within(element(`[data-complock-module="${id}"]`));
 const select = (id: string) => click(row(id).getByRole('switch'));
-const importPack = () => click(/^Import pack/);
+const showAll = () => click(element('[data-complock-show-all]'));
+async function importPack() {
+  await showAll();
+  await click('Import pack');
+}
 let api: ReturnType<typeof mockPerformance>;
 beforeEach(() => { api = mockPerformance(); });
 
 describe('CompLock catalog', () => {
+  it('keeps only the four featured modules visible and reveals controls on demand', async () => {
+    await mountAt();
+    const ids = () => Array.from(document.querySelectorAll<HTMLElement>('[data-complock-module]'), item => item.dataset.complockModule);
+    expect(ids()).toEqual(['soundcap', 'particles', 'ragdolls', 'hud']);
+    expect(screen.queryByRole('combobox')).toBeNull();
+    expect(screen.queryByText('Import pack')).toBeNull();
+    expect(screen.queryByText('Custom builders')).toBeNull();
+    await select('particles');
+    expect(row('particles').getByRole('combobox').title).toBe('Default tracers and hit effects');
+    await select('particles');
+    expect(screen.queryByRole('combobox')).toBeNull();
+    await click('Inspect HUD++');
+    expect(row('hud').getByRole('combobox')).toBeTruthy();
+    expect(row('hud').getByText('Helps CPU FPS')).toBeTruthy();
+    expect(row('hud').getByRole<HTMLInputElement>('switch').checked).toBe(false);
+    await click('Inspect HUD++');
+    expect(screen.queryByRole('combobox')).toBeNull();
+    await click('Show all (10)');
+    expect(ids()).toHaveLength(10);
+    expect(button('Import pack')).toBeTruthy();
+    expect(screen.getByText('Custom builders')).toBeTruthy();
+    await select('cloth');
+    await click('Show fewer');
+    expect(ids()).toEqual(['soundcap', 'particles', 'ragdolls', 'hud', 'cloth']);
+    expect(row('cloth').getByRole<HTMLInputElement>('switch').checked).toBe(true);
+    await select('cloth');
+    expect(ids()).toHaveLength(4);
+    expect(api.commitComplockPlan).not.toHaveBeenCalled();
+  });
+
+  it('retains installed, disabled, paused, external and unavailable modules in the compact list', async () => {
+    api.getComplockSetup.mockResolvedValue(setup({ installed: [
+      installed({ componentId: 'cloth', modId: 'cloth', name: 'No Cloth' }),
+      installed({ componentId: 'hpbars', modId: 'bars', name: 'HP Bars', enabled: false, wantedEnabled: false, pauseState: 'disabled' }),
+      installed({ componentId: 'lowdetailmap', modId: 'map', name: 'Low Detail Map', enabled: false, pauseState: 'paused-patch' }),
+      installed({ componentId: 'gameinfo', modId: undefined, name: 'CompLock engine config', detected: 'published' }),
+      installed({ componentId: 'retired', name: 'Legacy component', modId: 'retired' }),
+    ] }));
+    await mountAt();
+    expect(row('cloth').getByText('Already installed')).toBeTruthy();
+    expect(row('hpbars').getByText('Disabled')).toBeTruthy();
+    expect(row('lowdetailmap').getByText('Paused after game patch')).toBeTruthy();
+    expect(row('gameinfo').getByRole('button', { name: 'Manage' })).toBeTruthy();
+    expect(row('retired').getByText('Legacy component')).toBeTruthy();
+    expect(document.querySelector('[data-complock-module="hitsounds"]')).toBeNull();
+  });
+
+  it('waits for catalog layout before scrolling a legacy section link and keeps local modules visible while loading', async () => {
+    const pending = deferred<typeof catalog>();
+    api.getComplockCatalog.mockReturnValueOnce(pending.promise);
+    api.getComplockSetup.mockResolvedValue(setup({ installed: [installed()] }));
+    await mountAt(route);
+    expect(row('particles').getByText('Particle Pruning')).toBeTruthy();
+    const section = element('#settings-performance-complock');
+    section.scrollIntoView = vi.fn();
+    await act(async () => pending.resolve(catalog));
+    expect(section.scrollIntoView).toHaveBeenCalledExactlyOnceWith({ block: 'start' });
+    expect(row('particles').getByRole('combobox')).toBeTruthy();
+    await click(element('[data-complock-refresh]'));
+    expect(section.scrollIntoView).toHaveBeenCalledOnce();
+  });
+
+  it.each(['particles', 'cloth'])('keeps the legacy %s link on Setup and focuses the expanded inspector', async id => {
+    await mountAt(route + '&module=' + id);
+    expect(element('#performance-section-tab-setup').getAttribute('aria-selected')).toBe('true');
+    expect(element('[data-complock-show-all]').getAttribute('aria-expanded')).toBe(String(id === 'cloth'));
+    const inspect = row(id).getByRole('button', { name: /^Inspect / });
+    expect(document.activeElement).toBe(inspect);
+    expect(inspect.getAttribute('aria-expanded')).toBe('true');
+    expect(row(id).getByRole<HTMLInputElement>('switch').checked).toBe(false);
+    expect(api.previewComplockInstall).not.toHaveBeenCalled();
+  });
+
   it('offers comparison on the preview, keeps inspection independent and stages via a named switch', async () => {
     await mountAt(route);
     const inspect = button('Inspect Particle Pruning');
@@ -47,6 +124,7 @@ describe('CompLock catalog', () => {
     const inspect = button('Inspect HUD++');
     expect(inspect.querySelector('img')?.getAttribute('src')).toBe('shared.webp');
     expect(within(inspect).queryByText('Compare')).toBeNull();
+    await select('hud');
     fireEvent.change(row('hud').getByRole('combobox'), { target: { value: 'small' } });
     const poster = inspect.querySelector('img')!;
     expect(poster.getAttribute('src')).toBe('hud.webp');
@@ -78,33 +156,34 @@ describe('CompLock catalog', () => {
       expect(row('particles').getByRole('combobox').title).toBe('Default tracers and hit effects');
       expect(row('particles').queryByText('Moderate patch sensitivity')).toBeTruthy();
       expect(row('hud').getByText('May pause after game updates')).toBeTruthy();
-      expect(row('hud').getByText('Helps CPU FPS')).toBeTruthy();
+      await showAll();
       expect(row('particles').getByText('Helps GPU FPS')).toBeTruthy();
       expect(row('gameinfo').getByText('CompLock engine config')).toBeTruthy();
-      expect(row('gameinfo').getByText('Auto-tuned for your PC')).toBeTruthy();
+      expect(row('gameinfo').queryByRole('combobox')).toBeNull();
       expect(row('gameinfo').queryByText('gameinfo.gi')).toBeNull();
       expect(row('gameinfo').queryByText('Low patch sensitivity')).toBeNull();
       await click('Inspect CompLock engine config');
+      expect(row('gameinfo').getByText('Auto-tuned for your PC')).toBeTruthy();
       expect(row('gameinfo').getByText('gameinfo.gi').tagName).toBe('CODE');
       expect(row('particles').queryByText('Moderate patch sensitivity')).toBeNull();
       expect(screen.getByText('By HoppCX, jcStani, and BreadRollius')).toBeTruthy();
     } finally { HTMLElement.prototype.scrollIntoView = original; }
   });
 
-  it('counts cached updates in Setup without contacting a publisher', async () => {
+  it('counts cached updates in the CompLock header without a second update check', async () => {
     api.getComplockSetup.mockResolvedValue(setup({ installed: [installed()], cachedUpdates: [update] }));
     await mountAt();
-    expect(element('#performance-section-tab-complock').textContent).toContain('1');
+    expect(element('[data-complock-updates]').textContent).toContain('1');
     expect(api.checkComplockUpdates).not.toHaveBeenCalled();
-    expect(api.getComplockCatalog).not.toHaveBeenCalled();
+    expect(api.getComplockCatalog).toHaveBeenCalledOnce();
   });
 
   it('loads offline provenance and refreshes on demand without changing installation state', async () => {
     await mountAt();
-    await tab('CompLock');
     expect(screen.getByText(/Offline · Last checked/).title).toBe('Revision 17');
     expect(screen.getByRole('heading', { name: 'CompLock' })).toBeTruthy();
-    expect(screen.getByText('By HoppCX and jcStani')).toBeTruthy();
+    expect(screen.getByText('By HoppCX, jcStani, and BreadRollius')).toBeTruthy();
+    await showAll();
     expect(row('particles').getByText(/BreadRollius/)).toBeTruthy();
     expect(row('cloth').getByText(/Disables cloth movement/)).toBeTruthy();
     expect(screen.getByRole('link', { name: 'deadlockconfig.com' }).getAttribute('href')).toMatch(/^https:\/\/deadlockconfig.com/);
@@ -127,25 +206,25 @@ describe('CompLock catalog', () => {
       expect(inspector.getByText(value)).toBeTruthy();
     }
     expect(inspector.getByRole('link', { name: 'Test methodology' }).getAttribute('href')).toMatch(/benchmarks/);
-    expect(screen.queryByText('Pending changes')).toBeNull();
+    expect(document.querySelector('[data-performance-pending]')).toBeNull();
     await select('particles');
     expect(inspector.getByRole('slider')).toBeTruthy();
     fireEvent.change(inspector.getByRole('combobox'), { target: { value: 'reduced' } });
-    await click('Review');
+    await click('Review details');
     expect(api.previewComplockInstall).toHaveBeenCalledWith({
       selections: [{ componentId: 'particles', variantId: 'reduced' }],
     });
     expect(within(screen.getByRole('dialog')).getByText('Reduced tracers')).toBeTruthy();
-    await click('Cancel');
+    await cancelDialog();
     expect(api.cancelComplockPlan).toHaveBeenCalledWith('reviewed-pack');
     expect(inspector.getByRole<HTMLInputElement>('switch').checked).toBe(true);
     await select('particles');
-    expect(screen.queryByText('Pending changes')).toBeNull();
+    expect(document.querySelector('[data-performance-pending]')).toBeNull();
   });
 
   it('opens the signed config from Community and preserves the literal stock FOV option', async () => {
     await mountAt();
-    await tab('Community');
+    await openWorkbench('Community presets');
     await click(element('[data-preset="complock"]'));
     const fov = screen.getByRole<HTMLSelectElement>('combobox', { name: 'Field of view' });
     expect(fov.value).toBe('0');
@@ -154,7 +233,7 @@ describe('CompLock catalog', () => {
     fireEvent.change(fov, { target: { value: '2.35' } });
     expect(fov.value).toBe('2.35');
     fireEvent.change(fov, { target: { value: '0' } });
-    await click('Review');
+    await click('Review details');
     expect(api.previewComplockInstall).toHaveBeenCalledWith({
       selections: [{ componentId: 'gameinfo', variantId: 'stock', fov: '0' }],
     });
@@ -191,12 +270,15 @@ describe('CompLock catalog', () => {
     expect(row('particles').getByText('Already installed')).toBeTruthy();
     expect(row('particles').getByText('Update available')).toBeTruthy();
     await select('particles');
-    await click('Review');
+    await click('Review details');
     expect(api.previewComplockInstall).toHaveBeenCalledWith({ selections: [], disable: ['particles'] });
-    await click('Cancel');
+    await cancelDialog();
     act(() => useModUpdatesStore.setState(s => ({ state: { ...s.state, updatingComplockIds: ['particles'] } })));
+    expect(row('particles').queryByRole('combobox')).toBeNull();
+    expect(button('1 CompLock update available').disabled).toBe(true);
+    await click('Inspect Particle Pruning');
     expect(row('particles').getByRole<HTMLButtonElement>('button', { name: 'Review update' }).disabled).toBe(true);
-    expect(button('Review').disabled).toBe(true);
+    expect(button('Review details').disabled).toBe(true);
   });
 
   it('keeps an installed pinned variant selected while marking it as pinned', async () => {
@@ -283,7 +365,7 @@ describe('CompLock review and ownership', () => {
     await click(element('[data-performance-apply]'));
     expect(api.commitComplockPlan).toHaveBeenCalledExactlyOnceWith('reviewed-pack', []);
     expect(screen.queryByRole('dialog')).toBeNull();
-    expect(screen.queryByText('Pending changes')).toBeNull();
+    expect(document.querySelector('[data-performance-pending]')).toBeNull();
     expect(element('[data-performance-undo]')).toBeTruthy();
     const toast = useToastStore.getState().toasts.at(-1);
     expect(toast?.actionLabel).toBe('Undo');
@@ -319,10 +401,9 @@ describe('CompLock review and ownership', () => {
     }));
     api.chooseComplockHud.mockResolvedValue(batch({ id: 'chosen-hud', safety: [safety], performance: plan() }));
     await mountAt();
-    await click(element('[data-goal="higher"]'));
-    await tab('CompLock');
+    await click(element('[data-preset="grimoire-clean"] input'));
     await select('hud');
-    await click('Review');
+    await click('Review details');
     await click('Switch to HUD++');
     await click(within(screen.getByRole('dialog')).getByRole('checkbox'));
     await click('Apply exact config');
@@ -362,7 +443,7 @@ describe('CompLock review and ownership', () => {
     if (conflict === 'component blocker') expect(api.cancelComplockPlan).toHaveBeenCalledWith('external');
     expect(api.commitComplockPlan).not.toHaveBeenCalled();
     expect(screen.getByText('Manage in Grimoire')).toBeTruthy();
-    await click('Cancel');
+    await cancelDialog();
     expect(element('[data-performance-pending]')).toBeTruthy();
     expect(row('particles').getByRole<HTMLInputElement>('switch').checked).toBe(true);
   });
@@ -385,7 +466,7 @@ describe('CompLock review and ownership', () => {
     expect(api.chooseComplockHud).toHaveBeenCalledWith('ownership', choice);
     expect(api.importComplockPackZip).toHaveBeenCalledOnce();
     expect(api.commitComplockPlan).not.toHaveBeenCalled();
-    await click('Cancel');
+    await cancelDialog();
     expect(api.cancelComplockPlan).toHaveBeenCalledWith('hud-choice');
   });
 
@@ -517,6 +598,8 @@ describe('CompLock review and ownership', () => {
     expect(row('particles').queryByText('Already installed')).toBeNull();
     expect(row('particles').queryByRole('switch')).toBeNull();
     expect(element('[data-complock-module="particles"]').className).not.toContain('border-accent');
+    expect(row('particles').queryByRole('combobox')).toBeNull();
+    await click('Inspect Particle Pruning');
     expect(row('particles').getByRole<HTMLSelectElement>('combobox').disabled).toBe(true);
     const manage = element('[data-complock-manage="particles"]');
     expect(manage.textContent).toBe('Manage');
@@ -524,7 +607,7 @@ describe('CompLock review and ownership', () => {
     expect(api.adoptComplockInstall).toHaveBeenCalledOnce();
     expect(within(screen.getByRole('dialog')).getByText('Manage in Grimoire')).toBeTruthy();
     expect(api.commitComplockPlan).not.toHaveBeenCalled();
-    await click('Cancel');
+    await cancelDialog();
     await click('Manage in Grimoire');
     expect(api.adoptComplockInstall).toHaveBeenCalledTimes(2);
     expect(within(screen.getByRole('dialog')).getByText('Manage in Grimoire')).toBeTruthy();
@@ -576,7 +659,7 @@ describe('CompLock review and ownership', () => {
     await mountAt(route);
     await select('particles');
     await tab('Setup');
-    await click(element('[data-goal="higher"]'));
+    await click(element('[data-preset="grimoire-clean"] input'));
     api.previewComplockInstall.mockRejectedValueOnce(new Error('COMPLOCK_EXTERNAL'));
     api.adoptComplockInstall.mockRejectedValueOnce(new Error('COMPLOCK_INVALID_EXTERNAL'));
     api.getComplockSetup.mockResolvedValue(setup({
@@ -628,7 +711,7 @@ describe('CompLock review and ownership', () => {
     expect(dialog.getByText('pak09_dir.vpk')).toBeTruthy();
     expect(dialog.getByText(modified ? 'Replace local file' : 'Update')).toBeTruthy();
     expect(api.commitComplockPlan).not.toHaveBeenCalled();
-    await click('Cancel');
+    await cancelDialog();
     expect(api.archiveExternalComplockLedger).not.toHaveBeenCalled();
     expect(api.commitComplockPlan).not.toHaveBeenCalled();
     expect(api.cancelComplockPlan).toHaveBeenCalledOnce();
@@ -663,13 +746,13 @@ describe('CompLock review and ownership', () => {
     api.commitComplockPlan.mockRejectedValueOnce(new Error('COMPLOCK_STALE'));
     await mountAt(route);
     await select('hud');
-    await click('Review');
+    await click('Review details');
     await click(within(screen.getByRole('dialog')).getByRole('checkbox'));
     await click(reviewApply());
     expect(api.previewComplockInstall).toHaveBeenCalledTimes(2);
     expect(reviewApply().disabled).toBe(true);
     expect(api.commitComplockPlan).toHaveBeenCalledOnce();
-    await click('Cancel');
+    await cancelDialog();
     expect(api.cancelComplockPlan).toHaveBeenLastCalledWith('fresh');
   });
 });

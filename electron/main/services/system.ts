@@ -1,6 +1,6 @@
 import { readFileSync, writeFileSync, existsSync, readdirSync, statSync, unlinkSync } from 'fs';
 import { join, extname } from 'path';
-import { getGameinfoPath, getDisabledPath, getCitadelPath, getGrimoirePath, getOverflowFolderNames, getModScanRootPaths, hasDeadworksContentRoot, DEADWORKS_SEARCH_PATH, PRIORITY_FOLDER_NAME } from './deadlock';
+import { gameinfoBackupPathFor, getGameinfoPath, getDisabledPath, getCitadelPath, getGrimoirePath, getOverflowFolderNames, getModScanRootPaths, hasDeadworksContentRoot, DEADWORKS_SEARCH_PATH, PRIORITY_FOLDER_NAME } from './deadlock';
 import { ensureReplayFolderLink } from './replayFolder';
 import {
     buildSearchPathsBlock,
@@ -39,15 +39,11 @@ function findGameinfoCandidates(deadlockPath: string): string[] {
     }
 }
 
-// Suffix for the one-time backup Grimoire takes before its first edit to
-// gameinfo.gi, so a bad patch is recoverable without verifying/reinstalling.
-const GAMEINFO_BACKUP_SUFFIX = '.grimoire-bak';
-
 // Preserve the first version we touch. Never overwrites an existing backup so the
 // oldest (closest-to-original) copy is kept. Best-effort: a failed backup must
 // not block the repair itself.
 function backupGameinfoOnce(gameinfoPath: string, original: string): void {
-    const backupPath = `${gameinfoPath}${GAMEINFO_BACKUP_SUFFIX}`;
+    const backupPath = gameinfoBackupPathFor(gameinfoPath);
     if (existsSync(backupPath)) return;
     try {
         writeFileSync(backupPath, original, 'utf-8');

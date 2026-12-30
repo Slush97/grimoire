@@ -20,10 +20,9 @@ interface Props {
   disabled: boolean;
   draft: boolean;
   onChange: (choice: EngineChoice) => void;
-  onLaunch: () => void;
 }
 
-export default function CustomLayers({ choice, preview, status, release, draft, disabled, onChange, onLaunch }: Props) {
+export default function CustomLayers({ choice, preview, status, release, draft, disabled, onChange }: Props) {
   const { t } = useTranslation();
   const [picker, setPicker] = useState(false);
   const [openError, setOpenError] = useState(false);
@@ -96,9 +95,8 @@ export default function CustomLayers({ choice, preview, status, release, draft, 
             pinnedUpdates: { ...choice.pinnedUpdates, [key]: { ...choice.pinnedUpdates?.[key], ...change } },
           })} />
       </div>
-      <div className="flex flex-wrap gap-2">
-        <Button size="sm" variant="secondary" onClick={onLaunch} disabled={disabled}>{t('performance.hub.launch')}</Button>
-        {status.state === 'applied' && <>
+      {status.state === 'applied' && (
+        <div className="flex flex-wrap gap-2">
           <Button size="sm" variant="ghost" disabled={disabled}
             onClick={() => settings?.externalEditorPath === undefined ? setPicker(true) : void openFile()}>
             {t('performance.editFile')}
@@ -112,8 +110,8 @@ export default function CustomLayers({ choice, preview, status, release, draft, 
             onClick={() => onChange({ ...choice, resetOverrides: true })}>
             {t('performance.resetOverrides', { count: status.overrideCount })}
           </Button>}
-        </>}
-      </div>
+        </div>
+      )}
       {openError && <p role="alert" className="text-xs text-state-danger">{t('performance.error.editor')}</p>}
       {picker && <EditorPickerModal onClose={() => setPicker(false)} onChoose={path => void openFile(path)} />}
     </div>

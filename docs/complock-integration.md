@@ -38,15 +38,17 @@ The existing `getGameinfoStatus()` result also carries optional `patchGuard`. `M
 
 ## Performance Hub
 
-Open `#/settings/performance` for Setup. The `?tab=complock` and `?tab=history` queries select the other sections. Adding `&module=particles` to the CompLock query opens the inspector and moves keyboard focus there. Inspection leaves the installation checkbox unchanged. Installed and the post-patch banner use the same review dialogs as Settings.
+Open `#/settings/performance` for **Setup**. Pick an FPS preset and toggle CompLock modules on the same screen. **Show all** reveals the rest of the catalog, pack import and custom builders. Installed, detected, paused and edited modules stay visible when the list collapses. An off module shows its variant picker when you inspect it or turn it on.
 
-A local setup read includes `cachedUpdates` from the last verified catalog. Match both component and variant and honor the current pin and custom-file flags. Setup and History work offline.
+`?tab=complock` scrolls to CompLock on Setup. Adding `&module=particles` opens the inspector and moves keyboard focus there. A link to a non-featured module expands the full catalog. Inspection leaves the installation switch unchanged. Installed and the post-patch banner use the same review dialogs as Settings.
 
-**Review** opens the full diff. **Apply** and switching Performance on request a fresh preview and commit immediately when ready. Blockers, HUD ownership, file adoption and unapproved scripts open the relevant dialog. The exact config shortcut takes a new preview and checks any script approval against the resulting fingerprints.
+`?tab=history` opens **Tools** for diagnostics, PC tuning, setup codes, pack import, recovery, Patch Guard and setup history. A local setup read includes `cachedUpdates` from the last verified catalog. Match both component and variant and honor the current pin and custom-file flags. Tools can open without fetching the catalog.
+
+**Review details** opens the full diff. **Apply** and switching Performance on request a fresh preview and commit immediately when ready. Blockers, HUD ownership, file adoption and unapproved scripts open the relevant dialog. **Use exact author config** changes the draft. Applying it checks any script approval against the new fingerprints.
 
 ## Install and review
 
-1. Read `getComplockSetup()` locally. Fetch the catalog on a player action. Read setup again after that first fetch to recognize standalone files against the signed artifact list. Show `offline` and `checkedAt` when using cached results.
+1. Read `getComplockSetup()` locally. Opening Setup displays the CompLock catalog and requests it through the existing signed cache. Read setup again after that first fetch to recognize standalone files against the signed artifact list. Show `offline` and `checkedAt` when using cached results.
 2. Pass `{ selections: [{ componentId, variantId?, fov? }], disable?, performance?, hudOwnership? }` to preview an install. Selections describe only the components to add or change. `disable` lists managed IDs to turn off. An optional `performance` request stages the engine changes in the same transaction. Submit only the CompLock token for this combined review. Use the catalog's default variant when omitted. FOV is a string on `gameinfo`, with `"0"` for the stock position. The Pack Builder's link can also select the base modules. The picker accepts a ZIP or a standalone `mods.txt`. Cancel returns `null`. A ZIP must contain the exact signed artifacts it names.
 3. Only module edits require an ownership check. Engine presets, exact configs, reviews and custom layers work independently of the external installer. Use the adoption and recovery flow below when an installer file is present. Without a ledger, adoption can claim standalone copies that match the exact published bytes.
 4. Render `changes`, `compatibility`, `safety`, optional `performance` and `blockers`. A blocker prevents the whole commit. For `COMPLOCK_HUD_CHOICE`, call `chooseComplockHud(id, choice)` with `keep-existing` or `switch-to-complock`. This consumes the previous preview, preserves the original pack or adoption context and returns a fresh review. Start each review with no accepted fingerprints. Only an explicit switch displaces HUDs. `resolveHudOwnership('keep-existing')` disables the managed HUD and restores the saved mod combination at its original locations. Occupied slots, changed backups and Locker-owned HUDs require manual resolution. Base performance VPKs start at the lowest available mounted priority. If a skin would lose at the bottom of the last folder, preflight stops.
@@ -59,7 +61,7 @@ A local setup read includes `cachedUpdates` from the last verified catalog. Matc
 
 - **Ready** opens an adoption review. Current signed bytes stay in place. When a file matches the installer’s recorded hash, the review shows any update to the verified catalog revision. The installer hash alone never establishes publisher trust.
 - **Changed** offers **Review replacements** for recognized files. Pass the token as `replaceChangedToken` only for this choice. Show each affected filename and the signed revision. Apply still requires a separate commit and the usual script checks.
-- **Changed** or **unrecognized** offers **Reset & manage in Grimoire**. This calls `archiveExternalComplockLedger(token)` and refreshes setup. It archives only `addons/complock.json`, works offline and leaves all VPKs and engine settings untouched.
+- **Changed** or **unrecognized** offers **Reset & manage in Grimoire**. This calls `archiveExternalComplockLedger(token)` and refreshes setup. It archives only `addons/complock.json`, works offline and leaves all VPKs and engine settings untouched. With a verified catalog, standalone detection then finds matching published files even in renumbered slots or `.disabled`. Adoption preserves their enabled state.
 - **Empty** leaves module controls available immediately. Grimoire avoids reusing the old filenames until the player archives the leftover installer file.
 
 Adoption commits the selected modules and the ledger archive in one transaction. The first archive is `adopted.json` in the installation’s CompLock history directory. Later archives use a content digest to preserve previous backups.
@@ -70,7 +72,9 @@ CompLock's engine template is diffed against the stock fixture in main. Local se
 
 Use `PerformancePlanPreview.conflicts` to explain the winning source and value and each overridden source and value for an operation. A null value denotes removal. `sourceSummary` lists the applied and overridden operation IDs per source. Local pins win. M1's held-back and skipped rows remain separate.
 
-Pass each diagnostic's `reasonKey` to i18n. Its evidence names the affected settings and sources. The optional action opens a focused review. No diagnostic edits files. `GRIM-PERF-1:` codes carry portable choices and gameplay pins only. Review the recipient's `hardwareMismatches`, `existingHud`, `localPinsKept`, revision changes and module states. Share import is read-only and grants no commit token. Re-preview accepted choices through the local preset and module APIs. A modules-only draft leaves the local engine preset and pins in place.
+Pass each diagnostic's `reasonKey` to i18n. Its evidence names the affected settings and sources. Timing overrides share one finding with a row for each setting. The optional action opens a focused review. No diagnostic edits files.
+
+`GRIM-PERF-1:` codes carry portable choices and gameplay pins only. Review the recipient's `hardwareMismatches`, `existingHud`, `localPinsKept`, revision changes and module states. Share import is read-only and grants no commit token. Re-preview accepted choices through the local preset and module APIs. A modules-only draft leaves the local engine preset and pins in place.
 
 ## Updates and Patch Guard
 

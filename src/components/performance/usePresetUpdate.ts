@@ -20,12 +20,13 @@ export function usePresetUpdate(preset?: PerformancePresetSummary, status?: Perf
   const tracking = settings?.performanceTrackLatest !== false;
   const active = status?.state === 'applied' && status.appliedPresetId === id;
   const bundled = active && preset?.versions.some(item => item.version === status.appliedVersion);
-  const info = latest?.presetId === id ? latest : null;
+  const info = latest?.presetId === id && (tracking || explicit === id) ? latest : null;
   const candidate = info?.version && !info.matchesBundled ? info : null;
   const source = candidate ?? (bundled ? preset?.versions[0] : null);
   const changed = !!source && (status?.appliedVersion !== source.version ||
     (!!source.commit && !!status?.appliedRelease && source.commit !== status.appliedRelease.commit));
-  const available = !!preset && ((active && changed && (explicit === id || !hasPinnedVersion(settings, preset)))
+  const autoSuggest = preset && (!remote || tracking) && !hasPinnedVersion(settings, preset);
+  const available = !!preset && ((active && changed && (explicit === id || autoSuggest))
     || (!active && explicit === id && !!candidate));
 
   useEffect(() => {
@@ -64,5 +65,10 @@ export function usePresetUpdate(preset?: PerformancePresetSummary, status?: Perf
     } catch { showToast(t('performance.error.stale'), { tone: 'error' }); }
     finally { setBusy(false); }
   };
-  return { latest: info, available, busy, check, open, review, close: () => setReview(null) };
+  const setTracking = async (enabled: boolean) => {
+    if (!settings) return;
+    setExplicit(undefined);
+    await useAppStore.getState().saveSettings({ ...settings, performanceTrackLatest: enabled });
+  };
+  return { latest: info, available, busy, check, open, review, tracking, setTracking, close: () => setReview(null) };
 }

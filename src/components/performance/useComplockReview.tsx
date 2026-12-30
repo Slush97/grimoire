@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   adoptComplockInstall, archiveExternalComplockLedger, cancelComplockPlan, chooseComplockHud, commitComplockPlan, previewComplockUpdates,
-  rollbackComplockUpdate,
+  importComplockPackZip, rollbackComplockUpdate,
   updateAndRestorePatchPausedModules, updateComplockComponents,
 } from '../../lib/api';
 import { getInstallationScope } from '../../lib/appSettings';
@@ -250,5 +250,6 @@ export function useComplockReview(onChanged?: () => void, onRecovery?: () => voi
       onExact={exact && performance
         ? ids => void prepare(exact(performance, review.hud), true, undefined, ids) : undefined} />
   ));
-  return { busy, updating, dialog, updates, prepare, rollback, archiveLedger, recovery };
+  const importPack = () => prepare({ load: () => importComplockPackZip() });
+  return { busy, updating, dialog, updates, prepare, rollback, archiveLedger, recovery, importPack };
 }
