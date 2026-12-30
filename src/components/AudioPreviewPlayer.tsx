@@ -8,8 +8,8 @@ interface AudioPreviewPlayerProps {
     className?: string;
     compact?: boolean;
     /**
-     * `default` — standalone pill with its own background, padding, and border radius.
-     * `inline`  — no background/padding, for embedding inside a pre-styled container
+     * `default` is a standalone pill with its own background, padding, and border radius.
+     * `inline` has no background or padding for use in a pre-styled container
      *             (lets the parent own the surface styling without `!important` hacks).
      */
     variant?: 'default' | 'inline';

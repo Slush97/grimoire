@@ -91,9 +91,9 @@ interface TagProps {
     children: ReactNode;
     tone?: TagTone;
     /**
-     * `overlay` — sits on top of imagery/thumbnails. Fully opaque saturated
+     * `overlay` sits on top of imagery/thumbnails. Fully opaque saturated
      *             background so it reads over any underlying art.
-     * `inline`  — sits inside a card against its own surface. Uses a muted
+     * `inline` sits inside a card against its own surface. Uses a muted
      *             tinted bg with the tone's color as text.
      */
     variant?: 'overlay' | 'inline';
@@ -350,7 +350,7 @@ export function ToggleIndicator({ checked, disabled, className = '' }: ToggleInd
             } ${disabled ? 'opacity-60' : ''} ${className}`}
         >
             <span
-                className={`absolute left-0.5 h-5 w-5 rounded-full bg-zinc-300 shadow-[0_1px_2px_rgba(0,0,0,0.35)] ring-1 transition-transform duration-150 ease-out motion-reduce:transition-none ${
+                className={`absolute left-0.5 h-5 w-5 rounded-full bg-text-primary/85 shadow-[0_1px_2px_rgba(0,0,0,0.35)] ring-1 transition-transform duration-150 ease-out motion-reduce:transition-none ${
                     checked ? 'translate-x-5' : 'translate-x-0'
                 } ${checked ? 'ring-accent/45' : 'ring-hl/35'}`}
             />

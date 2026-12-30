@@ -598,23 +598,23 @@ function ModDetailsModal({
     switch (category.toLowerCase()) {
       case 'feature':
       case 'addition':
-        return 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30';
+        return 'bg-state-success/15 text-state-success border-state-success/30';
       case 'bugfix':
-        return 'bg-rose-500/15 text-rose-300 border-rose-500/30';
+        return 'bg-state-danger/15 text-state-danger border-state-danger/30';
       case 'improvement':
       case 'optimization':
       case 'overhaul':
       case 'rewrite':
-        return 'bg-sky-500/15 text-sky-300 border-sky-500/30';
+        return 'bg-state-info/15 text-state-info border-state-info/30';
       case 'adjustment':
       case 'tweak':
       case 'amendment':
       case 'refactor':
-        return 'bg-amber-500/15 text-amber-300 border-amber-500/30';
+        return 'bg-state-warning/15 text-state-warning border-state-warning/30';
       case 'removal':
-        return 'bg-zinc-500/15 text-zinc-300 border-zinc-500/40';
+        return 'bg-hl/5 text-text-secondary border-hl/15';
       case 'suggestion':
-        return 'bg-violet-500/15 text-violet-300 border-violet-500/30';
+        return 'bg-hl/10 text-text-primary border-hl/30';
       default:
         return 'bg-bg-secondary text-text-secondary border-border';
     }
@@ -696,7 +696,7 @@ function ModDetailsModal({
           isUpdate
             ? 'border-state-update/40 bg-state-update/5'
             : isActive
-              ? 'border-green-500/50 bg-green-500/10'
+              ? 'border-state-success/50 bg-state-success/10'
               : isInstalled
                 ? 'border-state-info/30 bg-state-info/5'
                 : archived
@@ -708,7 +708,7 @@ function ModDetailsModal({
           isUpdate
             ? 'bg-state-update/15 text-state-update'
             : isActive
-              ? 'bg-green-500/20 text-green-400'
+              ? 'bg-state-success/20 text-state-success'
               : isInstalled
                 ? 'bg-state-info/15 text-state-info'
                 : archived
@@ -1097,7 +1097,7 @@ function ModDetailsModal({
                 </span>
               )}
               {installed && !updateAvailable && (
-                <span className="inline-flex items-center gap-1 rounded-full bg-green-500/15 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-green-400 border border-green-500/40">
+                <span className="inline-flex items-center gap-1 rounded-full bg-state-success/15 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-state-success border border-state-success/40">
                   <CheckCircle2 className="w-2.5 h-2.5" />
                   {t('modDetails.status.installed')}
                 </span>
@@ -1142,7 +1142,7 @@ function ModDetailsModal({
                 </button>
               )}
               {outdated && (
-                <span className="inline-flex items-center gap-1 rounded-full bg-yellow-500/15 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-yellow-400 border border-yellow-500/40">
+                <span className="inline-flex items-center gap-1 rounded-full bg-state-warning/15 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-state-warning border border-state-warning/40">
                   <AlertTriangle className="w-2.5 h-2.5" />
                   {t('modDetails.status.outdated')}
                 </span>
@@ -1200,14 +1200,14 @@ function ModDetailsModal({
                 )}
                 {showModified && (
                   <span
-                    className={`flex items-center gap-1 ${outdated ? 'text-yellow-400' : ''}`}
+                    className={`flex items-center gap-1 ${outdated ? 'text-state-warning' : ''}`}
                     title={outdated
                       ? t('modDetails.meta.lastUpdatedOutdated', { date: modifiedStr })
                       : t('browse.card.lastUpdated', { date: modifiedStr })}
                   >
                     <RefreshCw className="w-3 h-3" />
-                    <span className={outdated ? 'text-yellow-300/80' : 'text-text-tertiary'}>{t('profiles.updated')}</span>
-                    <span className={outdated ? 'text-yellow-300' : 'text-text-primary'}>{modifiedStr}</span>
+                    <span className={outdated ? 'text-state-warning/80' : 'text-text-tertiary'}>{t('profiles.updated')}</span>
+                    <span className={outdated ? 'text-state-warning' : 'text-text-primary'}>{modifiedStr}</span>
                   </span>
                 )}
                 {totalDownloads > 0 && (
@@ -1330,7 +1330,7 @@ function ModDetailsModal({
         {removal && <RemovedNotice removal={removal} />}
 
         {offline && (
-          <div className="flex items-center gap-2 border-b border-amber-500/20 bg-amber-500/10 px-5 py-2 text-xs text-amber-300">
+          <div className="flex items-center gap-2 border-b border-state-warning/20 bg-state-warning/10 px-5 py-2 text-xs text-state-warning">
             <CloudOff className="h-3.5 w-3.5 flex-shrink-0" />
             {t('modDetails.offlineNotice')}
           </div>
@@ -1549,8 +1549,8 @@ function ModDetailsModal({
               )}
 
               {outdated && (
-                <div className="flex items-start gap-2 rounded-lg border border-yellow-500/30 bg-yellow-500/10 px-3 py-2.5 text-yellow-200 text-xs">
-                  <AlertTriangle className="w-4 h-4 text-yellow-400 flex-shrink-0 mt-0.5" />
+                <div className="flex items-start gap-2 rounded-lg border border-state-warning/30 bg-state-warning/10 px-3 py-2.5 text-state-warning text-xs">
+                  <AlertTriangle className="w-4 h-4 text-state-warning flex-shrink-0 mt-0.5" />
                   <span>{t('modDetails.outdatedWarning', { date: formatDate(dateModified!) })}</span>
                 </div>
               )}
@@ -1597,7 +1597,7 @@ function ModDetailsModal({
                         )}
                         {showModified && (
                           <span
-                            className={`flex items-center gap-1 ${outdated ? 'text-yellow-400' : ''}`}
+                            className={`flex items-center gap-1 ${outdated ? 'text-state-warning' : ''}`}
                             title={t('browse.card.lastUpdated', { date: modifiedStr })}
                           >
                             <RefreshCw className="h-3 w-3" />

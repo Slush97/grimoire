@@ -2,7 +2,7 @@
 // (base, hover) hex values applied to --color-accent and --color-accent-hover
 // at runtime, so the whole UI re-themes without a reload.
 //
-// The default `Ember` is the original orange the app shipped with — picked as
+// The default `Ember` is the original orange the app shipped with, picked as
 // the base so changing accents feels additive, not lossy.
 
 import type { SwatchRules } from './customSwatches';

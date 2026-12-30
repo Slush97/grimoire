@@ -10,8 +10,8 @@ import Tx from '../translation/Tx';
 const TONE_CLASSES: Record<Toast['tone'], string> = {
   info: 'border-border bg-bg-secondary text-text-primary',
   success: 'border-state-success/40 bg-state-success/10 text-state-success',
-  warning: 'border-yellow-500/40 bg-yellow-500/15 text-yellow-200',
-  error: 'border-red-500/40 bg-red-500/10 text-red-300',
+  warning: 'border-state-warning/40 bg-state-warning/15 text-state-warning',
+  error: 'border-state-danger/40 bg-state-danger/10 text-state-danger',
 };
 
 const EXIT_MS = 200;

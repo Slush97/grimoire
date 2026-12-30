@@ -169,14 +169,14 @@ export default function UpdatesSection() {
                 </span>
               )}
               {updateStatus?.downloaded && (
-                <span className="text-xs text-green-400 inline-flex items-center gap-1">
+                <span className="text-xs text-state-success inline-flex items-center gap-1">
                   <Sparkles className="w-3 h-3" />
                   <ReleaseVersionLink version={updateStatus.updateInfo?.version} />{' '}
                   <Tx k="settings.updates.readyToInstall" fallback="ready to install" />
                 </span>
               )}
               {upToDate && !updateStatus?.available && !updateStatus?.checking && (
-                <span className="text-xs text-green-400">
+                <span className="text-xs text-state-success">
                   <Tx k="settings.updates.upToDate" fallback="✓ You're up to date!" />
                 </span>
               )}

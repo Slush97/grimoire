@@ -29,7 +29,7 @@ import { formatRelativeDate } from '../../lib/dates';
 import type { PortableProfile } from '../../types/portableProfile';
 
 // Seed for instant render before the /v1/profiles/:id call completes. Matches
-// the list response shape — pass straight through from the Discover card.
+// the list response shape. Pass straight through from the Discover card.
 export type SocialProfileSeed = SocialListProfilesResponse['profiles'][number];
 
 interface SocialProfileHeaderProps {
@@ -46,7 +46,7 @@ interface SocialProfileHeaderProps {
   // Explicit "Sign in with Steam" click. Distinct from the implicit case
   // below so the parent can decide whether to start an OAuth flow.
   onSignInRequested?: () => void;
-  // The user clicked Like while signed-out — NOT an explicit sign-in request.
+  // Clicking Like while signed out leaves sign-in up to the user.
   // Use this to nudge a UI affordance (e.g. pulse the header sign-in button).
   onLikeWithoutSignIn?: () => void;
 }
@@ -98,7 +98,7 @@ export default memo(function SocialProfileHeader({
         if (!cancelled) setLoading(false);
       });
     return () => { cancelled = true; };
-    // onDetailReady deliberately omitted — parent should pass a stable ref;
+    // The parent passes a stable onDetailReady ref.
     // we only want this to fire when the profile id changes.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [profileId]);
@@ -166,7 +166,7 @@ export default memo(function SocialProfileHeader({
       {/* Body */}
       <div className="px-4 py-3 space-y-3 text-sm">
         {error && !view && (
-          <div className="bg-red-500/10 border border-red-500/30 rounded-md p-2.5 text-xs text-state-danger flex items-start gap-2">
+          <div className="bg-state-danger/10 border border-state-danger/30 rounded-md p-2.5 text-xs text-state-danger flex items-start gap-2">
             <AlertTriangle className="w-3.5 h-3.5 flex-shrink-0 mt-0.5" />
             <span>{error}</span>
           </div>
@@ -243,7 +243,7 @@ export default memo(function SocialProfileHeader({
             </div>
 
             {likeError && (
-              <div className="bg-red-500/10 border border-red-500/30 rounded-md p-2 text-xs text-state-danger flex items-start gap-2">
+              <div className="bg-state-danger/10 border border-state-danger/30 rounded-md p-2 text-xs text-state-danger flex items-start gap-2">
                 <AlertTriangle className="w-3.5 h-3.5 flex-shrink-0 mt-0.5" />
                 <span>{likeError}</span>
               </div>
@@ -291,7 +291,7 @@ export default memo(function SocialProfileHeader({
             )}
 
             {reported && (
-              <div className="bg-green-500/10 border border-green-500/30 rounded-md p-2 text-xs text-green-300 flex items-start gap-2">
+              <div className="bg-state-success/10 border border-state-success/30 rounded-md p-2 text-xs text-state-success flex items-start gap-2">
                 <CheckCircle2 className="w-3.5 h-3.5 flex-shrink-0 mt-0.5" />
                 <span>{t('social.header.reportSubmitted')}</span>
               </div>

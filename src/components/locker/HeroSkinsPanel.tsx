@@ -154,7 +154,7 @@ function groupVariants(mods: Mod[]): SkinGroup[] {
 
 interface HeroSkinsPanelProps {
   mods: Mod[];
-  /** Set the active group/skin for this hero. Cross-group exclusive — selecting
+  /** Set the active group/skin for this hero. Cross-group exclusive. Selecting
    *  one disables every other enabled mod for the hero. Used for single-variant
    *  groups and the group header. */
   onSelect: (modId: string) => Promise<boolean> | void;
@@ -805,7 +805,7 @@ function SkinGroupRow({
           <div className="font-medium truncate">{primary.name}</div>
           {isMulti ? (
             enabledCount === 0 ? (
-              // Action prompt — the card itself isn't clickable for
+              // Action prompt. The card itself isn't clickable for
               // multi-variant groups, so without this users see
               // "0/2 active" and have no idea what to do. The
               // chevron points at the pill row directly below.
@@ -929,7 +929,7 @@ export default function HeroSkinsPanel({
 
   // Per-card #N chip: the load-order position of each active skin. Mirrors the
   // SkinLoadOrderStrip (above the hero grid). The chip only shows when 2+
-  // skins are active — a single active skin has no meaningful order.
+  // skins are active. A single active skin has no meaningful order.
   const loadOrderByKey = useMemo(() => {
     const map = new Map<string, number>();
     const active = groups

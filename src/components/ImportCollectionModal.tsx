@@ -37,7 +37,7 @@ import {
   getPrimaryFile,
 } from '../types/gamebanana';
 
-// GameBanana game id for Deadlock — items in other games can't be installed.
+// GameBanana game id for Deadlock. Items in other games can't be installed.
 const DEADLOCK_GAME_ID = 20948;
 
 // Item types Grimoire can install. Matches Browse.tsx SECTION_WHITELIST.
@@ -176,7 +176,7 @@ export default function ImportCollectionModal({
   // choice rather than a saved setting.
   const [skipNsfw, setSkipNsfw] = useState(false);
   // We use a separate "submitting" flag rather than blocking on the
-  // submission loop — once items are in the main-process queue, the modal
+  // submission loop. Once items are in the main-process queue, the modal
   // stays interactive (cancel buttons, variant pickers for not-yet-queued
   // rows, etc.).
   const [submitting, setSubmitting] = useState(false);
@@ -261,7 +261,7 @@ export default function ImportCollectionModal({
             return r.status === 'queued' ? r : { ...r, status: 'queued' };
           }
           // If we previously marked it 'queued' or 'downloading' but it's
-          // gone from the main queue now, leave it alone — a complete/error
+          // gone from the main queue now, leave it alone. A complete/error
           // event will arrive (or already did) to set the terminal state.
           return r;
         })
@@ -491,7 +491,7 @@ export default function ImportCollectionModal({
 
       if (!mountedRef.current || loadTokenRef.current !== token) return;
       setRows(finalRows);
-      // Pre-select every installable, not-already-handled item — the obvious
+      // Pre-select every installable, not-already-handled item. The obvious
       // intent when opening a collection is to grab the bulk of it.
       setSelected(
         new Set(
@@ -1087,7 +1087,7 @@ export default function ImportCollectionModal({
                       ) : nsfwSkipped ? (
                         <span className="text-text-tertiary">{t('importCollection.skippedNsfw')}</span>
                       ) : row.status === 'installed' ? (
-                        <span className="text-green-400 inline-flex items-center gap-1.5 justify-end">
+                        <span className="text-state-success inline-flex items-center gap-1.5 justify-end">
                           <CheckCircle2 className="w-4 h-4" /> {t('nav.installed')}
                         </span>
                       ) : row.status === 'resolving' ? (
@@ -1242,7 +1242,7 @@ export default function ImportCollectionModal({
                   </span>
                 )}
                 {profileStatus.kind === 'created' && (
-                  <span className="text-green-400 inline-flex items-center gap-1.5 text-xs">
+                  <span className="text-state-success inline-flex items-center gap-1.5 text-xs">
                     <CheckCircle2 className="w-3.5 h-3.5" />
                     {t('importCollection.status.profileSaved')}
                   </span>

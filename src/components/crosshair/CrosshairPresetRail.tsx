@@ -161,7 +161,7 @@ export default function CrosshairPresetRail({
                   <button
                     type="button"
                     onClick={() => onDelete(preset.id)}
-                    className="pointer-events-auto cursor-pointer rounded-sm bg-red-500/20 p-1.5 text-state-danger transition-colors hover:bg-red-500/40"
+                    className="pointer-events-auto cursor-pointer rounded-sm bg-state-danger/20 p-1.5 text-state-danger transition-colors hover:bg-state-danger/40"
                     title={t('common.actions.delete')}
                     aria-label={t('common.actions.delete')}
                   >

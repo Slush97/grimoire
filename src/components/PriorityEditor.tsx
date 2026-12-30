@@ -242,7 +242,7 @@ function PriorityEditorInner({
             {t('installed.priorityEditor.lowerNumbersLoadFirst')}
           </span>
           {error && (
-            <span className="mt-1 block max-w-full truncate text-[10px] text-red-300" role="alert">
+            <span className="mt-1 block max-w-full truncate text-[10px] text-state-danger" role="alert">
               {error}
             </span>
           )}

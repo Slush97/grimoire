@@ -691,7 +691,7 @@ export default function Profiles() {
                       variant="ghost"
                       icon={Trash2}
                       onClick={() => setBulkDeleteSnapshotsOpen(true)}
-                      className="ml-auto text-state-danger hover:text-red-300"
+                      className="ml-auto text-state-danger hover:text-text-primary"
                       title={t('profiles.snapshots.deleteSelectedTitle', { count: selectedSnapshotIds.size })}
                     >
                       <Tx
@@ -835,7 +835,7 @@ export default function Profiles() {
                       onBlur={submitRename}
                       disabled={isRenaming}
                       aria-label={t('profiles.actions.renameProfile')}
-                      className="w-full px-2 py-1 bg-bg-tertiary border border-hl/10 rounded text-text-primary text-lg font-semibold font-reaver focus:outline-none focus:ring-2 focus:ring-accent"
+                      className="w-full px-2 py-1 bg-bg-tertiary border border-hl/10 rounded text-text-primary text-lg font-semibold font-reaver focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
                     />
                   ) : (
                     profile.name
@@ -904,7 +904,7 @@ export default function Profiles() {
                   {profile.autoexecCommands && profile.autoexecCommands.length > 0 && (
                     <div className="flex gap-2">
                       <div className="flex items-center gap-1.5 px-2 py-1 bg-hl/5 rounded-md text-xs text-text-secondary" title={t('profiles.autoexec.includesTitle')}>
-                        <Terminal className="w-3 h-3 text-blue-400" />
+                        <Terminal className="w-3 h-3 text-state-info" />
                         <span>
                           <Tx
                             k="profiles.autoexec.count"
@@ -1044,7 +1044,7 @@ export default function Profiles() {
                                       />
                                     </span>
                                   )}
-                                  {group.enabled && <Check className="w-3 h-3 text-green-400" />}
+                                  {group.enabled && <Check className="w-3 h-3 text-state-success" />}
                                 </div>
                               </div>
                             );

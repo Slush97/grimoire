@@ -72,8 +72,8 @@ export function LaunchButtonBackdrop({
       <span
         className={`absolute inset-0 ${
           warm
-            ? 'bg-gradient-to-r from-bg-primary/85 via-bg-primary/55 to-amber-950/25'
-            : 'bg-gradient-to-r from-bg-primary/82 via-bg-primary/50 to-emerald-950/20'
+            ? 'bg-gradient-to-r from-bg-primary/85 via-bg-primary/55 to-launch-vanilla/25'
+            : 'bg-gradient-to-r from-bg-primary/82 via-bg-primary/50 to-launch-modded/20'
         }`}
       />
       <span className="absolute inset-0 bg-black/20" />

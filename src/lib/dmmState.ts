@@ -1,5 +1,5 @@
 /**
- * Defensive parser for Deadlock Mod Manager's (DMM) `state.json` — its
+ * Defensive parser for Deadlock Mod Manager's (DMM) `state.json`, its
  * Tauri/zustand persisted store. We read it (never write it) to recover the
  * per-mod metadata that `.dmm.json` lacks: the GameBanana FILE id, the mod
  * name, the source filename, the thumbnail, and the profile name + per-profile

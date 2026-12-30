@@ -176,7 +176,7 @@ function readBrowseSidebarWidth(): number {
 // Persist filter UI inputs across page navigation. The store keeps these in
 // memory so visiting Installed and coming back doesn't blow away the user's
 // current search/filter context. Kept out of localStorage so a fresh launch
-// starts clean — sessions, not preferences.
+// starts clean.
 
 type CategoryOption = {
   id: number;
@@ -431,7 +431,7 @@ export default function Browse() {
   // fetchMods/searchLocal would target the same (page + filters), skip it.
   // Initialized from the session cache so hydrated state isn't re-fetched.
   // Value-based (not "skip first run" ref) so it survives React StrictMode's
-  // double effect run in dev — the second setup compares stamps and short-
+  // double effect run in dev. The second setup compares stamps and short-
   // circuits, instead of consuming a one-shot skip flag.
   const lastFetchedStampRef = useRef<string | null>(
     initialCache ? `${initialCache.page}|${browseUi.search}|${browseUi.sort}|${browseUi.selectedSections.slice().sort().join(',')}|${browseUi.categoryId}|${browseUi.heroCategoryId}|${heroMatchingMode}|${nsfw}|${browseUi.addedWithin}|${browseUi.addedFrom}|${browseUi.addedTo}|${browseUi.submitter?.id ?? ''}|${browseUi.hiddenCreatorOverrideId ?? ''}|${hiddenCreatorsStamp}` : null
@@ -445,13 +445,13 @@ export default function Browse() {
   // Cached scroll position waiting to be applied once the grid is mounted
   // and laid out. Cleared after restoration.
   const pendingScrollTopRef = useRef<number | null>(initialCache?.scrollTop ?? null);
-  // The outer scroll container — same element with `h-full overflow-y-auto`.
+  // The outer scroll container uses `h-full overflow-y-auto`.
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   // The virtualized grid's relative wrapper (the div sized to getTotalSize()).
   // Used by the scroll anchor below to translate scrollTop into item space.
   const gridWrapRef = useRef<HTMLDivElement | null>(null);
   // Live mirror of the scroll container's scrollTop. Updated from a scroll
-  // listener so the unmount cleanup has a valid value to persist — by the
+  // listener so the unmount cleanup has a valid value to persist. By the
   // time a useEffect cleanup runs, React has already detached
   // `scrollContainerRef.current`, so reading scrollTop from the DOM ref
   // there always returned 0 and the saved position was useless.
@@ -848,7 +848,7 @@ export default function Browse() {
   }, []);
 
   // Mirror scrollTop into a ref on every scroll. The unmount cleanup below
-  // runs as a passive effect — by then React has already nulled
+  // runs as a passive effect. By then React has already nulled
   // `scrollContainerRef.current`, so we can't read scrollTop off the DOM
   // there. The ref gives us the last-known value to persist instead.
   useEffect(() => {
@@ -901,13 +901,13 @@ export default function Browse() {
   useEffect(() => {
     return () => {
       const cachedMods = modsRef.current;
-      // Don't cache an empty state — would just bypass the next fetch
+      // Caching an empty state would bypass the next fetch
       // unhelpfully. Clear instead so the next mount starts fresh.
       if (cachedMods.length === 0 || !loadedSessionStampRef.current) {
         setBrowseSession(null);
         return;
       }
-      // Read scrollTop from the live mirror — `scrollContainerRef.current` is
+      // Read scrollTop from the live mirror. `scrollContainerRef.current` is
       // already null here (React detaches DOM refs before passive cleanups).
       const scrollTop = latestScrollTopRef.current;
       setBrowseSession({
@@ -1884,7 +1884,7 @@ export default function Browse() {
     for (const mod of installedMods) {
       if (typeof mod.gameBananaId !== 'number') continue;
       // If a user has multiple variants of the same GB mod installed, prefer
-      // the enabled one — that's the relevant state to show.
+      // the enabled one.
       const existing = map.get(`${mod.sourceSection ?? 'Mod'}:${mod.gameBananaId}`);
       if (!existing || (mod.enabled && !existing.enabled)) {
         map.set(`${mod.sourceSection ?? 'Mod'}:${mod.gameBananaId}`, { id: mod.id, enabled: mod.enabled });
@@ -1907,7 +1907,7 @@ export default function Browse() {
   }, [visibleMods]);
 
   // Per-file install map for the details modal. Lets a row that's installed
-  // but currently disabled surface an inline "Enable" pill — matches the
+  // but currently disabled surface an inline "Enable" pill matching the
   // affordance already on the tile card. If multiple local mods share a
   // file id (rare, e.g. dupe installs), prefer the enabled one as the
   // representative since that's the actionable state.
@@ -2384,7 +2384,7 @@ export default function Browse() {
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
                 placeholder={t('browse.search.placeholder')}
-                className="w-full h-10 bg-bg-secondary border border-border rounded-lg pl-3 pr-16 text-sm text-text-primary placeholder:text-text-secondary/50 focus:outline-none focus:ring-2 focus:ring-accent"
+                className="w-full h-10 bg-bg-secondary border border-border rounded-lg pl-3 pr-16 text-sm text-text-primary placeholder:text-text-secondary/50 focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
               />
               <div className="absolute right-1 top-1/2 -translate-y-1/2 flex items-center gap-0.5">
                 {/* Inline spinner while debouncing or refetching with stale results.

@@ -578,7 +578,7 @@
       "clearIgnoredTitle_other": "Rétablir {{count}} conflits ignorés ?",
       "disableMessage": "{{name}} sera désactivé et déplacé hors du dossier addons. Vous pourrez le réactiver depuis la page des mods installés.",
       "disableTitle": "Désactiver ce mod ?",
-      "ignoreAllHint": "Réversible — vous pourrez rétablir chaque conflit individuellement.",
+      "ignoreAllHint": "Vous pourrez rétablir chaque conflit individuellement.",
       "ignoreAllMessage": "Tous les conflits actuellement actifs seront déplacés vers la section \"Ignorés\" ci-dessous.",
       "ignoreAllTitle_one": "Ignorer {{count}} conflit ?",
       "ignoreAllTitle_other": "Ignorer {{count}} conflits ?"

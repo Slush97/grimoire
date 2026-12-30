@@ -1,6 +1,6 @@
 // Renderer-facing types for the Grimoire Social client surface. Wire-format
-// types (ProfileSummary, LikeResponse, etc.) come from @grimoire/social-types
-// — this file holds only the IPC-only shapes that don't cross the network.
+// types (ProfileSummary, LikeResponse, etc.) come from @grimoire/social-types.
+// This file holds the IPC-only shapes that stay local.
 
 import type { AuthProvider, UserPublic } from '@grimoire/social-types';
 

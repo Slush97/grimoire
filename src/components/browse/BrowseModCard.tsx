@@ -564,7 +564,7 @@ function ModCardCore({
         </div>
       )}
 
-      {/* State tag stack — top-left. Stacks NSFW / INSTALLED / OUTDATED so the
+      {/* State tag stack at the top left. Stacks NSFW / INSTALLED / OUTDATED so the
           card is decodable without relying on icon color alone. Skipped for
           sound+audio cards because those render the same tags inline above the
           title (the title moves to top:0 on that variant and the absolute
@@ -649,7 +649,7 @@ function ModCardCore({
         </div>
       )}
 
-      {/* Download / Enable button overlay — top right with backdrop */}
+      {/* Download / Enable button overlay at the top right with backdrop */}
       <div className="absolute top-2 right-2">
         {installed && installedDisabled && onEnable ? (
           // Mod just installed but still in the disabled folder. Surface an

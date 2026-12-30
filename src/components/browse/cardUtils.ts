@@ -4,7 +4,7 @@ import { resolveCategoryPath } from '../../lib/categoryPaths';
 import { heroNameForLabel, heroNamesInText } from '../../lib/heroNames';
 
 // Abbreviate counts (1234 -> 1.2k, 98765 -> 99k). Falsy/non-finite inputs
-// render as "0" — without this, undefined slips past every `<` check
+// render as "0". Without this, undefined slips past every `<` check
 // (NaN comparisons are always false) and falls through to the millions
 // branch, producing "NaNm" on mods with no recorded likes/views/downloads.
 export function formatCount(n: number | null | undefined): string {
