@@ -3,7 +3,7 @@
 // Regenerate with:  pnpm perf:presets
 // Pins and exclusions live in scripts/performance-presets.json.
 //
-// Each preset is a section/key diff of a pinned upstream gameinfo.gi
+// Community presets are section/key diffs of pinned upstream gameinfo.gi
 // against the stock baseline, so Grimoire can patch the user's existing
 // file in place instead of replacing it (which is how upstream ships).
 // That keeps Grimoire's SearchPaths block (mods, overflow folders,
@@ -14,10 +14,9 @@
 // individually controllable: creator visibility/camera values default on,
 // while developer/testing tools require explicit opt-in.
 //
-// Upstream licensing: the preset values below are derived from GPL-3.0
-// projects, credited per preset in `upstream`.
+// Clean FPS is defined locally. Community sources are credited per preset.
 
-import type { ConvarLayout, PresetGenClassification } from './performancePresetGen';
+import type { ConvarLayout, GenProblem, PresetGenClassification } from './performancePresetGen';
 
 /** One key edit inside a gameinfo.gi section. `remove: true` comments the
  *  existing line out (engine falls back to its built-in default), matching
@@ -42,7 +41,8 @@ export interface OptInControl {
 export type OptInGroup = 'visibility' | 'camera' | 'devtools';
 
 export type PresetTier =
-    'balanced'
+    'clean'
+    | 'balanced'
     | 'light'
     | 'preview'
     | 'aggressive'
@@ -67,8 +67,7 @@ export interface PresetUpstream {
      *  default first, each with every name it has had next to the config
      *  (current first). Absent when the only one is the sibling video.txt. */
     videoFiles?: ReadonlyArray<{ variant: string; files: string[] }>;
-    /** The author's video.txt is written whole, display settings and caps
-     *  included: their config only looks right with it pasted in as shipped. */
+    /** Keep authored render values as candidates. Display protection is separate. */
     verbatimVideo?: boolean;
     /** Human-facing upstream version (a git tag where one exists). */
     ref: string;
@@ -110,7 +109,7 @@ export interface PresetRelease {
     /** video.txt settings ([bare convar, value], written as `setting.<convar>`)
      *  from the video.txt upstream ships next to this release's gameinfo.gi
      *  (the default variant, for a preset that ships several). Empty when it
-     *  ships none. Display settings are already stripped. */
+     *  ships none. The planner protects display settings at write time. */
     video: ReadonlyArray<readonly [string, string]>;
     /** The other video.txt variants this release ships besides the default,
      *  each pinned by its own sha256. Absent when it ships one or none. */
@@ -138,6 +137,10 @@ export interface PerformancePresetFamily {
 /** One preset resolved at one release: the flat shape the patcher works
  *  with, so applying does not care that a version axis exists. */
 export interface PerformancePreset {
+    /** Unreviewed operations withheld by the runtime importer. */
+    tracked?: boolean;
+    trackedDate?: string;
+    withheld?: readonly GenProblem[];
     id: string;
     name: string;
     /** Upstream version with any leading 'v' stripped; goes in the file marker. */
@@ -191,6 +194,11 @@ export const CLASSIFICATION: PresetGenClassification = {
     excludePatterns: [
         '^(host_)?timescale$',
         '^sv_cheats$',
+    ],
+    riskPatterns: [
+        'thread|threadpool|async|worker|affinity|queued?(?:command|_?buffer)|cmd_?list',
+        '(?:^|_)(?:tick|subtick|timescale|timestep|simulate|simulation|prediction|interp|usercmd|tickpacket)',
+        '^engine_|^host_|^net_|^fs_|^sys_|frame_?sync|render_?ahead|preload|slow_?cpu',
     ],
     optInKeys: [
         { key: 'citadel_player_outline_enemies', group: 'visibility' },
@@ -270,10 +278,68 @@ export const CLASSIFICATION: PresetGenClassification = {
         '^knowndevice$',
         'gamma',
         '^mat_vsync$',
+        '^r_low_latency$',
         '^fps_max',
     ],
     videoMax: [
         { key: 'r_texture_stream_mip_bias', max: 4 },
+    ],
+};
+
+const GrimoireClean: PerformancePresetFamily = {
+    id: 'grimoire-clean',
+    name: 'Clean FPS',
+    tier: 'clean',
+    author: 'Grimoire',
+    upstream: {
+        repo: 'Slush97/grimoire',
+        url: 'https://github.com/Slush97/grimoire/blob/main/scripts/performance-presets.json',
+        path: 'scripts/performance-presets.json',
+        license: 'MIT',
+        credit: 'Grimoire',
+    },
+    releases: [
+        {
+            version: '1.0',
+            ref: '1.0',
+            refKind: 'prose',
+            commit: 'a8e8ba6bd6cdd7267d07721b5be7f05bbb048449',
+            date: '2026-12-30',
+            sha256: 'a8e8ba6bd6cdd7267d07721b5be7f05bbb048449a69ba6e82f55ee26759abcf1',
+            videoSha256: null,
+            sectionOps: [
+                { path: ['WorldRenderer'], key: 'GrassCastsShadows', value: '0' },
+                { path: ['SceneSystem'], key: 'CubemapFog', value: '0' },
+                { path: ['SceneSystem'], key: 'VolumetricFog', value: '0' },
+            ],
+            convars: [
+                ['r_citadel_shadow_quality', '0'],
+                ['lb_enable_shadow_casting', '0'],
+                ['lb_csm_draw_alpha_tested', '0'],
+                ['lb_csm_draw_translucent', '0'],
+                ['csm_max_num_cascades_override', '0'],
+                ['csm_viewmodel_shadows', 'false'],
+                ['r_citadel_fog_quality', '0'],
+                ['r_ssao', '0'],
+                ['r_citadel_ssao_quality', '0'],
+                ['r_effects_bloom', '0'],
+                ['r_post_bloom', '0'],
+                ['r_depth_of_field', '0'],
+                ['panorama_disable_blur', 'true'],
+                ['panorama_allow_transitions', 'false'],
+                ['cloth_sim_on_tick', '0'],
+                ['cl_ragdoll_limit', '1'],
+                ['sc_clutter_enable', 'false'],
+                ['r_citadel_disable_particle_lights', 'true'],
+                ['snd_steamaudio_max_occlusion_samples', '32'],
+                ['snd_boxverb_simd', 'false'],
+            ],
+            convarLayout: [
+            ],
+            optIn: [
+            ],
+            video: [],
+        },
     ],
 };
 
@@ -3100,7 +3166,6 @@ const SqookyTesting: PerformancePresetFamily = {
                 ['r_citadel_shadow_quality', '0'],
                 ['mat_viewportscale', '1.000000'],
                 ['useadvanced', '1'],
-                ['r_low_latency', '0'],
                 ['r_light_sensitivity_mode', 'true'],
                 ['r_citadel_fsr_rcas_sharpness', '0.250000'],
                 ['r_citadel_fsr2_sharpness', '0.500000'],
@@ -3748,7 +3813,6 @@ const SqookyTesting: PerformancePresetFamily = {
                 ['r_citadel_shadow_quality', '0'],
                 ['mat_viewportscale', '1.000000'],
                 ['useadvanced', '1'],
-                ['r_low_latency', '0'],
                 ['r_light_sensitivity_mode', 'true'],
                 ['r_citadel_fsr_rcas_sharpness', '0.250000'],
                 ['r_citadel_fsr2_sharpness', '0.500000'],
@@ -4396,7 +4460,6 @@ const SqookyTesting: PerformancePresetFamily = {
                 ['r_citadel_shadow_quality', '0'],
                 ['mat_viewportscale', '1.000000'],
                 ['useadvanced', '1'],
-                ['r_low_latency', '0'],
                 ['r_light_sensitivity_mode', 'true'],
                 ['r_citadel_fsr_rcas_sharpness', '0.250000'],
                 ['r_citadel_fsr2_sharpness', '0.500000'],
@@ -4720,7 +4783,6 @@ const BootMaxFps: PerformancePresetFamily = {
                 ['r_draw_particle_children_with_parents', '0'],
                 ['r_drawparticles', 'true'],
                 ['r_limit_particle_job_duration', '1'],
-                ['r_particle_batch_collections', 'true'],
                 ['r_particle_cables_cast_shadows', '0'],
                 ['r_particle_cables_render', 'false'],
                 ['r_particle_cables_render_meshlets', '0'],
@@ -5103,7 +5165,6 @@ const BootMaxFps: PerformancePresetFamily = {
                 {"key":"r_draw_particle_children_with_parents","inline":"I believe this handles the drawing of little visual flourish particles. [def: \"-1\"]"},
                 {"key":"r_drawparticles","inline":"default: true - might change to false again"},
                 {"key":"r_limit_particle_job_duration","inline":"Seems to help with particle clutter, although I am not sure.             [def: \"false\"]"},
-                {"key":"r_particle_batch_collections","inline":"Batches collections of particles, typically batch rendering is faster so this is set to true. [def: \"false\"]"},
                 {"key":"r_particle_cables_cast_shadows","inline":"Disables shadow casting from cable/rope-like particle effects. [def: \"1\"]"},
                 {"key":"r_particle_cables_render","inline":"default true break lash ult, might need to set back to 1"},
                 {"key":"r_particle_cables_render_meshlets"},
@@ -8021,7 +8082,6 @@ const OptilockFps: PerformancePresetFamily = {
                 ['r_particle_cables_cast_shadows', 'false'],
                 ['r_particle_cables_culling', '1'],
                 ['r_particle_cables_render', 'false'],
-                ['cl_aggregate_particles', '1'],
                 ['func_break_max_pieces', '1'],
                 ['r_particle_cables_render_meshlets', 'false'],
                 ['r_particle_model_new8', 'false'],
@@ -8102,7 +8162,6 @@ const OptilockFps: PerformancePresetFamily = {
                 ['csm_max_shadow_dist_override', '0'],
                 ['r_aoproxy_min_dist_box', '9999'],
                 ['r_drawparticles', 'true'],
-                ['r_particle_batch_collections', 'true'],
                 ['r_render_portals', 'true'],
                 ['r_texture_lod_scale', '4'],
                 ['r_translucent', 'true'],
@@ -8506,7 +8565,6 @@ const OptilockFps: PerformancePresetFamily = {
                 {"key":"r_particle_cables_cast_shadows"},
                 {"key":"r_particle_cables_culling"},
                 {"key":"r_particle_cables_render"},
-                {"key":"cl_aggregate_particles"},
                 {"key":"func_break_max_pieces","inline":"lets try 0 and 1"},
                 {"key":"r_particle_cables_render_meshlets"},
                 {"key":"r_particle_model_new8"},
@@ -8589,7 +8647,6 @@ const OptilockFps: PerformancePresetFamily = {
                 {"key":"csm_max_shadow_dist_override"},
                 {"key":"r_aoproxy_min_dist_box"},
                 {"key":"r_drawparticles","inline":"default: true - might change to false again"},
-                {"key":"r_particle_batch_collections","inline":"default: false"},
                 {"key":"r_render_portals","inline":"default: true"},
                 {"key":"r_texture_lod_scale","inline":"default: 1"},
                 {"key":"r_translucent","inline":"default: true ; false gives fps but you cant see any trails, nor aoe effect, nothing"},
@@ -9152,7 +9209,6 @@ const OptilockFps: PerformancePresetFamily = {
                 ['r_particle_cables_cast_shadows', 'false'],
                 ['r_particle_cables_culling', '1'],
                 ['r_particle_cables_render', 'false'],
-                ['cl_aggregate_particles', '1'],
                 ['func_break_max_pieces', '1'],
                 ['r_particle_cables_render_meshlets', 'false'],
                 ['r_particle_model_new8', 'false'],
@@ -9233,7 +9289,6 @@ const OptilockFps: PerformancePresetFamily = {
                 ['csm_max_shadow_dist_override', '0'],
                 ['r_aoproxy_min_dist_box', '9999'],
                 ['r_drawparticles', 'true'],
-                ['r_particle_batch_collections', 'true'],
                 ['r_render_portals', 'true'],
                 ['r_texture_lod_scale', '4'],
                 ['r_translucent', 'true'],
@@ -9638,7 +9693,6 @@ const OptilockFps: PerformancePresetFamily = {
                 {"key":"r_particle_cables_cast_shadows"},
                 {"key":"r_particle_cables_culling"},
                 {"key":"r_particle_cables_render"},
-                {"key":"cl_aggregate_particles"},
                 {"key":"func_break_max_pieces","inline":"lets try 0 and 1"},
                 {"key":"r_particle_cables_render_meshlets"},
                 {"key":"r_particle_model_new8"},
@@ -9721,7 +9775,6 @@ const OptilockFps: PerformancePresetFamily = {
                 {"key":"csm_max_shadow_dist_override"},
                 {"key":"r_aoproxy_min_dist_box"},
                 {"key":"r_drawparticles","inline":"default: true - might change to false again"},
-                {"key":"r_particle_batch_collections","inline":"default: false"},
                 {"key":"r_render_portals","inline":"default: true"},
                 {"key":"r_texture_lod_scale","inline":"default: 1"},
                 {"key":"r_translucent","inline":"default: true ; false gives fps but you cant see any trails, nor aoe effect, nothing"},
@@ -11151,7 +11204,6 @@ const OptilockMax: PerformancePresetFamily = {
                 ['r_particle_cables_cast_shadows', 'false'],
                 ['r_particle_cables_culling', '1'],
                 ['r_particle_cables_render', 'false'],
-                ['cl_aggregate_particles', '1'],
                 ['func_break_max_pieces', '1'],
                 ['r_particle_cables_render_meshlets', 'false'],
                 ['r_particle_model_new8', 'false'],
@@ -11282,7 +11334,6 @@ const OptilockMax: PerformancePresetFamily = {
                 ['cl_phys_enabled', 'true'],
                 ['r_aoproxy_min_dist_box', '9999'],
                 ['r_drawparticles', 'true'],
-                ['r_particle_batch_collections', 'true'],
                 ['r_render_portals', 'true'],
                 ['r_texture_lod_scale', '4'],
                 ['sc_clutter_density_none_size', '0.1'],
@@ -11488,7 +11539,6 @@ const OptilockMax: PerformancePresetFamily = {
                 {"key":"r_particle_cables_cast_shadows"},
                 {"key":"r_particle_cables_culling"},
                 {"key":"r_particle_cables_render"},
-                {"key":"cl_aggregate_particles"},
                 {"key":"func_break_max_pieces"},
                 {"key":"r_particle_cables_render_meshlets"},
                 {"key":"r_particle_model_new8"},
@@ -11624,7 +11674,6 @@ const OptilockMax: PerformancePresetFamily = {
                 {"key":"cl_phys_enabled"},
                 {"key":"r_aoproxy_min_dist_box"},
                 {"key":"r_drawparticles"},
-                {"key":"r_particle_batch_collections"},
                 {"key":"r_render_portals"},
                 {"key":"r_texture_lod_scale"},
                 {"key":"sc_clutter_density_none_size"},
@@ -11977,7 +12026,6 @@ const OptilockMax: PerformancePresetFamily = {
                 ['r_particle_cables_cast_shadows', 'false'],
                 ['r_particle_cables_culling', '1'],
                 ['r_particle_cables_render', 'false'],
-                ['cl_aggregate_particles', '1'],
                 ['func_break_max_pieces', '1'],
                 ['r_particle_cables_render_meshlets', 'false'],
                 ['r_particle_model_new8', 'false'],
@@ -12107,7 +12155,6 @@ const OptilockMax: PerformancePresetFamily = {
                 ['cl_phys_enabled', 'true'],
                 ['r_aoproxy_min_dist_box', '9999'],
                 ['r_drawparticles', 'true'],
-                ['r_particle_batch_collections', 'true'],
                 ['r_render_portals', 'true'],
                 ['r_texture_lod_scale', '4'],
                 ['sc_clutter_density_none_size', '0.1'],
@@ -12314,7 +12361,6 @@ const OptilockMax: PerformancePresetFamily = {
                 {"key":"r_particle_cables_cast_shadows"},
                 {"key":"r_particle_cables_culling"},
                 {"key":"r_particle_cables_render"},
-                {"key":"cl_aggregate_particles"},
                 {"key":"func_break_max_pieces"},
                 {"key":"r_particle_cables_render_meshlets"},
                 {"key":"r_particle_model_new8"},
@@ -12449,7 +12495,6 @@ const OptilockMax: PerformancePresetFamily = {
                 {"key":"cl_phys_enabled"},
                 {"key":"r_aoproxy_min_dist_box"},
                 {"key":"r_drawparticles"},
-                {"key":"r_particle_batch_collections"},
                 {"key":"r_render_portals"},
                 {"key":"r_texture_lod_scale"},
                 {"key":"sc_clutter_density_none_size"},
@@ -14282,6 +14327,7 @@ const OptilockUltraPotato: PerformancePresetFamily = {
 };
 
 export const PRESETS: readonly PerformancePresetFamily[] = [
+    GrimoireClean,
     SqookyDefault,
     Eskay,
     SqookyTesting,
@@ -14292,7 +14338,7 @@ export const PRESETS: readonly PerformancePresetFamily[] = [
     OptilockUltraPotato,
 ];
 
-export const DEFAULT_PRESET_ID = 'sqooky-default';
+export const DEFAULT_PRESET_ID = 'grimoire-clean';
 
 export function getFamily(id: string | null | undefined): PerformancePresetFamily {
     return PRESETS.find((p) => p.id === id) ?? PRESETS.find((p) => p.id === DEFAULT_PRESET_ID)!;

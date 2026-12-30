@@ -22,6 +22,7 @@ import {
     type LatestRelease,
 } from './performanceLatestCore';
 import { generateVideoBody, validateGameinfoText } from './performancePresetGen';
+import { presetPlanSource, resolvePerformancePlan } from './performancePlan';
 import { CLASSIFICATION, getFamily } from './performanceConfigData';
 import {
     applyPerformanceConfig,
@@ -229,7 +230,28 @@ describe('buildLatestRelease gates', () => {
         expect(latestAsPreset(result.release).video).toEqual(result.release.video);
     });
 
-    it("keeps a verbatim source's display settings and shipped values", () => {
+    it('quarantines new risk patterns in the fetched config, sections and video settings', () => {
+        const result = buildLatestRelease(input({
+            configText: configText()
+                .replace('new_perf_toggle "1"', 'new_perf_toggle "1"\n engine_worker_affinity "8"')
+                .replace('ShadowQuality "0"', 'ShadowQuality "0"\n RenderThreadWait "0"'),
+            videoText: VIDEO.replace('setting.cpu_level', 'setting.fs_worker_io'),
+        }));
+        if (!result.ok) throw new Error(result.error);
+        const source = latestAsPreset(result.release);
+        expect(source.convars).not.toContainEqual(['engine_worker_affinity', '8']);
+        expect(source.sectionOps.some((op) => op.key === 'RenderThreadWait')).toBe(false);
+        expect(source.video).not.toContainEqual(['fs_worker_io', '1']);
+        const held = resolvePerformancePlan({ sources: [presetPlanSource(source, [])] }).heldBack;
+        expect(held.map((e) => e.id)).toEqual(expect.arrayContaining([
+            'ConVars/engine_worker_affinity', 'Engine2/RenderingPipeline/RenderThreadWait', 'video.txt/fs_worker_io',
+        ]));
+        expect(result.release.withheld).toEqual(expect.arrayContaining([
+            'engine_worker_affinity', 'RenderThreadWait', 'fs_worker_io',
+        ]));
+    });
+
+    it('retains verbatim display candidates in the cache but protects them until explicitly approved', () => {
         const result = buildLatestRelease(
             input({ presetId: 'optilock-fps', videoText: VIDEO.replace('"4"', '"8"') })
         );
@@ -245,6 +267,12 @@ describe('buildLatestRelease gates', () => {
             ['cpu_level', '1'],
         ]);
         expect(result.release.withheld).toContain('r_new_glow_quality');
+        const sources = [presetPlanSource(latestAsPreset(result.release), [])];
+        const protectedPlan = resolvePerformancePlan({ sources });
+        expect(protectedPlan.heldBack.filter((entry) => entry.tier === 'display')).toHaveLength(3);
+        expect(protectedPlan.effectiveVideo).not.toContainEqual(['defaultres', '-1']);
+        expect(resolvePerformancePlan({ sources, allowDisplayOverrides: true }).effectiveVideo)
+            .toContainEqual(['defaultres', '-1']);
     });
 
     it('refuses a fetched video.txt that is not one', () => {

@@ -25,6 +25,9 @@ export interface PresetGenClassification {
      *  upstream sets. Insurance against upstream accidents (a timescale pushed
      *  to main by mistake) that exact-key lists cannot anticipate. */
     excludePatterns: readonly string[];
+    /** Scheduling and simulation names that need review before a new
+     *  upstream key can be trusted. */
+    riskPatterns: readonly string[];
     /** Gameplay/visibility convars offered as individual opt-in controls. */
     optInKeys: ReadonlyArray<{ readonly key: string; readonly group: string }>;
     /** Case-insensitive regex sources: a key matching one of these must be
@@ -33,9 +36,8 @@ export interface PresetGenClassification {
     optInPatterns: readonly string[];
     /** Pattern-matching keys audited as genuine performance settings. */
     allowInBody: readonly string[];
-    /** Case-insensitive regex sources for video.txt settings that describe
-     *  the user's screen (resolution, window mode, refresh, gamma), never
-     *  written whatever upstream ships. */
+    /** Case-insensitive regex sources for display settings. Importers may
+     *  retain these candidates, but writing them requires separate consent. */
     videoExcludePatterns: readonly string[];
     /** Numeric ceilings for video.txt settings: an upstream value above `max`
      *  is written as `max`. */
@@ -61,8 +63,9 @@ export interface GenOptIn {
  *  `unclassified`: a gameplay-shaped key (matches optInPatterns) that no one
  *  has classified yet. */
 export interface GenProblem {
-    kind: 'misplaced-opt-in' | 'unclassified';
+    kind: 'misplaced-opt-in' | 'unclassified' | 'unreviewed-risk';
     key: string;
+    value?: string;
     /** Section path the key appeared under, '' for root. */
     where: string;
 }
@@ -89,6 +92,7 @@ interface ParsedEntry {
     value: string;
     order: number;
     layout?: ConvarLayout;
+    managed?: boolean;
 }
 
 export interface ParsedConfig {
@@ -171,6 +175,7 @@ export function parseConfig(text: string): ParsedConfig {
                 const id = [...path, key].join('/');
                 // Later duplicates win: that is the last value the engine parses.
                 const entry: ParsedEntry = { path, key, value, order: entries.get(id)?.order ?? order++ };
+                if (/\/\/ grimoire-perf (?:added|was)\b/.test(raw)) entry.managed = true;
                 if (path.length === 1 && path[0] === 'ConVars') {
                     entry.layout = { key };
                     if (notes.length) entry.layout.before = notes;
@@ -190,16 +195,40 @@ export function parseConfig(text: string): ParsedConfig {
 // Diff + classification
 // ---------------------------------------------------------------------------
 
-export function pathExcluded(path: string[], excludedSections: ReadonlyArray<readonly string[]>): boolean {
-    return excludedSections.some((ex) => ex.every((seg, i) => path[i] === seg));
+/** Compare authored values without changing their spelling on disk. */
+export function normalizeConvarValue(value: string): string {
+    const raw = value.trim();
+    if (/^true$/i.test(raw)) return '1';
+    if (/^false$/i.test(raw)) return '0';
+    if (/^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i.test(raw)) {
+        const n = Number(raw);
+        if (Number.isFinite(n) && Math.abs(n) <= Number.MAX_SAFE_INTEGER) return String(n);
+    }
+    return raw;
+}
+
+export function pathExcluded(path: readonly string[], excludedSections: ReadonlyArray<readonly string[]>): boolean {
+    return excludedSections.some((ex) => ex.every((seg, i) => path[i]?.toLowerCase() === seg.toLowerCase()));
 }
 
 /** A key Grimoire never writes, from any section or source. */
 export function keyExcluded(key: string, classification: PresetGenClassification): boolean {
     return (
-        classification.excludeKeys.includes(key) ||
+        classification.excludeKeys.some((excluded) => excluded.toLowerCase() === key.toLowerCase()) ||
         classification.excludePatterns.some((p) => new RegExp(p, 'i').test(key))
     );
+}
+
+/** Review is scoped to the location. A known convar cannot bless an
+ *  unrelated engine section or a video setting with the same name. */
+export function isUnreviewedRisk(
+    where: string,
+    key: string,
+    classification: PresetGenClassification,
+    reviewed: ReadonlySet<string>
+): boolean {
+    return !reviewed.has(`${where}/${key}`.toLowerCase()) &&
+        classification.riskPatterns.some((pattern) => new RegExp(pattern, 'i').test(key));
 }
 
 /** Diff `config` against `baseline` and classify the result. Never throws on
@@ -209,7 +238,8 @@ export function keyExcluded(key: string, classification: PresetGenClassification
 export function generatePresetBody(
     baselineParsed: ParsedConfig,
     configParsed: ParsedConfig,
-    classification: PresetGenClassification
+    classification: PresetGenClassification,
+    reviewed?: ReadonlySet<string>
 ): GeneratedBody {
     const baseline = baselineParsed.entries;
     const { entries: config, commented } = configParsed;
@@ -244,7 +274,12 @@ export function generatePresetBody(
     for (const entry of [...config.values()].sort((a, b) => a.order - b.order)) {
         if (!included(entry)) continue;
         const base = baseline.get([...entry.path, entry.key].join('/'));
-        if (base && base.value === entry.value) continue;
+        if (base && normalizeConvarValue(base.value) === normalizeConvarValue(entry.value)) continue;
+        const where = opPath(entry.path).join('/');
+        if (reviewed && isUnreviewedRisk(where, entry.key, classification, reviewed)) {
+            problems.push({ kind: 'unreviewed-risk', where, key: entry.key, value: entry.value });
+            continue;
+        }
 
         if (optInGroup.has(entry.key)) {
             // The patcher applies opt-ins through the ConVars path. Every
@@ -284,6 +319,11 @@ export function generatePresetBody(
         if (base.path.length === 1 && base.path[0] === 'ConVars') continue;
         if (optInGroup.has(base.key)) continue;
         if (config.has(id)) continue; // commented in one place, still active in another
+        const where = opPath(base.path).join('/');
+        if (reviewed && isUnreviewedRisk(where, base.key, classification, reviewed)) {
+            problems.push({ kind: 'unreviewed-risk', where, key: base.key });
+            continue;
+        }
         if (unclassified(base.key)) {
             problems.push({ kind: 'unclassified', key: base.key, where: base.path.join('/') });
             continue;
@@ -343,14 +383,14 @@ export interface GeneratedVideo {
  *  controls, and a second copy here would quietly overrule it. Capped keys are
  *  lowered to their ceiling.
  *
- *  `verbatim` is for a source whose author says the config only looks right
- *  with their video.txt pasted in whole (OptiLock): display settings are kept
- *  and caps do not apply (the author asked for his mip bias as shipped).
- *  Excluded keys and opt-in convars are still dropped. */
+ *  `verbatim` only bypasses numeric caps. Importers can retain display
+ *  candidates for a later, explicit opt-in. The write policy checks them
+ *  again regardless of the importer or cache version. */
 export function generateVideoBody(
     settings: ReadonlyArray<readonly [string, string]>,
     classification: PresetGenClassification,
-    verbatim = false
+    verbatim = false,
+    options: { allowDisplayOverrides?: boolean; reviewed?: ReadonlySet<string> } = {}
 ): GeneratedVideo {
     const display = classification.videoExcludePatterns.map((p) => new RegExp(p, 'i'));
     const caps = new Map(classification.videoMax.map((c) => [c.key, c.max]));
@@ -363,9 +403,13 @@ export function generateVideoBody(
     const out: Array<[string, string]> = [];
     const problems: GenProblem[] = [];
     for (const [key, value] of settings) {
-        if (!verbatim && display.some((re) => re.test(key))) continue;
+        if (options.allowDisplayOverrides !== true && display.some((re) => re.test(key))) continue;
         if (excludedKeys.has(key) || excludePatterns.some((re) => re.test(key))) continue;
         if (optInKeys.has(key)) continue;
+        if (options.reviewed && isUnreviewedRisk('video.txt', key, classification, options.reviewed)) {
+            problems.push({ kind: 'unreviewed-risk', key, value, where: 'video.txt' });
+            continue;
+        }
         if (!allowedInBody.has(key) && optInPatterns.some((re) => re.test(key))) {
             problems.push({ kind: 'unclassified', key, where: 'video.txt' });
             continue;
@@ -454,6 +498,7 @@ export function validateGeneratedBody(
 /** Shape of the classification-bearing parts of
  *  scripts/performance-presets.json. */
 interface ManifestLike {
+    riskPatterns?: string[];
     exclude: {
         sections: string[][];
         keys: Array<{ key: string }>;
@@ -477,6 +522,7 @@ export function classificationFromManifest(manifest: ManifestLike): PresetGenCla
         excludeSections: manifest.exclude.sections,
         excludeKeys: manifest.exclude.keys.map((k) => k.key),
         excludePatterns: (manifest.exclude.patterns ?? []).map((p) => p.pattern),
+        riskPatterns: manifest.riskPatterns ?? [],
         optInKeys: manifest.optIn.keys.map((k) => ({ key: k.key, group: k.group })),
         optInPatterns: manifest.optIn.patterns ?? [],
         allowInBody: (manifest.optIn.allowInBody ?? []).map((k) => k.key),

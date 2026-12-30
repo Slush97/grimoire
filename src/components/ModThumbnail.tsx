@@ -158,7 +158,7 @@ interface MergedCollageProps {
 
 /**
  * NxM collage of source thumbnails for merged mods. Only sources with an
- * actual thumbnail are rendered — we never show "missing asset" placeholder
+ * actual thumbnail are rendered. We never show "missing asset" placeholder
  * cells. Grid shape is picked to keep cells roughly square on a wide card;
  * with more than 16 thumbnails the last cell becomes a "+N more" tile.
  */

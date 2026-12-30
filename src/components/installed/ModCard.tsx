@@ -1332,7 +1332,7 @@ const ModCardCore = memo(function ModCardCore({
             variant="overlay"
             icon={Wrench}
             title={labels.unknownTitle}
-            className="border-cyan-300/70 text-cyan-200"
+            tone="info"
           >
             {labels.unknown}
           </Tag>

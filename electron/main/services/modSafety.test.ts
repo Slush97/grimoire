@@ -46,12 +46,25 @@ async function prompt() {
 }
 
 describe('mod safety authorization', () => {
-    it('lets every archive through unread while the review is off', async () => {
+    it('lets ordinary archives through unread while the review is off', async () => {
         await fs.writeFile(join(h.userData, 'settings.json'), JSON.stringify({ experimentalModSafety: false }));
         h.reports.push(script());
         await assertVpkSafety(candidate);
         expect(await carryVpkSafety([candidate], candidate)).toBe('trusted');
         expect(h.messages).toHaveLength(0);
+        expect(getModSafetyPrompts()).toHaveLength(0);
+    });
+    it('still prompts for a mandatory HUD review when general scanning is off and rejects changed or unreadable bytes', async () => {
+        await fs.writeFile(join(h.userData, 'settings.json'), JSON.stringify({ experimentalModSafety: false }));
+        const options = { requireReview: true, name: 'HUD++' };
+        h.reports.push(script(), script(), script('b'.repeat(64)), { ...script(), verdict: 'blocked' });
+        const waiting = assertVpkSafety(candidate, options);
+        const decision = await prompt();
+        expect(decision.name).toBe('HUD++');
+        respondToModSafety(decision.id, true);
+        await waiting;
+        await expect(assertVpkSafety(candidate, { ...options, prompt: false })).rejects.toThrow('MOD_SAFETY_TRUST_REQUIRED');
+        await expect(assertVpkSafety(candidate, options)).rejects.toThrow('MOD_SAFETY_INCOMPLETE');
         expect(getModSafetyPrompts()).toHaveLength(0);
     });
     it('approves the exact inline-reviewed version without a second prompt', async () => {

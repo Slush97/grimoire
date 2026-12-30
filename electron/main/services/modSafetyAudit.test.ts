@@ -6,6 +6,7 @@ import { safetyChunkedVpk, safetyVpk } from './modSafetyFixtures';
 
 const h = vi.hoisted(() => ({ running: false, trusted: false, incomplete: false, scans: vi.fn(), announce: vi.fn(), guard: vi.fn() }));
 vi.mock('./deadlock', () => ({
+    metaKeyFor: (path: string) => path,
     getDisabledPath: (root: string) => join(root, '.disabled'),
     getModScanRootPaths: (root: string) => [join(root, 'addons'), join(root, 'grimoire')],
 }));
@@ -15,7 +16,8 @@ vi.mock('./mods', () => ({
     disableModUnlocked: vi.fn(),
 }));
 vi.mock('./launch', () => ({ isDeadlockRunning: async () => h.running }));
-vi.mock('./metadata', () => ({ getModMetadata: () => undefined }));
+vi.mock('./metadata', () => ({ getModMetadata: (path: string) => path.endsWith('hud_dir.vpk')
+    ? { modName: 'HUD++', complock: { componentId: 'hud' } } : undefined }));
 vi.mock('./modSafety', async () => {
     const { scanModSafety } = await import('./modSafetyScan');
     return {
@@ -109,5 +111,10 @@ describe('installed mod inspection', () => {
         h.guard.mockRejectedValueOnce(new Error('MOD_SAFETY_BLOCKED'));
         await expect(assertActiveModsSafety(root)).rejects.toThrow('MOD_SAFETY_BLOCKED');
         expect(h.guard).toHaveBeenCalledWith(path);
+    });
+    it('requires the CompLock HUD review on launch even with the optional library scanner off', async () => {
+        const path = await put('addons', 'hud_dir.vpk');
+        await assertActiveModsSafety(root);
+        expect(h.guard).toHaveBeenCalledWith(path, { name: 'HUD++', requireReview: true });
     });
 });

@@ -55,6 +55,7 @@ export function createModUpdateController(deps: Dependencies) {
     const validatingSources = new Set<string>();
     const preparingSources = new Set<string>();
     const pendingChoices = new Set<{ modId: number; fileId: number; cancelled: boolean }>();
+    let updatingComplockIds: string[] | undefined;
     let preparation = Promise.resolve();
 
     // Only preparation is serialized here. Transfer and finalization belong to FIFO.
@@ -80,6 +81,7 @@ export function createModUpdateController(deps: Dependencies) {
     const getState = (): ModUpdateState => ({
         busy: busy(), preparing: preparingSources.size > 0, revision,
         updatingModIds: [...updatingSources()],
+        ...(updatingComplockIds ? { updatingComplockIds: [...updatingComplockIds] } : {}),
         affectedModIds: [...affectedModIds],
         errors: errors.map(error => ({ ...error })),
         manualRequests: [...groups.values()].filter(group => group.pending.size > 0).map(group => ({
@@ -366,5 +368,26 @@ export function createModUpdateController(deps: Dependencies) {
         }
     }
 
-    return { start, choose, remove, replace, cancelPendingChoiceTarget, getState, isBusy: busy };
+    /** Share busy state, active-install protection and refresh notifications
+     * without inventing GameBanana file IDs for a signed pack component. */
+    async function runComplock<T>(componentIds: string[] | undefined, work: (root: string) => Promise<T>) {
+        if (updatingComplockIds) throw new Error('COMPLOCK_UPDATE_BUSY');
+        if (!busy()) begin();
+        const root = assertContext().deadlockPath;
+        updatingComplockIds = componentIds ?? [];
+        jobs++;
+        publish();
+        let changed = false;
+        try {
+            const result = await work(root);
+            changed = true;
+            return result;
+        } finally {
+            updatingComplockIds = undefined;
+            jobs--;
+            publish(changed);
+        }
+    }
+
+    return { start, choose, remove, replace, runComplock, cancelPendingChoiceTarget, getState, isBusy: busy };
 }

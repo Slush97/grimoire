@@ -2762,7 +2762,7 @@ function MaterialDebugPanel({ scene }: { scene: THREE.Object3D | null }) {
     e.decompiled ? e.source : `[decompile failed: ${e.error ?? 'unknown'} #${e.hash.slice(0, 8)}]`;
 
   return (
-    <div className="absolute bottom-3 right-3 z-10 max-h-[60%] w-[28rem] max-w-[55vw] overflow-auto rounded bg-black/80 p-2 font-mono text-[10px] leading-tight text-white">
+    <div className="always-dark absolute bottom-3 right-3 z-10 max-h-[60%] w-[28rem] max-w-[55vw] overflow-auto rounded bg-black/80 p-2 font-mono text-[10px] leading-tight text-white">
       <div className="mb-1 font-semibold">morphic extras - {rows.length} material(s)</div>
       {rows.map(({ name, morphic }) => {
         const dyn = Object.entries(morphic.dynamic_params ?? {});
@@ -2771,7 +2771,7 @@ function MaterialDebugPanel({ scene }: { scene: THREE.Object3D | null }) {
         const resolved = Object.keys(morphic.resolvedTextures ?? {});
         return (
           <div key={name} className="mb-1.5 border-t border-hl/20 pt-1">
-            <div className="text-amber-300">{name}</div>
+            <div className="text-state-warning">{name}</div>
             <div>
               schema v{morphic.schema_version ?? 1} - {morphic.shader} -{' '}
               {morphic.blend_mode ?? 'opaque'}
@@ -2782,7 +2782,7 @@ function MaterialDebugPanel({ scene }: { scene: THREE.Object3D | null }) {
               {slots.length ? `: ${slots.join(', ')}` : ''}
             </div>
             {dyn.length > 0 && (
-              <div className="text-cyan-300">
+              <div className="text-state-info">
                 dynamic_params ({dyn.length}):
                 {dyn.map(([k, e]) => (
                   <div key={k} className="pl-2">
@@ -2792,7 +2792,7 @@ function MaterialDebugPanel({ scene }: { scene: THREE.Object3D | null }) {
               </div>
             )}
             {dynTex.length > 0 && (
-              <div className="text-cyan-300">
+              <div className="text-state-info">
                 dynamic_texture_params ({dynTex.length}):
                 {dynTex.map(([k, e]) => (
                   <div key={k} className="pl-2">

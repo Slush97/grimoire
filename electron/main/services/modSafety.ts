@@ -107,9 +107,9 @@ async function saveApproval(report: ModSafetyReport): Promise<boolean> {
  * Consent applies only to the exact report the user reviewed. Resolves true
  * when an operation was waiting on this version; that operation activates it.
  */
-export async function approveVpkSafety(path: string, fingerprint: string): Promise<boolean> {
+export async function approveVpkSafety(path: string, fingerprint: string, requireReview = false): Promise<boolean> {
     if (!/^[a-f0-9]{64}$/.test(fingerprint)) throw new Error('Invalid mod safety decision');
-    const current = await inspectVpkSafety(path);
+    const current = await inspectVpkSafety(path, requireReview);
     if (current.fingerprint !== fingerprint) throw new Error('MOD_SAFETY_CHANGED');
     return saveApproval(current);
 }
@@ -163,10 +163,10 @@ function inspectionFailure(path: string): ModSafetyReport {
 /**
  * Rehashes unless the archive's files are untouched since they were last
  * hashed. UI snapshots are never authorization caches. With the review turned
- * off every archive passes unread.
+ * off, callers that require a review still inspect the archive.
  */
-export function inspectVpkSafety(path: string): Promise<ModSafetyReport> {
-    if (!loadSettings().experimentalModSafety) {
+export function inspectVpkSafety(path: string, requireReview = false): Promise<ModSafetyReport> {
+    if (!requireReview && !loadSettings().experimentalModSafety) {
         return Promise.resolve({ policyVersion: MOD_SAFETY_POLICY_VERSION, fingerprint: '', verdict: 'no-findings', findings: [] });
     }
     // Taken before the worker reads, so bytes replaced mid-inspection never match.
@@ -290,9 +290,13 @@ export async function pruneModQuarantine(): Promise<void> {
 
 export async function assertVpkSafety(path: string, options: {
     prompt?: boolean; allowUntrusted?: boolean; context?: ModSafetyPrompt['context']; name?: string; signal?: AbortSignal;
+    requireReview?: boolean;
 } = {}): Promise<void> {
     options.signal?.throwIfAborted();
-    const report = await inspectVpkSafety(path);
+    const report = await inspectVpkSafety(path, options.requireReview);
+    if (options.requireReview && (report.verdict === 'blocked' || report.verdict === 'incomplete')) {
+        throw new Error('MOD_SAFETY_INCOMPLETE');
+    }
     options.signal?.throwIfAborted();
     const trusted = await isModSafetyTrusted(report);
     options.signal?.throwIfAborted();
@@ -302,7 +306,7 @@ export async function assertVpkSafety(path: string, options: {
         const accepted = await ask(options.name ?? basename(path), report, decidable(report), false, options.context, options.signal);
         options.signal?.throwIfAborted();
         if (accepted) {
-            const current = await inspectVpkSafety(path);
+            const current = await inspectVpkSafety(path, options.requireReview);
             options.signal?.throwIfAborted();
             if (current.fingerprint === report.fingerprint && current.verdict === report.verdict && decidable(current)) {
                 await saveApproval(current);

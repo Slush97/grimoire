@@ -5,7 +5,7 @@
 export type SnapshotTrigger = 'pre-update' | 'pre-apply-profile' | 'pre-dmm-import' | 'pre-mod-import' | 'manual';
 
 /** Summary used by the list view. Keeps the wire small when the user has
- *  accumulated many snapshots — the full PortableProfile only crosses the
+ *  accumulated many snapshots. The full PortableProfile only crosses the
  *  IPC boundary on restore, not on list. */
 export interface SnapshotSummary {
     snapshotId: string;

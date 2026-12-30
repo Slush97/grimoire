@@ -4,14 +4,11 @@ import { useTranslation } from 'react-i18next';
 import { useToastStore, type Toast } from '../../stores/toastStore';
 import Tx from '../translation/Tx';
 
-// Renders the toast queue bottom-center at z-60 (above modals; see the
-// z-index scale in index.css). Mounted once in Layout.
-
 const TONE_CLASSES: Record<Toast['tone'], string> = {
-  info: 'border-border bg-bg-secondary text-text-primary',
-  success: 'border-state-success/40 bg-state-success/10 text-state-success',
-  warning: 'border-yellow-500/40 bg-yellow-500/15 text-yellow-200',
-  error: 'border-red-500/40 bg-red-500/10 text-red-300',
+  info: 'border-border text-text-primary',
+  success: 'border-state-success/40 text-state-success',
+  warning: 'border-state-warning/40 text-state-warning',
+  error: 'border-state-danger/40 text-state-danger',
 };
 
 const EXIT_MS = 200;
@@ -20,8 +17,10 @@ export function ToastStack() {
   const toasts = useToastStore((s) => s.toasts);
   if (toasts.length === 0) return null;
 
+  // A sticky action bar can wrap or stop above the bottom of a short page.
+  // Follow its top edge, falling back to the viewport when there is no bar.
   return (
-    <div className="pointer-events-none fixed bottom-6 left-1/2 z-[60] flex w-max max-w-[calc(100vw-2rem)] -translate-x-1/2 flex-col items-center gap-2">
+    <div data-toast-stack="" className="pointer-events-none fixed bottom-[anchor(top,0px)] left-1/2 z-40 mb-6 flex w-max max-w-[calc(100vw-2rem)] -translate-x-1/2 flex-col items-center gap-2 [position-anchor:--sticky-page-actions]">
       {toasts.map((toast) => (
         <ToastItem key={toast.id} toast={toast} />
       ))}
@@ -53,7 +52,7 @@ function ToastItem({ toast }: { toast: Toast }) {
     <div
       role="status"
       aria-live="polite"
-      className={`pointer-events-auto flex max-w-[460px] items-center gap-2 rounded-lg border px-4 py-2 text-sm shadow-lg shadow-black/40 backdrop-blur-sm ${
+      className={`pointer-events-auto flex max-w-[460px] items-center gap-2 rounded-sm border bg-bg-secondary px-4 py-2 text-sm shadow-lg shadow-shade/40 ${
         TONE_CLASSES[toast.tone]
       } ${closing ? 'animate-fade-out' : 'animate-fade-in'}`}
     >
@@ -66,7 +65,7 @@ function ToastItem({ toast }: { toast: Toast }) {
             toast.onAction?.();
             dismissToast(toast.id);
           }}
-          className="flex-shrink-0 cursor-pointer font-semibold underline decoration-current/50 underline-offset-2 transition-opacity hover:opacity-80"
+          className="shrink-0 cursor-pointer rounded-sm font-semibold underline decoration-current/50 underline-offset-2 transition-opacity hover:opacity-80 focus-visible:ring-2 focus-visible:ring-accent"
         >
           {toast.actionLabel}
         </button>
@@ -75,7 +74,7 @@ function ToastItem({ toast }: { toast: Toast }) {
         <button
           type="button"
           onClick={() => dismissToast(toast.id)}
-          className="flex-shrink-0 cursor-pointer opacity-70 transition-opacity hover:opacity-100"
+          className="shrink-0 cursor-pointer rounded-sm opacity-70 transition-opacity hover:opacity-100 focus-visible:ring-2 focus-visible:ring-accent"
           aria-label={t('common.actions.dismiss')}
         >
           <Tx k="common.actions.dismiss" fallback="Dismiss" />

@@ -90,6 +90,16 @@ Primitives live in `src/components/common/` (`ui.tsx`, `forms.tsx`, `PageCompone
 - **Status:** `Tag` (HUD-style card markers), `Badge` (pills), `Skeleton` (placeholders).
 - **3D previews:** `PreviewLoader` (`common/PreviewLoader.tsx`) is the loading state of a 3D preview (the hideout's news computer, see `docs/viewer-backgrounds.md`), and `FanSpinner` the small spinner for a change inside one. A preview shows once all of it is ready, behind the loader until then.
 
+### Modals
+
+Use `PerformanceDialog` and `ComplockConfirmModal` in `src/components/performance/` as examples.
+
+1. **Fit the task.** Start with `Modal size="md"` (`max-w-lg`, 512px). Reserve 576px for dense lists and diffs. Use `size="none" panelClassName="max-w-xl"` on the shared `Modal` or `size="lg"` on `PerformanceDialog`. The shared `Modal` preset `lg` is 672px.
+2. **Anchor the header and footer.** Give `ModalHeader` a short Reaver title, a one-line `subtitle` and `border-b border-border/70 pb-3.5`. Keep the description out of the scrolling `ModalBody` (`px-5 py-4 space-y-3.5`). Let content set the height. Use `ModalFooter` with `flex-wrap bg-shade/20` for a recessed bar with a top border, `px-5 py-3` and right-aligned actions separated by `gap-2`. Put any short hint on the left.
+3. **Group related content.** Frame each group with `overflow-hidden rounded-sm border border-border/80 bg-bg-primary/55`. For comparisons, use a `dl` with `bg-bg-sunken/50 divide-y divide-border/50`. Each row uses `flex items-center justify-between gap-4 px-3.5 py-2 text-xs`. Keep the label secondary and put the value on the right in `rounded-sm border border-hl/10 bg-bg-secondary px-2 py-0.5 text-2xs text-text-primary`. Use mono for code, paths and literal config values, and `tabular-nums` for numbers.
+4. **Separate the finding from its explanation.** Use a short Radiance heading (`text-sm font-medium text-text-primary`) and one quiet line (`text-xs leading-relaxed text-text-secondary`). Keep approval controls and blockers visible. Leave hashes and technical details behind a disclosure.
+5. **Keep details with their group.** Separate disclosures with `border-t border-border/60`. Use a keyboard-accessible control with a visible expanded state. For sequential fixes, use an ordered list with `space-y-2` and number badges in `grid size-5 shrink-0 place-items-center rounded-sm bg-hl/5 text-2xs font-medium text-text-secondary tabular-nums`. Expand fixes for one or two findings and collapse them in longer reports.
+
 ## Page anatomy
 
 Every page renders inside `PageLayout` (`flow` when the shell scrolls, `fill` when the page owns its scroll regions). The shell already scrolls and fades in, so pages never add their own `h-full overflow-y-auto` or `animate-fade-in`.

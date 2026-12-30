@@ -7,7 +7,7 @@ import ModUpdatesModal from './ModUpdatesModal';
 
 const mocks = vi.hoisted(() => ({ toast: vi.fn() }));
 vi.mock('../../stores/toastStore', () => ({ showToast: mocks.toast }));
-vi.mock('react-i18next', () => ({ useTranslation: () => ({
+vi.mock('react-i18next', () => ({ initReactI18next: { type: '3rdParty', init: () => {} }, useTranslation: () => ({
   t: (key: string, options?: { name?: string; count?: number }) => `${key}${options?.name ? ` ${options.name}` : ''}${options?.count === undefined ? '' : ` ${options.count}`}`,
 }) }));
 

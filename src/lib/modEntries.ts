@@ -30,7 +30,7 @@ export type ModEntry =
       /** Mod we render visuals from (thumbnail, name, category). The first
        *  enabled file when any are enabled, else the first variant by priority. */
       primary: Mod;
-      /** Sum of variant sizes — shown as the card's "size" field. */
+      /** Sum of variant sizes, shown as the card's "size" field. */
       totalSize: number;
       key: string;
     };

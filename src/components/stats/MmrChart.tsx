@@ -323,7 +323,7 @@ export const MmrChart = memo(function MmrChart({ matches, snapshots, height = 22
         <div>
             <div className="flex items-center justify-between gap-3 mb-2">
                 <div className="text-xs text-text-secondary">
-                    <span className={delta >= 0 ? 'text-green-400' : 'text-state-danger'}>
+                    <span className={delta >= 0 ? 'text-state-success' : 'text-state-danger'}>
                         {delta >= 0 ? '+' : ''}
                         {delta.toFixed(0)}
                     </span>

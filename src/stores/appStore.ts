@@ -55,7 +55,7 @@ const DOWNLOAD_COUNTS_TTL = 60 * 60 * 1000;
 // Monotonic generation guard for the mods list. loadMods claims a generation
 // before its (async) scan and only writes if it's still current; mutations that
 // replace the list (e.g. custom-mod import) bump it. This stops a slow silent
-// reload — notably the focus refresh fired when the OS file picker closes — from
+// reload (notably the focus refresh when the OS file picker closes) from
 // resolving late and clobbering a just-completed mutation with a stale scan
 // (the "added a custom mod but can't act on it until I refresh" bug).
 let modsGeneration = 0;
@@ -213,8 +213,8 @@ async function migrateLockerImagePreferences(
 }
 
 // Browse-page UI state. Kept in the store (not local component state) so it
-// survives navigation away from /browse and back — user complaint: search
-// query, view mode, and filters all reset when switching pages.
+// survives navigation away from /browse and back. This prevents the search
+// query, view mode, and filters from resetting when switching pages.
 export type { BrowseSortOption } from '../lib/browseSections';
 
 export type BrowseTimeRange = 'all' | 'today' | 'week' | 'month' | 'custom';
@@ -309,7 +309,7 @@ const DEFAULT_BROWSE_UI: BrowseUiState = {
 
 // Cached page state: lets the Browse tab resume exactly where the user left
 // it (same loaded mods, same page count, same scroll position) when they
-// navigate away and back. In-memory only — we don't persist this across app
+// navigate away and back. In-memory only. We don't persist this across app
 // restarts because a stale list of mods could be misleading on next launch.
 //
 // Import shape from gamebanana types is awkward to wire here, so the cache

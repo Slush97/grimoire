@@ -1,4 +1,5 @@
 import type { Mod, AppSettings, DeleteModEntry, ModSwapPlacement, DeleteModsProgress, DeleteModsResult, GlobalModType, UnknownModFilterGuess, UnknownModDetectionProgress, ApplyUnknownModMatchArgs, ApplyUnknownCustomModArgs, AssociateUnknownModArgs, UnknownModFileList, EditLocalModArgs, MergeModsArgs, UnmergeModResult, ExtractMergeSourceResult, AddMergeSourcesResult, MergeSourceReplacement, ReplaceMergeSourcesResult, ImprintAllInstalledResult, ImprintInstalledProgress, ImprintPreflightResult, ImprintDetails, PeekImprintResult, ApplyHeroCardResult, HeroAbilitySlot, AbilitySlot, AbilitySoundParams, ActiveHeroSound, ApplyHeroSoundResult, ActiveHeroColor, ApplyHeroColorResult, ApplyHeroPrismResult, ActiveTrippySkin, ApplyTrippySkinResult, ApplyTrippyVfxResult, TrippySpriteOptions, TrippySpriteResult, TrippyVfxChoice, LockerOverview, LockerCardThumbnail, LockerClearScope, AppearanceSurface, AppearanceImageKey } from '../types/mod';
+import type { CompLockInstallRequest, HudOwnership, PatchPolicy } from '../types/complock';
 import type {
   InterchangeDocument,
   InterchangeExportReport,
@@ -952,6 +953,10 @@ export async function launchModded(): Promise<void> {
   return window.electronAPI.launchModded();
 }
 
+export async function launchWithoutPerformance(): Promise<void> {
+  return window.electronAPI.launchWithoutPerformance();
+}
+
 export async function launchVanilla(): Promise<void> {
   return window.electronAPI.launchVanilla();
 }
@@ -1104,6 +1109,61 @@ export async function fixGameinfo(): Promise<GameinfoStatus> {
 export async function getPerformanceConfigStatus(): Promise<PerformanceConfigStatus> {
   return window.electronAPI.getPerformanceConfigStatus();
 }
+
+export const getHardwareProfile = () => window.electronAPI.getHardwareProfile();
+export const diagnosePerformanceSetup = () => window.electronAPI.diagnosePerformanceSetup();
+export const exportPerformanceSetupCode = () => window.electronAPI.exportPerformanceSetupCode();
+export const previewPerformanceSetupImport = (code: string) => window.electronAPI.previewPerformanceSetupImport(code);
+export const getComplockCatalog = (force?: boolean) => window.electronAPI.getComplockCatalog(force);
+export const getComplockSetup = () => window.electronAPI.getComplockSetup();
+export const previewComplockInstall = (request: CompLockInstallRequest) =>
+  window.electronAPI.previewComplockInstall(request);
+export const previewPausedComplockModules = (componentIds: string[]) =>
+  window.electronAPI.previewPausedComplockModules(componentIds);
+export const commitComplockPlan = (id: string, approvedFingerprints?: string[]) =>
+  window.electronAPI.commitComplockPlan(id, approvedFingerprints);
+export const cancelComplockPlan = (id: string) => window.electronAPI.cancelComplockPlan(id);
+export const chooseComplockHud = (id: string, ownership: HudOwnership) => window.electronAPI.chooseComplockHud(id, ownership);
+export const adoptComplockInstall = (hudOwnership?: HudOwnership, replaceChangedToken?: string) =>
+  window.electronAPI.adoptComplockInstall(hudOwnership, replaceChangedToken);
+export const archiveExternalComplockLedger = (token: string) =>
+  window.electronAPI.archiveExternalComplockLedger(token);
+export const importComplockPackZip = (hudOwnership?: HudOwnership) =>
+  window.electronAPI.importComplockPackZip(hudOwnership);
+export const setComplockEnabled = (componentId: string, enabled: boolean) =>
+  window.electronAPI.setComplockEnabled(componentId, enabled);
+export const resolveHudOwnership = (ownership: HudOwnership, variantId?: string, approvedFingerprints?: string[]) =>
+  window.electronAPI.resolveHudOwnership(ownership, variantId, approvedFingerprints);
+export const pinComplockRevision = (componentId: string, pinned: boolean) =>
+  window.electronAPI.pinComplockRevision(componentId, pinned);
+export const rollbackComplockUpdate = (expectedId?: string) => window.electronAPI.rollbackComplockUpdate(expectedId);
+export const checkComplockUpdates = (force?: boolean) => window.electronAPI.checkComplockUpdates(force);
+export const previewComplockUpdates = (componentIds?: string[], restore?: boolean) =>
+  window.electronAPI.previewComplockUpdates(componentIds, restore);
+// A reviewed update must use its original token. The convenience IPC methods
+// create a fresh plan, so reserve those for callers without an open review.
+type ReviewedUpdate = { planId: string; approvedFingerprints: string[] };
+export const updateComplockComponents = (selection?: string[] | ReviewedUpdate) =>
+  selection && !Array.isArray(selection)
+    ? commitComplockPlan(selection.planId, selection.approvedFingerprints)
+    : window.electronAPI.updateComplockComponents(selection);
+export const updateAndRestorePatchPausedModules = (selection?: string[] | ReviewedUpdate) =>
+  selection && !Array.isArray(selection)
+    ? commitComplockPlan(selection.planId, selection.approvedFingerprints)
+    : window.electronAPI.updateAndRestorePatchPausedModules(selection);
+export const runPatchGuard = () => window.electronAPI.runPatchGuard();
+export const setPatchGuardPolicy = (policy: PatchPolicy) => window.electronAPI.setPatchGuardPolicy(policy);
+export const previewPerformancePlan = (request?: import('../types/performance').PerformancePlanRequest) =>
+  window.electronAPI.previewPerformancePlan(request);
+export const previewExactPerformancePlan = (planId: string) => window.electronAPI.previewExactPerformancePlan(planId);
+export const commitPerformancePlan = (planId: string) => window.electronAPI.commitPerformancePlan(planId);
+export const getPerformanceUpstreamDiff = (presetId: string, bundledOnly = false, draft?: import('../types/performance').PerformancePlanRequest) =>
+  window.electronAPI.getPerformanceUpstreamDiff(presetId, bundledOnly, draft);
+export const getPerformanceHistory = () => window.electronAPI.getPerformanceHistory();
+export const undoLastPerformanceChange = (id?: string) => window.electronAPI.undoLastPerformanceChange(id);
+export const restoreLastWorkingPerformanceSetup = () => window.electronAPI.restoreLastWorkingPerformanceSetup();
+export const restorePerformanceHistoryEntry = (id: string) => window.electronAPI.restorePerformanceHistoryEntry(id);
+export const repairPerformanceWithShield = () => window.electronAPI.repairPerformanceWithShield();
 
 export async function listPerformancePresets(): Promise<PerformancePresetSummary[]> {
   return window.electronAPI.listPerformancePresets();

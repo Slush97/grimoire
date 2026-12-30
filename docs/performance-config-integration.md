@@ -1,14 +1,8 @@
 # Performance config integration
 
-How Grimoire integrates community gameinfo.gi performance configs, and why the
-strategy is "curate one upstream" rather than "ingest any config from
-GameBanana." Read this before touching `performanceConfig.ts`,
-`performanceConfigData.ts`, or building the planned manifest/preset UI.
-
-Status: seven selectable presets shipped, generated from pinned upstream commits.
-The research that drove the scope decision is recorded below and still holds;
-"What shipped" records where the delivered design differs from the plan it
-replaced.
+Grimoire offers Clean FPS and eight community presets. This guide covers how
+to update the pinned sources, review a change and recover a previous setup.
+Read "Approval, policy and recovery" before integrating a new source.
 
 ## TL;DR decision
 
@@ -99,26 +93,19 @@ intersection is extractable and safe; everything beyond it is author-specific.
 
 ## What shipped
 
-Eight presets selected by id: `sqooky-default` (balanced, default), `eskay` (light), `sqooky-testing`
-(preview), `boot-max-fps` (aggressive), `kaizu-min-spec` (potato), `optilock-fps`
-(competitive), `optilock-max` (maximum), `optilock-ultra-potato` (ultraPotato,
-added upstream in OptiLock v5.5). Each is a section/key diff of a pinned
-upstream `gameinfo.gi` against the stock baseline, generated into
-`performanceConfigData.ts` (never hand-edited) by `pnpm perf:presets` from the
-pins in `scripts/performance-presets.json`.
+Grimoire ships nine presets. The first-party default is `grimoire-clean`
+(Clean FPS). Its operations live in `scripts/performance-presets.json`.
+The generator uses a digest of the local definition for its marker revision.
+It cuts shadows, fog, post-processing, clutter, ragdolls and audio work while
+leaving threading, DX11 buffers, texture streaming, draw distance, lighting,
+display choices and spectator delta frames at stock.
 
-Where this differs from the plan it replaced:
-
-- **Pins, not a fetched manifest.** Values come from commit-pinned upstream files
-  verified by sha256 at generation time, not from a JSON manifest fetched at
-  apply time. An upstream-owned manifest is still the right answer for
-  *user-exposed sliders*; it is not needed to ship presets, and a network fetch
-  in the apply path would have been a new failure mode. See "Still open".
-- **Two upstreams, not one.** OptiLock is not a re-skin: roughly 58% of its delta
-  is keys Sqooky never touches, and the two disagree on ~91 shared keys.
-- **No consensus-core tier.** The default is Sqooky's own balanced config. The
-  ~50-key intersection is still the right shape for a "safe FPS, no surprises"
-  tier if one is wanted later.
+The other eight presets are `sqooky-default`, `eskay`, `sqooky-testing`,
+`boot-max-fps`, `kaizu-min-spec`, `optilock-fps`, `optilock-max` and
+`optilock-ultra-potato`. The generator verifies pinned upstream files by
+SHA-256 and computes a section/key diff against stock. Regenerate
+`performanceConfigData.ts` with `npx --yes pnpm@12 perf:presets`.
+Use `--check` to verify the committed output.
 
 Invariants that hold:
 - Patch in place, never replace the file.
@@ -176,25 +163,19 @@ file before writing the new one.
 
 Grimoire writes the `setting.*` entries in place (`performanceVideo.ts`) and
 never the header. `videoSha256` on a preset pins the sibling file per release,
-like `sha256` pins the gameinfo.gi. `video.exclude` in the pin manifest strips
-everything that describes the user's screen rather than render cost:
-resolution, refresh rate, window mode, monitor index, DPI, aspect mode, gamma,
-V-Sync, frame cap and `knowndevice`. Not for OptiLock: its source carries
-`verbatimVideo`, because dacooder's README says to paste his video.txt in
-whole and the configs only looked right that way in testing (2026-10-16). Its
-display settings are written too, and Remove restores the user's own from the
-sidecar's undo record. The remaining keys go through the
-gameinfo.gi classification too, so `r_citadel_outlines` is left to its
-gameinfo.gi opt-in toggle. `r_render_portals` was excluded until 2026-10-16
-(OptiLock v4.2 set it false and broke Doorman's door); no bundled release sets
-it false any more, so it is written as upstream ships it.
+like `sha256` pins the gameinfo.gi. OptiLock's `verbatimVideo` preserves
+authored render values and display candidates at import. The effective plan
+protects resolution, monitor, refresh, window mode, V-Sync, FPS cap, latency
+mode and the other `video.exclude` settings until the user explicitly sets
+`allowDisplayOverrides`. Display consent also applies to the exact author config.
+The generator drops gameplay controls such as `r_citadel_outlines` from
+video settings so the corresponding gameinfo.gi toggle governs them.
 
-`video.max` caps numeric values, for bundled presets and tracked releases
-alike, except verbatim sources. `r_texture_stream_mip_bias` is capped at 4,
-because past 4 Sinner's lights need OptiLock's Sinner's Light Fix VPK, which
-Grimoire does not install. OptiLock is exempt: dacooder asked for his Potato
-Config's 6 and Ultra Potato No Shadows' 8 as shipped. Several gameinfo.gi
-bodies set it to 8, but video.txt is read after gameinfo.gi and wins.
+`video.max` caps the imported mip bias at 4 for non-verbatim sources. All
+sources also pass through the local hardware policy. On a GPU with at least
+8 GB of dedicated VRAM, or when VRAM is unknown, the default plan withholds
+a mip bias above 2. Opting into a more aggressive cut can affect lighting.
+Grimoire does not install the Sinner's Light Fix VPK.
 
 Deadlock rewrites video.txt whenever a graphics setting changes in game and
 keeps no comments, so this half has no markers. The sidecar records, per key,
@@ -206,13 +187,9 @@ too, like hand edits on the gameinfo.gi side. Status reports how many written
 values the file still holds, and the card's "Put them back" is the one apply
 that writes over them (`restoreVideo`).
 
-A video.txt that exists but cannot be read or written fails the whole apply and
-rolls gameinfo.gi back, so the two halves never describe different presets;
-Remove keeps the record when the revert fails. A missing file (before the first
-launch) only skips the video half.
-
-There is no switch for the video half: a config that ships a video.txt always
-applies it, since its author says the config is broken without it.
+An I/O failure on video.txt aborts the transaction and rolls back all staged
+changes. A missing or unparseable file leaves the corresponding operations
+out of the effective plan. The preview reports why they were skipped.
 
 #### Variants
 
@@ -233,10 +210,110 @@ config path. A release that ships one file (Ultra Potato v5.5) has no
 `performanceVideoVariants[presetId]` in settings (missing, or one the release
 does not ship, means the default) and rides every apply as `videoVariant`; the
 sidecar records which variant was written so wipe recovery and Undo restore it.
-Switching variant reapplies like a version pick: gameinfo.gi is rewritten to the
-same body and video.txt moves to the other file's values, minus anything changed
-in game since. Track-latest entries cached before variant support have no
+Switching variants retains the approved gameinfo.gi source and requests the
+new variant's video settings. Track-latest entries cached before variant support have no
 `videoVariants` and are rebuilt on the next check (`cachedLatestIsCurrent`).
+
+### Approval, policy and recovery
+
+`checkPerformanceLatest` fetches candidates into `performance-latest.json`.
+It never writes into the game installation. A matching pre-history source
+is retained in app data before a new check replaces the cache. Opening
+the card, checking for updates and changing settings leave the active
+revision pinned. `getPerformanceUpstreamDiff` compares normalized operations
+and returns a preview for explicit approval, including changes held back
+by the policy. If an older install has no snapshot and its commit is missing,
+the planner reconstructs only its marked operations and recorded video settings.
+This also handles authors reusing a version label for a different commit.
+The bundled-only option keeps offline reviews independent of the update cache.
+Clean FPS never checks a remote feed.
+
+The Performance config card shows all nine bundled presets. Selecting a preset
+enables it immediately. The master switch enables the saved choice or Clean
+FPS with hardware adaptation on, and removing the preset keeps CompLock
+modules active. Each engine edit reads the last verified state at the head
+of a per-installation queue. A background preview supplies counts only.
+**Advanced** contains release tracking, video options, layer controls, pins,
+the editor, setup codes, Recovery, Patch Guard and recent history.
+
+Grimoire runs local diagnostics on load and after changes. Actionable findings
+appear inline with source-specific instructions. **Check my setup** in
+Settings search also shows informational findings. The check ignores unchanged ConVars from the first-edit
+`gameinfo.gi.grimoire-bak` snapshot, falling back to `gameinfo.gi.grimoire-backup`.
+It also recognizes Valve's stock defaults, including newer timing values than
+the pinned generator fixture. Both checks apply to `gameinfo.gi` only.
+Explicit `autoexec.cfg` and launch overrides still appear in the diagnostic.
+
+`getPerformanceUpstreamDiff(presetId, bundledOnly, draft?)` can carry the
+current layers, opt-ins and pins into an inline update review with PC tuning
+on. It resets display consent, per-key exceptions and texture-cut consent.
+A setup code that also changes modules commits a combined CompLock plan.
+`replaceLayers` clears old
+layer choices before applying the requested ones. The renderer groups
+changes by the planner's `operationLayers` and displays any `blockers`
+before enabling commit. The main process also enforces the No Cloth
+dependency before writing.
+
+The main process supplies immutable sources and local hardware evidence to
+`resolvePerformancePlan`. A CompLock component can supply a
+`PerformancePlanSource` with a revision and section, ConVar and video
+operations. Later sources take precedence by qualified key. The shared
+planner resolves layers, dependencies, local edits and enabled global pins.
+It compares Boolean and numeric spellings with `normalizeConvarValue`.
+The author spelling survives on disk. The renderer can request choices
+but cannot submit file paths, hardware, arbitrary sources or committed bytes.
+
+- Hard blocks apply to every destination regardless of user choices.
+- The PC tuning filter skips engine scheduling and simulation changes.
+  Unreviewed upstream scheduling patterns are withheld during import.
+- Device, renderer and platform checks filter incompatible operations.
+  Explicit texture consent permits cuts to memory and resolution budgets.
+- Display changes need separate consent.
+
+`getHardwareProfile` caches machine evidence locally. It re-reads launch
+options and the active account's video file for planning. A game device ID
+can disambiguate a laptop's adapters. Unresolved or conflicting evidence
+leaves VRAM unknown. Capacity recommendations are estimates. No hardware
+data goes into requests, saved approvals or the fetch cache.
+
+`previewPerformancePlan` simulates the existing in-place patcher. The main
+process tracks a bounded set of pending plan IDs. `commitPerformancePlan`
+re-reads the sources, destination files, sidecar and relevant hardware
+settings. A stale ID fails without committing. Legacy apply uses the same
+planner. `policyWithheld` and disabled-layer omissions are recorded
+separately from user omissions in `overridesByPreset`.
+
+**See skipped** counts only settings that have an **Allow** control. Each
+exception applies immediately. Turning **Adapt config to this PC** off
+previews the current source and passes its plan ID to
+`previewExactPerformancePlan(planId)`. Main verifies that source again,
+sets `safetyShield: false` and adds eligible hardware exceptions before
+issuing a fresh plan ID. Platform, renderer, display and hard limits still
+apply. Turning adaptation on clears author exceptions.
+An engine write returns a `changeId` for the Undo toast. Passing that ID
+to `undoLastPerformanceChange` prevents an old toast undoing a later edit.
+
+`performance-history` in app data holds per-installation, digest-verified
+approvals and up to 20 changes. Every transaction stages sibling files and
+journals the old and new contents of gameinfo.gi, any affected video files,
+the sidecar and the history index. Removing the journal commits the change.
+Recovery restores the old bytes or original absence and leaves external
+edits untouched. Undo checks that files still match the last write.
+Last-working restore and `restorePerformanceHistoryEntry(id)` replay a
+verified approval on today's base, preserving local search paths and the
+currently managed CompLock sources. The latest entry's `canUndo` tells
+the renderer whether a previous change is available. Undo also checks
+for changes to coupled modules before writing. A game session observed
+running for at least a minute can mark its approval as working on exit.
+The approved digest and gameinfo.gi
+must still match. Until one is confirmed, restore falls back to a previous
+approval.
+
+`launchWithoutPerformance` temporarily removes managed edits independently
+of VPK stashing. A restart can resume the pending restoration. The files
+return after a confirmed exit, a cancelled start or a failed launch.
+The game can rewrite video settings during play, so the restore can rebase
+onto current files.
 
 ### Marker grammar
 
@@ -247,7 +324,7 @@ can be stale, absent, or from a hand-copied install.
 // ==== Grimoire Performance Config BEGIN (preset=<id> v<version> @<commit12>) ====
 ```
 
-`@<commit12>` is the upstream commit the preset was generated from, and it is
+`@<commit12>` identifies the local definition or pinned upstream commit. It is
 load-bearing, not decoration: these upstreams version in prose (Sqooky publishes
 no git tags at all), so a regenerated preset can carry the same `version` string
 and a different body. The commit is what makes "is the body in this file the body
@@ -316,19 +393,11 @@ guessed. Left open deliberately.
 
 - Generic ingestion of arbitrary GameBanana gameinfo.gi configs (unsafe, see
   evidence above).
-- Writing `video.txt` display settings (resolution, window mode, monitor,
-  refresh rate, gamma, V-Sync, frame cap). Render settings are written; these
-  never are.
 - dyson and other full-file replacement configs (no manifest, no relationship,
   per-patch churn; would force the unsafe auto-diff path).
 
 ## Still open
 
-- **Boolean normalization.** Nothing normalizes `1<->true` / `0<->false` when
-  comparing convar values, so a config that writes `true` where the baseline
-  writes `1` shows up as a change. Harmless today (the written value is the
-  author's own), but a cross-preset or conflict comparison needs a
-  `normalizeConvarValue` helper first.
 - **User-exposed sliders from an upstream-owned manifest**, ideally hosted in the
   OptimizationLock repo, Zod-validated, with a bundled pinned fallback. Controls:
   `key / section / type / range / presetValues / description / warning /
@@ -337,22 +406,22 @@ guessed. Left open deliberately.
   Fixes/` (SinnersLightFix, SoulContainer, ScopeDownscale,
   OptimizedMcGinnisWall). They belong in the normal VPK pipeline, not the
   gameinfo patcher. OptiLock's Potato configs ship `r_texture_stream_mip_bias`
-  6 and 8, written as shipped, and its README says past 4 you need Sinner's
+  6 and 8, subject to hardware limits, and its README says past 4 you need Sinner's
   Light Fix, so these configs currently rely on the user installing it.
-- **Ask Sqooky to cut git tags.** It costs them one command and upgrades four of
-  the six pins from a bare SHA to a real release.
+- **Ask Sqooky to cut git tags.** Published tags would give the five
+  OptimizationLock presets a release identifier alongside the commit.
 
 ## Updating presets
 
 ```bash
-pnpm perf:presets                    # regenerate from the current pins
-pnpm perf:presets --check            # verify the committed data matches the pins
-pnpm perf:presets --refresh all      # move pins deliberately, then regenerate
-pnpm perf:presets --refresh optilock-fps
+npx --yes pnpm@12 perf:presets                    # regenerate from the current pins
+npx --yes pnpm@12 perf:presets --check            # verify the committed data matches the pins
+npx --yes pnpm@12 perf:presets --refresh all      # move pins deliberately, then regenerate
+npx --yes pnpm@12 perf:presets --refresh optilock-fps
 ```
 
-Upstream is the source of truth for preset contents; never hand-tune values and
-never hand-edit `performanceConfigData.ts`. A sha256 mismatch is a hard failure
+Edit Clean FPS in the manifest. Community preset values come directly from
+upstream. Never hand-edit `performanceConfigData.ts`. A sha256 mismatch is a hard failure
 by design: it means a tag moved, a branch was force-pushed, or the fetch was
 tampered with, and none of those should quietly change what Grimoire writes into
 someone's `gameinfo.gi`. A tag-pinned source is also checked against the tag it

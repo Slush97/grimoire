@@ -24,16 +24,31 @@
 // the user's video.txt (performanceVideo.ts). That half rides along with every
 // apply and remove, but its undo record lives in the sidecar, not in markers.
 import { createHash } from 'crypto';
-import { existsSync, readFileSync, unlinkSync, writeFileSync } from 'fs';
+import { existsSync, readFileSync, writeFileSync } from 'fs';
 import { dirname, join } from 'path';
-import { getGameinfoPath } from './deadlock';
-import { applyVideo, getVideoPath, revertVideo, videoApplied, type VideoState } from './performanceVideo';
+import { exactChoice } from '../../../src/lib/performanceSelection';
+import { gameinfoBackupPathFor, getGameinfoPath } from './deadlock';
+import { assertSteamIdle } from './gameBuild';
+import { applyVideo, getVideoPath, isVideoPath, revertVideo, videoApplied, type VideoState } from './performanceVideo';
 import type {
     PerformanceConfigStatus,
     PerformanceConvarPins,
     PerformancePresetSummary,
 } from '../../../src/types/electron';
-import { keyExcluded, type ConvarLayout } from './performancePresetGen';
+import type {
+    PerformanceHardwareProfile, PerformanceHistoryEntry, PerformanceOperation, PerformancePlanPreview,
+    PerformancePlanRequest, PerformancePlanWarning, PerformancePolicyOptions, PerformanceUpstreamDiff,
+} from '../../../src/types/performance';
+import { keyExcluded, normalizeConvarValue, parseConfig, parseVideoConfig, type ConvarLayout } from './performancePresetGen';
+import { currentHardwareProfile } from './performanceHardware';
+import { classifyPerformanceOperation, operationId, validPerformanceValue } from './performancePolicy';
+import {
+    finalizePerformancePlan, performanceDigest, presetPlanSource, resolvePerformancePlan, sourceOperations,
+    type PerformanceOverrides as Overrides, type PerformancePlanSource,
+} from './performancePlan';
+import {
+    PerformanceHistory, readPerformanceFile, type ApprovedPerformancePlan, type PerformanceFileChange,
+} from './performanceHistory';
 import {
     CLASSIFICATION,
     DEFAULT_PRESET_ID,
@@ -72,6 +87,17 @@ function resolvePreset(
     version?: string | null
 ): PerformancePreset {
     const id = presetId ?? DEFAULT_PRESET_ID;
+    // Installing a coupled module alone must not opt the player into a
+    // performance preset. This empty base is never offered in the picker.
+    if (id === 'complock-only') {
+        const base = getPreset(DEFAULT_PRESET_ID);
+        return {
+            ...base, id, name: 'CompLock', author: 'HoppCX & jcStani', version: '1',
+            upstream: { ...base.upstream, credit: 'HoppCX & jcStani', url: 'https://deadlockconfig.com/',
+                commit: performanceDigest('complock-only'), license: 'CompLock' },
+            sectionOps: [], convars: [], convarLayout: [], optIn: [], video: [],
+        };
+    }
     if (version && !hasVersion(id, version)) {
         const extra = extraPresetResolver?.(id, version);
         if (extra && extra.id === id) return extra;
@@ -89,7 +115,6 @@ const MARKER = 'grimoire-perf';
 // parse; a missing commit reads as "cannot prove it matches".
 const BEGIN_RE =
     /Grimoire Performance Config BEGIN \(preset=([\w-]+) v(.+?)(?: @([0-9a-f]{6,40}))?\)/;
-const GAMEINFO_BACKUP_SUFFIX = '.grimoire-bak';
 // Applied-state sidecar, stored next to gameinfo.gi (game updates replace
 // gameinfo.gi but leave foreign files alone). Owned by the main process only,
 // so a renderer settings save can never clobber it. Its presence without the
@@ -103,37 +128,13 @@ const GAMEINFO_BACKUP_SUFFIX = '.grimoire-bak';
 // Remove restores the original file regardless of overrides.
 const STATE_FILENAME = 'grimoire-performance.json';
 
-/** A user deviation from the preset for one managed key: a different value,
- *  or omit (the user deleted / commented out the preset line). Keys are
- *  `<section path>/<key>`, e.g. `ConVars/citadel_unit_status_use_new`. */
-type OverrideEntry = { value?: string; omit?: boolean };
-type Overrides = Record<string, OverrideEntry>;
-
-/** One change to the global pin map: set/replace a value, remove the pin with
- *  `value: null`, or toggle it while keeping its value. */
-interface ConvarPinUpdate {
-    value?: string | null;
-    enabled?: boolean;
-}
-
-/** Options for one apply. `presetId` picks which bundled preset to write;
- *  `optIns` are the gameplay/visibility convar keys to include (anything not
- *  listed stays out of the file). Undefined uses the creator defaults:
- *  visibility/camera on, developer/testing tools off. An explicit empty list
- *  disables every optional gameplay setting. `version` picks which bundled
- *  upstream release of that preset to write, defaulting to the newest.
- *  A preset whose upstream ships a video.txt always writes it too;
- *  `videoVariant` picks which one when the release ships several. */
-export interface ApplyOptions {
-    presetId?: string;
-    version?: string | null;
-    optIns?: string[];
-    resetOverrides?: boolean;
-    /** Write the preset's video values over ones changed in game since. */
-    restoreVideo?: boolean;
-    videoVariant?: string | null;
-    /** One-shot edits to the global pin map, shared by every preset. */
-    pinnedUpdates?: Record<string, ConvarPinUpdate>;
+/** Only main-process callers can supply operation sources or hardware. */
+export interface ApplyOptions extends PerformancePlanRequest {
+    hardware?: PerformanceHardwareProfile;
+    additionalSources?: PerformancePlanSource[];
+    resetPolicy?: boolean;
+    /** Diff a bundled update even when a mutable checked release exists. */
+    reviewBundled?: boolean;
 }
 
 /** The video.txt variant to write: the requested one when the release ships
@@ -146,7 +147,7 @@ function pickVideoVariant(preset: PerformancePreset, wanted: string | null | und
 
 /** The convars a preset writes for a given opt-in selection: its performance
  *  body plus only the opted-in gameplay controls, in preset order. */
-function effectiveConvars(
+function selectedConvars(
     preset: PerformancePreset,
     optIns: string[] | undefined
 ): ReadonlyArray<readonly [string, string]> {
@@ -171,10 +172,6 @@ function statePath(gameinfoPath: string): string {
     return join(dirname(gameinfoPath), STATE_FILENAME);
 }
 
-function backupPathFor(gameinfoPath: string): string {
-    return `${gameinfoPath}${GAMEINFO_BACKUP_SUFFIX}`;
-}
-
 function hasConVars(text: string): boolean {
     const normalized = text.includes('\r\n') ? text.split('\r\n').join('\n') : text;
     return findSectionByPath(normalized, ['ConVars']) !== null;
@@ -189,7 +186,7 @@ function hasConVars(text: string): boolean {
 function canRestoreBackup(gameinfoPath: string, content: string): boolean {
     if (hasConVars(content)) return false;
     try {
-        return hasConVars(readFileSync(backupPathFor(gameinfoPath), 'utf-8'));
+        return hasConVars(readFileSync(gameinfoBackupPathFor(gameinfoPath), 'utf-8'));
     } catch {
         return false; // no backup, or unreadable
     }
@@ -206,51 +203,41 @@ function stripComment(line: string): string {
     return idx >= 0 ? line.slice(0, idx) : line;
 }
 
-// Locate a `name { ... }` block via balanced-brace scanning, searching only
-// within [from, to). Returns the body range (inside the braces) or null.
-// Comment-only mentions of the name don't match because they are never
-// followed by an opening brace on the uncommented part of the text.
-function findSection(
-    content: string,
-    name: string,
-    from: number,
-    to: number
-): { bodyStart: number; bodyEnd: number } | null {
-    const re = new RegExp(`(^|[\\s}])${name}\\s*\\{`, 'g');
-    re.lastIndex = from;
-    let match: RegExpExecArray | null;
-    while ((match = re.exec(content)) && match.index < to) {
-        // Skip matches on commented lines.
-        const lineStart = content.lastIndexOf('\n', match.index) + 1;
-        const lineText = content.slice(lineStart, content.indexOf('{', match.index));
-        if (lineText.includes('//')) continue;
-
-        const bodyStart = content.indexOf('{', match.index) + 1;
-        let depth = 1;
-        for (let i = bodyStart; i < to; i++) {
-            const ch = content[i];
-            if (ch === '{') depth++;
-            else if (ch === '}') {
-                depth--;
-                if (depth === 0) return { bodyStart, bodyEnd: i };
-            }
-        }
-        return null; // unbalanced
-    }
-    return null;
-}
-
+// Match complete section paths. A bare section name must never select a
+// same-named descendant, for example a nested block under FileSystem.
+// Ignore braces in comments and strings and support a quoted GameInfo root.
 function findSectionByPath(
     content: string,
     path: string[]
 ): { bodyStart: number; bodyEnd: number } | null {
-    let range = { bodyStart: 0, bodyEnd: content.length };
-    for (const name of path) {
-        const next = findSection(content, name, range.bodyStart, range.bodyEnd);
-        if (!next) return null;
-        range = next;
+    const wanted = path.map((segment) => segment.toLowerCase());
+    if (wanted[0] !== 'gameinfo') wanted.unshift('gameinfo');
+    const tokens = /\/\/[^\n]*|"(?:[^"\\]|\\.)*"|[{}]|[a-z_][\w.]*/gi;
+    let name = '';
+    let depth = 0;
+    let matched = 0;
+    let bodyStart = -1;
+    let token: RegExpExecArray | null;
+    while ((token = tokens.exec(content))) {
+        const part = token[0];
+        if (part.startsWith('//')) continue;
+        if (part === '{') {
+            if (depth === matched && wanted[depth] === name.toLowerCase()) {
+                matched++;
+                if (matched === wanted.length) bodyStart = tokens.lastIndex;
+            }
+            depth++;
+        } else if (part === '}') {
+            if (bodyStart >= 0 && depth === wanted.length) return { bodyStart, bodyEnd: token.index };
+            if (--depth < 0) return null;
+            matched = Math.min(matched, depth);
+        } else {
+            name = !depth && /^"gameinfo"$/i.test(part) ? 'gameinfo' : part;
+            continue;
+        }
+        name = '';
     }
-    return range;
+    return null;
 }
 
 // Indentation used by the section's first non-empty line, so injected lines
@@ -270,18 +257,19 @@ function matchEntryLine(
     line: string,
     key: string
 ): { prefix: string; value: string; suffix: string } | null {
-    const re = new RegExp(`^([ \\t]*"?${key}"?[ \\t]+)("[^"]*"|[^\\s/]+)(.*)$`);
+    const escaped = key.replaceAll('.', '\\.');
+    const re = new RegExp(`^([ \\t]*"?${escaped}"?[ \\t]+)("[^"]*"|[^\\s/]+)(.*)$`, 'i');
     const m = re.exec(line);
     if (!m) return null;
     // Reject hits where the key only appears inside a comment.
     const beforeKey = stripComment(line);
-    if (!new RegExp(`(^|[ \\t"])${key}([ \\t"]|$)`).test(beforeKey)) return null;
+    if (!new RegExp(`(^|[ \\t"])${escaped}([ \\t"]|$)`, 'i').test(beforeKey)) return null;
     return { prefix: m[1], value: m[2], suffix: m[3] };
 }
 
 // The key of an active `key "value"` entry line, or null.
 function entryKey(line: string): string | null {
-    const m = /^[ \t]*"?([A-Za-z_]\w*)"?[ \t]+("[^"]*"|[^\s/]+)/.exec(stripComment(line));
+    const m = /^[ \t]*"?([A-Za-z_][\w.]*)"?[ \t]+("[^"]*"|[^\s/]+)/.exec(stripComment(line));
     return m ? m[1] : null;
 }
 
@@ -300,7 +288,7 @@ function managedConvarValues(content: string): Record<string, string> {
         if (!line.includes(`// ${MARKER}`)) continue;
         const key = entryKey(line);
         const entry = key ? matchEntryLine(line, key) : null;
-        if (key && entry) values[key] = unquote(entry.value);
+        if (key && entry) values[key.toLowerCase()] = unquote(entry.value);
     }
     return values;
 }
@@ -373,10 +361,12 @@ function activeConvars(content: string): ActiveConvarsResult {
 }
 
 function sameConvars(a: Map<string, string>, b: Map<string, string>): boolean {
-    return a.size === b.size && [...a].every(([key, value]) => b.get(key) === value);
+    return a.size === b.size && [...a].every(([key, value]) => b.has(key) &&
+        normalizeConvarValue(b.get(key)!) === normalizeConvarValue(value));
 }
 
 function unmarkedPerformanceStatus(
+    deadlockPath: string,
     gameinfoPath: string,
     content: string,
     live: Map<string, string> | null,
@@ -384,7 +374,7 @@ function unmarkedPerformanceStatus(
 ): PerformanceConfigStatus | null {
     let baseline: Map<string, string> | null = null;
     try {
-        const parsed = activeConvars(readFileSync(backupPathFor(gameinfoPath), 'utf-8'));
+        const parsed = activeConvars(readFileSync(gameinfoBackupPathFor(gameinfoPath), 'utf-8'));
         if (parsed.kind === 'ok') baseline = parsed.convars;
     } catch {
         // The recovery snapshot is best-effort, even on normal installations.
@@ -394,32 +384,19 @@ function unmarkedPerformanceStatus(
     // can actually be patched by reapply.
     if (live && baseline && sameConvars(live, baseline) && hasConVars(content)) return null;
 
-    const preset = resolvePreset(sidecar.presetId, sidecar.version);
-    const overrides: Overrides = { ...(allOverrides(sidecar)[sidecar.presetId] ?? {}) };
-    for (const [key, pin] of Object.entries(sidecar.pinnedConvars ?? {})) {
-        if (pin.enabled && !keyExcluded(key, CLASSIFICATION)) {
-            overrides[`ConVars/${key}`] = { value: pin.value };
-        }
-    }
-    const convars = effectiveConvars(preset, sidecar.optIns);
-    const expected = new Map<string, string>();
-    for (const [key, value] of convars) {
-        const override = overrides[`ConVars/${key}`];
-        if (override?.omit) continue;
-        expected.set(key.toLowerCase(), override?.value ?? value);
-    }
-    const presetConvarKeys = new Set(convars.map(([key]) => key));
-    const optInKeys = new Set(preset.optIn.map((control) => control.key));
-    for (const [okey, override] of Object.entries(overrides)) {
-        if (!okey.startsWith('ConVars/') || override.value === undefined) continue;
-        const key = okey.slice('ConVars/'.length);
-        if (presetConvarKeys.has(key) || optInKeys.has(key)) continue;
-        expected.set(key.toLowerCase(), override.value);
-    }
+    const approved = approvedFor(deadlockPath, sidecar, sidecar.presetId);
+    const preset = approved?.preset ?? definitionFor(deadlockPath, sidecar, sidecar.presetId, sidecar.version);
+    const plan = approved?.plan ?? resolvePerformancePlan({
+        sources: [presetPlanSource(preset, sidecar.optIns ?? [])],
+        hardware: currentHardwareProfile(deadlockPath),
+        overrides: allOverrides(sidecar)[sidecar.presetId],
+        pinnedConvars: sidecar.pinnedConvars,
+    });
+    const expected = new Map(plan.effectiveConvars.map(([key, value]) => [key.toLowerCase(), value]));
     const hasBaselineDiff = !!baseline && [...expected].some(([key, value]) => baseline.get(key) !== value);
     const matches = !!live && !!baseline && preset.id === sidecar.presetId &&
         preset.version === sidecar.version && expected.size > 0 && hasBaselineDiff &&
-        [...expected].every(([key, value]) => live.get(key) === value);
+        [...expected].every(([key, value]) => live.has(key) && normalizeConvarValue(live.get(key)!) === normalizeConvarValue(value));
 
     return {
         ...status('unmanaged', matches
@@ -464,21 +441,28 @@ function isCurrentDefinition(preset: PerformancePreset, marker: AppliedMarker): 
 // banked as a permanent override, surviving the user opting back out.
 function presetKeyIndex(
     preset: PerformancePreset,
-    convars: ReadonlyArray<readonly [string, string]>
+    convars: ReadonlyArray<readonly [string, string]>,
+    components: readonly PerformancePlanSource[]
 ): Map<string, { okey: string; value: string } | null> {
     const idx = new Map<string, { okey: string; value: string } | null>();
     // An enabled opt-in arrives twice (from convars and from preset.optIn)
     // under the same override key; only a key shared by different entries is
     // ambiguous.
     const put = (bare: string, okey: string, value: string) => {
-        const prev = idx.get(bare);
-        if (prev === undefined) idx.set(bare, { okey, value });
-        else if (prev !== null && prev.okey !== okey) idx.set(bare, null);
+        const key = bare.toLowerCase();
+        const prev = idx.get(key);
+        if (prev === undefined || prev?.okey.toLowerCase() === okey.toLowerCase()) idx.set(key, { okey, value });
+        else idx.set(key, null);
     };
     for (const [key, value] of convars) put(key, `ConVars/${key}`, value);
     for (const control of preset.optIn) put(control.key, `ConVars/${control.key}`, control.value);
     for (const op of preset.sectionOps) {
         if (!op.remove) put(op.key, `${op.path.join('/')}/${op.key}`, op.value!);
+    }
+    // Harvest against the complete source stack that wrote the file.
+    // Otherwise removing a component would bank its settings as user edits.
+    for (const op of components.flatMap(sourceOperations)) {
+        if (op.path[0] !== 'video.txt' && op.value !== undefined) put(op.key, operationId(op), op.value);
     }
     return idx;
 }
@@ -519,9 +503,10 @@ function harvestOverrides(
     preset: PerformancePreset,
     convars: ReadonlyArray<readonly [string, string]>,
     marker: AppliedMarker | null,
-    rulesMoved: boolean
+    rulesMoved: boolean,
+    components: readonly PerformancePlanSource[]
 ): Overrides {
-    const idx = presetKeyIndex(preset, convars);
+    const idx = presetKeyIndex(preset, convars, components);
     const overrides: Overrides = {};
     const addedToken = `// ${MARKER} added`;
     const wasRe = new RegExp(`^(.*?) // ${MARKER} was ("[^"]*"|\\S+)\\s*$`);
@@ -538,7 +523,7 @@ function harvestOverrides(
             const key = entryKey(active);
             if (!key) continue;
             const entry = matchEntryLine(active, key);
-            const managed = idx.get(key);
+            const managed = idx.get(key.toLowerCase());
             if (managed === null) continue; // ambiguous bare key
             if (!managed) {
                 // Not in the preset: the user's own convar inside our block,
@@ -551,7 +536,7 @@ function harvestOverrides(
                 continue;
             }
             if (isCommented) overrides[managed.okey] = { omit: true };
-            else if (!drift && entry && unquote(entry.value) !== managed.value) {
+            else if (!drift && entry && normalizeConvarValue(unquote(entry.value)) !== normalizeConvarValue(managed.value)) {
                 overrides[managed.okey] = { value: unquote(entry.value) };
             }
             continue;
@@ -560,8 +545,8 @@ function harvestOverrides(
         if (was && !drift) {
             const key = entryKey(was[1]);
             const entry = key ? matchEntryLine(was[1], key) : null;
-            const managed = key ? idx.get(key) : null;
-            if (managed && entry && unquote(entry.value) !== managed.value) {
+            const managed = key ? idx.get(key.toLowerCase()) : null;
+            if (managed && entry && normalizeConvarValue(unquote(entry.value)) !== normalizeConvarValue(managed.value)) {
                 overrides[managed.okey] = { value: unquote(entry.value) };
             }
         }
@@ -577,11 +562,11 @@ function harvestOverrides(
             content
                 .slice(convarRange.bodyStart, convarRange.bodyEnd)
                 .split('\n')
-                .map(entryKey)
+                .map((line) => entryKey(line)?.toLowerCase())
                 .filter(Boolean)
         );
         for (const [key] of convars) {
-            if (!activeKeys.has(key)) overrides[`ConVars/${key}`] = { omit: true };
+            if (!activeKeys.has(key.toLowerCase())) overrides[`ConVars/${key}`] = { omit: true };
         }
     }
     return overrides;
@@ -594,46 +579,38 @@ function harvestOverrides(
 /** What an apply wrote into video.txt, and which video.txt that was. */
 type VideoRecord = VideoState & { path: string };
 
-/** Take video.txt from whatever an earlier apply left there to `settings`.
- *  When the game now reads a different video.txt (it created the userdata
- *  copy, or another Steam account launched it), the old one is reverted first.
- *  A missing or unrecognizable file skips the video half (the earlier record
- *  is kept, so Remove can still undo it) and the note says so. A file that
- *  cannot be read or written throws: the caller rolls back gameinfo.gi rather
- *  than leave the two halves describing different presets. */
-function syncVideo(
+/** Simulate the full move, including reverting a previous Steam account.
+ *  No file is written until the gameinfo and sidecar are ready too. */
+function planVideo(
     deadlockPath: string,
     previous: VideoRecord | null,
     settings: ReadonlyArray<readonly [string, string]>,
-    restore: boolean
-): { state: VideoRecord | null; note: string } {
+    restore: boolean,
+    unavailable: Map<string, PerformancePlanWarning>
+): { state: VideoRecord | null; files: PerformanceFileChange[]; note: string } {
+    const files: PerformanceFileChange[] = [];
     const path = getVideoPath(deadlockPath);
     if (previous && (previous.path !== path || !settings.length)) {
-        revertVideoFile(previous);
+        if (!isVideoPath(deadlockPath, previous.path)) throw new Error('PERFORMANCE_INVALID_TARGET');
+        const before = readPerformanceFile(previous.path);
+        if (before !== null) files.push({ path: previous.path, before, after: revertVideo(before, previous) });
         previous = null;
     }
-    if (!settings.length) return { state: null, note: '' };
-    if (!existsSync(path)) {
-        return { state: previous, note: ' Video settings skipped: launch Deadlock once, then apply again.' };
+    if (!settings.length) return { state: null, files, note: '' };
+    const before = readPerformanceFile(path);
+    const result = before === null ? null : applyVideo(before, settings, previous, restore);
+    if (!result?.ok) {
+        for (const [key] of settings) unavailable.set('video.txt/' + key, result ? 'videoInvalid' : 'videoMissing');
+        return { state: previous, files, note: ' Video settings skipped.' };
     }
-    const text = readFileSync(path, 'utf-8');
-    const result = applyVideo(text, settings, previous, restore);
-    if (!result.ok) return { state: previous, note: ` ${result.error}, so its settings were skipped.` };
-    if (result.text !== text) writeFileSync(path, result.text, 'utf-8');
-    const n = Object.keys(result.state.written).length;
-    return {
-        state: { ...result.state, path },
-        note: n ? ` Set ${n} video setting${n === 1 ? '' : 's'}.` : '',
-    };
-}
-
-/** Throws when video.txt exists but cannot be restored, so Remove keeps the
- *  record instead of forgetting values it never put back. */
-function revertVideoFile(state: VideoRecord | undefined): void {
-    if (!state || !existsSync(state.path)) return;
-    const text = readFileSync(state.path, 'utf-8');
-    const restored = revertVideo(text, state);
-    if (restored !== text) writeFileSync(state.path, restored, 'utf-8');
+    files.push({ path, before, after: result.text });
+    const actual = new Map(parseVideoConfig(result.text));
+    for (const [key, value] of settings) {
+        if (!actual.has(key) || normalizeConvarValue(actual.get(key)!) !== normalizeConvarValue(value)) {
+            unavailable.set('video.txt/' + key, 'videoEdited');
+        }
+    }
+    return { state: { ...result.state, path }, files, note: '' };
 }
 
 /** Values written to a video.txt the game no longer reads count as not
@@ -642,7 +619,7 @@ function videoStatus(
     deadlockPath: string,
     state: VideoRecord | undefined
 ): PerformanceConfigStatus['video'] {
-    if (!state) return undefined;
+    if (!state || !isVideoPath(deadlockPath, state.path)) return undefined;
     const total = Object.keys(state.written).length;
     if (state.path !== getVideoPath(deadlockPath)) return { applied: 0, total };
     try {
@@ -682,7 +659,14 @@ function applyOp(content: string, op: SectionOp, notes: string[] = []): string |
     const lines = body.split('\n');
 
     let edited = false;
+    let depth = 0;
     for (let i = 0; i < lines.length; i++) {
+        // An op on GameInfo must never rewrite similarly named entries
+        // further down, especially Game in FileSystem/SearchPaths.
+        const line = stripComment(lines[i]).replace(/"[^"]*"/g, '');
+        const nested = depth > 0;
+        depth += (line.match(/{/g)?.length ?? 0) - (line.match(/}/g)?.length ?? 0);
+        if (nested || depth > 0) continue;
         const entry = matchEntryLine(lines[i], op.key);
         if (!entry) continue;
         if (op.remove) {
@@ -708,302 +692,485 @@ function applyOp(content: string, op: SectionOp, notes: string[] = []): string |
     return content.slice(0, range.bodyStart) + added + content.slice(range.bodyStart);
 }
 
-export function applyPerformanceConfig(
-    deadlockPath: string | null,
-    opts?: ApplyOptions
-): PerformanceConfigStatus {
-    if (!deadlockPath) return status('error', 'Deadlock path not configured.');
+interface PreparedApply {
+    plan: PerformancePlanPreview;
+    files: PerformanceFileChange[];
+    approval: ApprovedPerformancePlan;
+    result: PerformanceConfigStatus;
+}
+
+function approvedFor(
+    deadlockPath: string,
+    sidecar: AppliedState | null,
+    id: string,
+    version?: string | null
+): ApprovedPerformancePlan | null {
+    if (!sidecar?.approvedDigest || sidecar.presetId !== id || (version && sidecar.version !== version)) return null;
+    const approval = new PerformanceHistory(deadlockPath).approved(sidecar.approvedDigest);
+    if (approval.preset.id !== id || approval.preset.version !== sidecar.version) {
+        throw new Error('PERFORMANCE_DAMAGED_SNAPSHOT');
+    }
+    return approval;
+}
+
+function definitionFor(
+    deadlockPath: string,
+    sidecar: AppliedState | null,
+    id: string,
+    version: string,
+    content?: string
+): PerformancePreset {
+    const candidate = approvedFor(deadlockPath, sidecar, id, version)?.preset ??
+        new PerformanceHistory(deadlockPath).legacySource(id, version) ?? resolvePreset(id, version);
+    // A prose version can identify different commits. Before approvals
+    // existed, the file's markers may be the only surviving source.
+    const marker = content && !sidecar?.approvedDigest ? BEGIN_RE.exec(content) : null;
+    if (content && marker && marker[1] === id && marker[2] === version &&
+        candidate.id === id && !isCurrentDefinition(candidate, readMarker(marker))) {
+        return legacyPresetFromMarkers(content, sidecar);
+    }
+    return candidate;
+}
+
+export function preserveLegacyPerformanceRevision(deadlockPath: string, preset: PerformancePreset): void {
+    const history = new PerformanceHistory(deadlockPath);
+    history.recover();
+    const gameinfo = getGameinfoPath(deadlockPath);
+    const sidecar = readAppliedState(gameinfo);
+    if (sidecar?.approvedDigest || sidecar?.removed || history.legacySource(preset.id, preset.version)) return;
+    const match = BEGIN_RE.exec(readPerformanceFile(gameinfo) ?? '');
+    const installed = match
+        ? match[1] === preset.id && isCurrentDefinition(preset, readMarker(match))
+        : sidecar?.presetId === preset.id && sidecar.version === preset.version;
+    if (installed) history.saveLegacySource(preset);
+}
+
+function policyFrom(opts: ApplyOptions, previous?: PerformancePolicyOptions): PerformancePolicyOptions {
+    const layers = { ...(!opts.replaceLayers && previous?.layers), ...opts.layers };
+    if (opts.resetPolicy && layers['textures-memory'] === true) delete layers['textures-memory'];
+    return {
+        safetyShield: opts.safetyShield ?? previous?.safetyShield ?? true,
+        allowDisplayOverrides: opts.allowDisplayOverrides ?? previous?.allowDisplayOverrides ?? false,
+        layers,
+        allowedKeys: opts.allowedKeys ?? previous?.allowedKeys ?? [],
+    };
+}
+
+/** The legacy apply sentinel follows an existing approval. A checked
+ *  candidate can replace it only via preview and commit. */
+function prepareApply(
+    deadlockPath: string,
+    opts: ApplyOptions,
+    reviewLatest: boolean,
+    replay?: AppliedState,
+    readOnly = false
+): PreparedApply | PerformanceConfigStatus {
     const gameinfoPath = getGameinfoPath(deadlockPath);
+    const history = new PerformanceHistory(deadlockPath);
+    if (readOnly) {
+        if (existsSync(history.pending)) throw new Error('PERFORMANCE_RECOVERY_REQUIRED');
+    } else history.recover();
+    if (!replay && existsSync(history.suspended)) throw new Error('PERFORMANCE_SUSPENDED');
     if (!existsSync(gameinfoPath)) {
         return status('error', 'gameinfo.gi not found. Configure your Deadlock path first.');
     }
+    const original = readFileSync(gameinfoPath, 'utf-8');
+    const crlf = original.includes('\r\n');
+    let content = crlf ? original.split('\r\n').join('\n') : original;
+    const sidecarText = readPerformanceFile(statePath(gameinfoPath));
+    const sidecar = parseAppliedState(sidecarText);
+    const saved = allOverrides(replay ?? sidecar);
+    const applied = BEGIN_RE.exec(content);
+    const id = opts.presetId ?? applied?.[1] ?? DEFAULT_PRESET_ID;
+    const same = !!replay || ((applied?.[1] ?? sidecar?.presetId) === id && !sidecar?.removed);
+    const approved = same ? approvedFor(deadlockPath, replay ?? sidecar, id) : null;
+    const activeVersion = same ? (replay?.version ?? approved?.preset.version ?? applied?.[2] ?? sidecar?.version) : null;
+    const reviewing = reviewLatest && (opts.version === 'latest' || opts.reviewBundled === true);
+    const useActive = !reviewing && same && (!opts.version || opts.version === 'latest' || opts.version === activeVersion);
+    const priorApproval = applied ? approvedFor(deadlockPath, sidecar, applied[1], applied[2]) : null;
+    const appliedPreset = applied ? priorApproval?.preset ??
+        definitionFor(deadlockPath, sidecar, applied[1], applied[2], content) : null;
+    const checked = reviewing ? opts.reviewBundled ? getPreset(id) : extraPresetResolver?.(id, 'latest') : null;
+    if (reviewing && checked?.id !== id) throw new Error('PERFORMANCE_SOURCE_MISSING');
+    if (same && !reviewing && !useActive && !hasVersion(id, opts.version)) throw new Error('PERFORMANCE_SOURCE_MISSING');
+    const preset = checked ?? (useActive && activeVersion
+        ? approved?.preset ?? (!replay ? appliedPreset : null) ??
+            history.legacySource(id, activeVersion) ?? resolvePreset(id, activeVersion)
+        : resolvePreset(id, opts.version));
+    if (useActive && activeVersion && (applied || opts.version) && preset.version !== activeVersion) throw new Error('PERFORMANCE_SOURCE_MISSING');
+    if (!/^[\w-]+$/.test(preset.id) || !/^[\w.+/-]+$/.test(preset.version) ||
+        !/^[a-f0-9]{6,64}$/i.test(preset.upstream.commit)) throw new Error('PERFORMANCE_INVALID_SOURCE');
+    const policy = policyFrom(opts, approved?.policy);
+    const activeApproval = priorApproval ?? (sidecar && !sidecar.removed
+        ? approvedFor(deadlockPath, sidecar, sidecar.presetId)
+        : replay && existsSync(history.suspended) ? approved : null);
+    const activeModules = activeApproval?.additionalSources.filter(source => source.kind === 'complock') ?? [];
+    const additionalSources = opts.additionalSources ?? (replay
+        ? [...(approved?.additionalSources.filter(source => source.kind !== 'complock') ?? []), ...activeModules]
+        : approved?.additionalSources ?? activeModules);
+    const optIns = (opts.optIns ?? (same && sidecar ? sidecar.optIns ?? [] : creatorDefaultOptIns(preset)))
+        .filter((key) => preset.optIn.some((control) => control.key === key));
+    const videoVariant = pickVideoVariant(preset, opts.videoVariant === undefined && reviewLatest && same
+        ? sidecar?.videoVariant : opts.videoVariant);
+    const hardware = opts.hardware ?? currentHardwareProfile(deadlockPath);
+    const switching = appliedPreset !== null && appliedPreset.id !== preset.id;
 
-    const preset = resolvePreset(opts?.presetId ?? DEFAULT_PRESET_ID, opts?.version);
-    const optIns = (opts?.optIns ?? creatorDefaultOptIns(preset)).filter((key) =>
-        preset.optIn.some((control) => control.key === key)
-    );
-    const convars = effectiveConvars(preset, optIns);
-
-    try {
-        const original = readFileSync(gameinfoPath, 'utf-8');
-        const crlf = original.includes('\r\n');
-
-        // Work in LF-space (see header comment), restore the EOL style on write.
-        let content = crlf ? original.split('\r\n').join('\n') : original;
-
-        const sidecar = readAppliedState(gameinfoPath);
-        const saved = allOverrides(sidecar);
-        // What is in the file right now, which is not necessarily what we are
-        // about to write: the user may be switching presets.
-        const applied = BEGIN_RE.exec(content);
-        // Resolve the applied preset at the version its own marker records, not
-        // at the newest one we bundle. Overrides are harvested against it, so
-        // reading a rolled-back file with the newest definition would attribute
-        // every difference between the two releases to the user. A version the
-        // bundle does not know may still resolve from the track-latest cache.
-        const appliedPreset = applied ? resolvePreset(applied[1], applied[2]) : null;
-        const switching = appliedPreset !== null && appliedPreset.id !== preset.id;
-
-        // Hand edits are harvested against the preset that is actually in the
-        // file (its keys and values are the ones on disk) and banked under that
-        // preset's id. What we then layer on is the incoming preset's own
-        // saved overrides: a value the user chose for one preset is rarely the
-        // right value for a differently-tuned one.
-        //
-        // The marker is passed too: if it does not describe the definition we
-        // bundle for that preset today, the file's body predates a Grimoire
-        // update and only its unambiguous signals can be read (see
-        // harvestOverrides).
-        if (applied && appliedPreset && !opts?.resetOverrides) {
-            const appliedOptIns = sidecar?.optIns ?? [];
-            // A toggled-off opt-in has no line in the file, so the harvest
-            // cannot see its banked value. Hold it so toggling back on restores it.
-            // A key an enabled pin wrote shows the pin's value, not the user's
-            // per-preset one, so hold that too and never bank the pin's value.
-            const offKeys = new Set(
-                appliedPreset.optIn
-                    .map((control) => control.key)
-                    .filter((key) => !appliedOptIns.includes(key))
-            );
-            const pinnedKeys = new Set(
-                Object.entries(sidecar?.pinnedConvars ?? {})
-                    .filter(([, pin]) => pin.enabled)
-                    .map(([key]) => key)
-            );
-            const held = Object.fromEntries(
-                Object.entries(saved[appliedPreset.id] ?? {}).filter(([okey]) => {
-                    if (!okey.startsWith('ConVars/')) return false;
-                    const key = okey.slice('ConVars/'.length);
-                    return offKeys.has(key) || pinnedKeys.has(key);
-                })
-            );
-            const harvested = Object.fromEntries(
-                Object.entries(
-                    harvestOverrides(
-                        content,
-                        appliedPreset,
-                        effectiveConvars(appliedPreset, appliedOptIns),
-                        readMarker(applied),
-                        // No sidecar keeps the old marker-only reading.
-                        sidecar !== null && sidecar.classification !== CLASSIFICATION_HASH
-                    )
-                ).filter(([okey]) => !(okey.startsWith('ConVars/') && pinnedKeys.has(okey.slice('ConVars/'.length))))
-            );
-            saved[appliedPreset.id] = { ...held, ...harvested };
-        }
-        // Per-preset hand edits, then the enabled global pins on top. An off
-        // pin writes nothing, so the per-preset value or the preset's own
-        // value shows through.
-        let perPresetOverrides: Overrides = {};
-        if (!opts?.resetOverrides) {
-            perPresetOverrides = saved[preset.id] ?? {};
-        } else {
-            delete saved[preset.id];
-        }
-
-        const pins: PerformanceConvarPins = { ...(sidecar?.pinnedConvars ?? {}) };
-        if (opts?.pinnedUpdates) {
-            for (const [key, update] of Object.entries(opts.pinnedUpdates)) {
-                const current = pins[key];
-                if (update.value === null) {
-                    delete pins[key];
-                    continue;
-                }
-                const value = update.value ?? current?.value;
-                if (value === undefined) continue;
-                pins[key] = {
-                    value,
-                    enabled: update.enabled ?? current?.enabled ?? true,
-                };
-            }
-        }
-
-        // A pin on a key a newer build excludes stays in the sidecar but is
-        // never written.
-        const overrides: Overrides = { ...perPresetOverrides };
-        for (const [key, pin] of Object.entries(pins)) {
-            if (pin.enabled && !keyExcluded(key, CLASSIFICATION)) overrides[`ConVars/${key}`] = { value: pin.value };
-        }
-
-        // Reapplying or switching starts from a clean base, so the file always
-        // goes stock -> preset and never accumulates two presets' markers.
-        if (applied) content = removeMarkers(content);
-
-        // One-time recovery copy of the oldest version we have seen, shared
-        // with fixGameinfo's backup so the user has a single restore point.
-        // Only capture a structurally sane file (has ConVars): backing up an
-        // already-empty/corrupt gameinfo would poison the single restore point
-        // and make "Restore Backup" a no-op.
-        const backupPath = backupPathFor(gameinfoPath);
-        if (!existsSync(backupPath) && hasConVars(original)) {
-            try {
-                writeFileSync(backupPath, original, 'utf-8');
-            } catch {
-                // Best-effort: a failed backup must not block the apply.
-            }
-        }
-
-        const skipped: string[] = [];
-        for (const op of preset.sectionOps) {
-            const okey = `${op.path.join('/')}/${op.key}`;
-            const override = overrides[okey];
-            if (override?.omit) continue;
-            const effective =
-                override?.value !== undefined && !op.remove
-                    ? { ...op, value: override.value }
-                    : op;
-            const next = applyOp(content, effective);
-            if (next === null) skipped.push(okey);
-            else content = next;
-        }
-
-        // ConVars: edit keys that already exist (stock entries) in place, and
-        // inject the rest as one marked block right after `ConVars {`, the
-        // insertion point these configs' own instructions use. Never both:
-        // a duplicate convar would have ambiguous engine precedence.
-        let convarRange = findSectionByPath(content, ['ConVars']);
-        if (!convarRange) {
-            const restorable = canRestoreBackup(gameinfoPath, original);
-            const how = restorable
-                ? 'Restore the Grimoire backup below, or verify game files in Steam, then try again.'
-                : 'Verify game files in Steam and try again.';
-            return status('error', `gameinfo.gi has no ConVars section. ${how}`, 0, restorable);
-        }
-        const existing = content.slice(convarRange.bodyStart, convarRange.bodyEnd).split('\n');
-        const existingKeys = new Set(existing.map(entryKey).filter(Boolean));
-        // Hand-installed presets may already have the author's comments.
-        const localNotes = new Set(existing.filter((line) => line.includes('//'))
-            .map((line) => line.slice(line.indexOf('//') + 2).trim()));
-        // Reunite enabled opt-ins with their original sections. Layout may
-        // order and annotate a setting, never introduce a key or a value.
-        const values = new Map(convars);
-        const layout = new Map<string, ConvarLayout>();
-        for (const row of preset.convarLayout ?? []) {
-            if (!values.has(row.key) || overrides[`ConVars/${row.key}`]?.omit) continue;
-            const before = row.before?.filter((note) => !localNotes.has(note)) ?? [];
-            layout.set(row.key, { ...row, before });
-        }
-        const toInject: Array<readonly [string, string]> = [];
-        for (const key of new Set([...layout.keys(), ...values.keys()])) {
-            const override = overrides[`ConVars/${key}`];
-            if (override?.omit) continue;
-            const effective = override?.value ?? values.get(key)!;
-            if (existingKeys.has(key)) {
-                const row = layout.get(key);
-                const notes = [...(row?.before ?? [])];
-                if (row?.inline && !localNotes.has(row.inline)) notes.push(row.inline);
-                content = applyOp(content, { path: ['ConVars'], key, value: effective }, notes)!;
-            } else {
-                toInject.push([key, effective]);
-            }
-        }
-        // The user's own convars (added inside the marked block by hand and
-        // harvested as overrides) ride along in the injected block. Opt-in keys
-        // never do: an override banked for one (a hand edit, or a stale sidecar
-        // that predates optIns) must not resurrect it while it is toggled off.
-        const presetConvarKeys = new Set(convars.map(([key]) => key));
-        const optInKeys = new Set(preset.optIn.map((control) => control.key));
-        for (const [okey, override] of Object.entries(overrides)) {
-            if (!okey.startsWith('ConVars/') || override.value === undefined) continue;
-            const key = okey.slice('ConVars/'.length);
-            if (presetConvarKeys.has(key) || optInKeys.has(key)) continue;
-            if (existingKeys.has(key)) {
-                content = applyOp(content, { path: ['ConVars'], key, value: override.value })!;
-            } else {
-                toInject.push([key, override.value]);
-            }
-        }
-        convarRange = findSectionByPath(content, ['ConVars'])!;
-        const indent = detectIndent(content.slice(convarRange.bodyStart, convarRange.bodyEnd));
-        const width = toInject.length ? Math.max(...toInject.map(([k]) => k.length)) + 1 : 0;
-        const optInNote = optIns.length
-            ? `${indent}// Includes ${optIns.length} creator gameplay setting${optIns.length === 1 ? '' : 's'} [${MARKER}]`
-            : null;
-        const block = [
-            `${indent}// ==== Grimoire Performance Config BEGIN (preset=${preset.id} v${preset.version} @${preset.upstream.commit.slice(0, 12)}) ====`,
-            `${indent}// ${preset.name}: values from ${preset.upstream.credit} (${preset.upstream.license}) [${MARKER}]`,
-            `${indent}// ${preset.upstream.url} @ ${preset.upstream.commit.slice(0, 12)} [${MARKER}]`,
-            ...(optInNote ? [optInNote] : []),
-            `${indent}// remove or change preset via Grimoire Settings [${MARKER}]`,
-            ...toInject.flatMap(([k, v]) => {
-                const row = layout.get(k);
-                const note = row?.inline && safeNote(row.inline) ? ` // ${row.inline}` : '';
-                return [
-                    ...authorNotes(indent, row?.before ?? []),
-                    `${indent}${k.padEnd(width)}${quote(v)}${note} // ${MARKER} added`,
-                ];
-            }),
-            `${indent}// ==== Grimoire Performance Config END ====`,
-        ].join('\n');
-        // Insert after the rest of the `ConVars {` line, not immediately after
-        // the brace. Some configs leave trailing whitespace there ("\t{\t "),
-        // and splicing at the brace would carry those characters onto our END
-        // marker line, which Remove deletes whole: the round-trip would then
-        // silently drop them. Only skip past whitespace, so a file that opens
-        // the block and starts an entry on the same line still splices safely.
-        const lineEnd = content.indexOf('\n', convarRange.bodyStart);
-        const tail =
-            lineEnd >= 0 && !content.slice(convarRange.bodyStart, lineEnd).trim()
-                ? lineEnd
-                : convarRange.bodyStart;
-        content = content.slice(0, tail) + '\n' + block + content.slice(tail);
-
-        // Sanity: line-based edits must never unbalance the file.
-        if (braceCount(content) !== braceCount(original)) {
-            return status('error', 'Patch produced an unbalanced gameinfo.gi; no changes were written.');
-        }
-
-        const finalText = crlf ? content.split('\n').join('\r\n') : content;
-        writeFileSync(gameinfoPath, finalText, 'utf-8');
-        saved[preset.id] = perPresetOverrides;
-        const videoVariant = pickVideoVariant(preset, opts?.videoVariant);
-        // A different config, or the other video.txt of this one, is a new
-        // look: all of its values go in, over ones changed in game under the
-        // old one. Only a reapply of the same one keeps those.
-        const newLook =
-            !!sidecar?.video &&
-            (sidecar.presetId !== preset.id || (sidecar.videoVariant ?? null) !== (videoVariant?.id ?? null));
-        let video: ReturnType<typeof syncVideo>;
-        try {
-            video = syncVideo(
-                deadlockPath,
-                sidecar?.video ?? null,
-                videoVariant?.video ?? preset.video,
-                opts?.restoreVideo === true || newLook
-            );
-        } catch (err) {
-            writeFileSync(gameinfoPath, original, 'utf-8');
-            return status(
-                'error',
-                `video.txt could not be updated, so nothing was changed (${err}). Make sure it is not read-only.`
-            );
-        }
-        writeAppliedState(gameinfoPath, {
-            presetId: preset.id,
-            version: preset.version,
-            contentHash: sha256(finalText),
-            optIns,
-            overridesByPreset: saved,
-            pinnedConvars: pins,
-            video: video.state,
-            videoVariant: videoVariant?.id ?? null,
-        });
-
-        const kept = Object.keys(perPresetOverrides).length;
-        const keptNote = kept ? ` Kept ${kept} of your override${kept === 1 ? '' : 's'}.` : '';
-        const switchNote = switching ? ` Replaced ${appliedPreset.name}.` : '';
-        const note = skipped.length
-            ? ` (${skipped.length} setting${skipped.length === 1 ? '' : 's'} skipped: section not found, likely changed by a game update)`
-            : '';
-        return status(
-            'applied',
-            `${preset.name} v${preset.version} applied${note}.${switchNote}${keptNote}${video.note}`,
-            kept,
-            false,
-            preset
+    // Hand edits are harvested against the preset that is actually in the
+    // file (its keys and values are the ones on disk) and banked under that
+    // preset's id. What we then layer on is the incoming preset's own
+    // saved overrides: a value the user chose for one preset is rarely the
+    // right value for a differently-tuned one.
+    //
+    // The marker is passed too: if it does not describe the definition we
+    // bundle for that preset today, the file's body predates a Grimoire
+    // update and only its unambiguous signals can be read (see
+    // harvestOverrides).
+    if (!replay && applied && appliedPreset && !opts.resetOverrides) {
+        const appliedOptIns = sidecar?.optIns ?? [];
+        // A toggled-off opt-in has no line in the file, so the harvest
+        // cannot see its banked value. Hold it so toggling back on restores it.
+        // A key an enabled pin wrote shows the pin's value, not the user's
+        // per-preset one, so hold that too and never bank the pin's value.
+        const offKeys = new Set(
+            appliedPreset.optIn
+                .filter((control) => !appliedOptIns.includes(control.key))
+                .map((control) => control.key.toLowerCase())
         );
+        const pinnedKeys = new Set(
+            Object.entries(sidecar?.pinnedConvars ?? {})
+                .filter(([, pin]) => pin.enabled)
+                .map(([key]) => key.toLowerCase())
+        );
+        // Policy and disabled layers deliberately leave no line. Keep
+        // any underlying user edit, but never harvest that absence.
+        const withheld = new Set([...(sidecar?.policyWithheld ?? []), ...(sidecar?.layerOmissions ?? [])]
+            .map((id) => id.toLowerCase()));
+        const held = Object.fromEntries(
+            Object.entries(saved[appliedPreset.id] ?? {}).filter(([okey]) => {
+                if (withheld.has(okey.toLowerCase())) return true;
+                if (!okey.startsWith('ConVars/')) return false;
+                const key = okey.slice('ConVars/'.length).toLowerCase();
+                return offKeys.has(key) || pinnedKeys.has(key);
+            })
+        );
+        const harvested = Object.fromEntries(
+            Object.entries(
+                harvestOverrides(
+                    content,
+                    appliedPreset,
+                    selectedConvars(appliedPreset, appliedOptIns),
+                    readMarker(applied),
+                    // Without the sidecar a missing line could have been held
+                    // by policy. Only marked edits are unambiguous.
+                    sidecar?.classification !== CLASSIFICATION_HASH,
+                    priorApproval?.additionalSources ?? []
+                )
+            ).filter(([okey]) => !withheld.has(okey.toLowerCase()) &&
+                !(okey.startsWith('ConVars/') && pinnedKeys.has(okey.slice('ConVars/'.length).toLowerCase())))
+        );
+        saved[appliedPreset.id] = { ...held, ...harvested };
+    }
+    // Per-preset hand edits, then the enabled global pins on top. An off
+    // pin writes nothing, so the per-preset value or the preset's own
+    // value shows through.
+    let perPresetOverrides: Overrides = {};
+    if (!opts?.resetOverrides) {
+        perPresetOverrides = saved[preset.id] ?? {};
+    } else {
+        delete saved[preset.id];
+    }
+
+    const pins: PerformanceConvarPins = { ...((replay ?? sidecar)?.pinnedConvars ?? {}) };
+    if (opts?.pinnedUpdates) {
+        const nested = nestedConvarNames(original);
+        for (const [raw, update] of Object.entries(opts.pinnedUpdates)) {
+            const key = raw.trim().toLowerCase();
+            if (!/^[a-z_][\w.]*$/.test(key) || key === '__proto__' || nested.has(key) ||
+                (update.value != null && !validPerformanceValue(update.value))) {
+                throw new Error('PERFORMANCE_INVALID_PIN');
+            }
+            const current = Object.hasOwn(pins, key) ? pins[key] : undefined;
+            if (update.value === null) {
+                delete pins[key];
+                continue;
+            }
+            const value = update.value ?? current?.value;
+            if (value === undefined) continue;
+            pins[key] = {
+                value,
+                enabled: update.enabled ?? current?.enabled ?? true,
+            };
+        }
+    }
+
+    const sources = [presetPlanSource(preset, optIns, videoVariant?.video), ...additionalSources];
+    const plan = resolvePerformancePlan({
+        ...policy, sources, hardware, overrides: perPresetOverrides, pinnedConvars: pins,
+    });
+    // The same warnings must travel with engine, module and upstream reviews.
+    if (opts.resetOverrides) plan.warnings.push('resetOverrides');
+    if (opts.restoreVideo) plan.warnings.push('restoreVideo');
+    const unavailable = new Map<string, PerformancePlanWarning>();
+    if (applied || (replay && existsSync(history.suspended))) content = removeMarkers(content);
+    for (const op of plan.effectiveSectionOps) {
+        const next = applyOp(content, op);
+        if (next === null || (op.remove && next === content)) unavailable.set(operationId(op), 'missingSection');
+        else content = next;
+    }
+
+    // ConVars: edit keys that already exist (stock entries) in place, and
+    // inject the rest as one marked block right after `ConVars {`, the
+    // insertion point these configs' own instructions use. Never both:
+    // a duplicate convar would have ambiguous engine precedence.
+    let convarRange = findSectionByPath(content, ['ConVars']);
+    if (!convarRange) {
+        const restorable = canRestoreBackup(gameinfoPath, original);
+        const how = restorable
+            ? 'Restore the Grimoire backup below, or verify game files in Steam, then try again.'
+            : 'Verify game files in Steam and try again.';
+        return status('error', `gameinfo.gi has no ConVars section. ${how}`, 0, restorable);
+    }
+    const existing = content.slice(convarRange.bodyStart, convarRange.bodyEnd).split('\n');
+    const existingKeys = new Set(existing.map((line) => entryKey(line)?.toLowerCase()).filter(Boolean));
+    // Hand-installed presets may already have the author's comments.
+    const localNotes = new Set(existing.filter((line) => line.includes('//'))
+        .map((line) => line.slice(line.indexOf('//') + 2).trim()));
+    // Reunite enabled opt-ins with their original sections. Layout may
+    // order and annotate a setting, never introduce a key or a value.
+    const values = new Map(plan.effectiveConvars);
+    const layout = new Map<string, ConvarLayout>();
+    for (const row of preset.convarLayout ?? []) {
+        if (!values.has(row.key)) continue;
+        const before = row.before?.filter((note) => !localNotes.has(note)) ?? [];
+        layout.set(row.key, { ...row, before });
+    }
+    const toInject: Array<readonly [string, string]> = [];
+    for (const key of new Set([...layout.keys(), ...values.keys()])) {
+        const effective = values.get(key)!;
+        if (existingKeys.has(key.toLowerCase())) {
+            const row = layout.get(key);
+            const notes = [...(row?.before ?? [])];
+            if (row?.inline && !localNotes.has(row.inline)) notes.push(row.inline);
+            content = applyOp(content, { path: ['ConVars'], key, value: effective }, notes)!;
+        } else {
+            toInject.push([key, effective]);
+        }
+    }
+    convarRange = findSectionByPath(content, ['ConVars'])!;
+    const indent = detectIndent(content.slice(convarRange.bodyStart, convarRange.bodyEnd));
+    const width = toInject.length ? Math.max(...toInject.map(([k]) => k.length)) + 1 : 0;
+    const optInNote = optIns.length
+        ? `${indent}// Includes ${optIns.length} creator gameplay setting${optIns.length === 1 ? '' : 's'} [${MARKER}]`
+        : null;
+    const block = [
+        `${indent}// ==== Grimoire Performance Config BEGIN (preset=${preset.id} v${preset.version} @${preset.upstream.commit.slice(0, 12)}) ====`,
+        `${indent}// ${preset.name}: values from ${preset.upstream.credit} (${preset.upstream.license}) [${MARKER}]`,
+        `${indent}// ${preset.upstream.url} @ ${preset.upstream.commit.slice(0, 12)} [${MARKER}]`,
+        ...(optInNote ? [optInNote] : []),
+        `${indent}// remove or change preset via Grimoire Settings [${MARKER}]`,
+        ...toInject.flatMap(([k, v]) => {
+            const row = layout.get(k);
+            const note = row?.inline && safeNote(row.inline) ? ` // ${row.inline}` : '';
+            return [
+                ...authorNotes(indent, row?.before ?? []),
+                `${indent}${k.padEnd(width)}${quote(v)}${note} // ${MARKER} added`,
+            ];
+        }),
+        `${indent}// ==== Grimoire Performance Config END ====`,
+    ].join('\n');
+    // Insert after the rest of the `ConVars {` line, not immediately after
+    // the brace. Some configs leave trailing whitespace there ("\t{\t "),
+    // and splicing at the brace would carry those characters onto our END
+    // marker line, which Remove deletes whole: the round-trip would then
+    // silently drop them. Only skip past whitespace, so a file that opens
+    // the block and starts an entry on the same line still splices safely.
+    const lineEnd = content.indexOf('\n', convarRange.bodyStart);
+    const tail =
+        lineEnd >= 0 && !content.slice(convarRange.bodyStart, lineEnd).trim()
+            ? lineEnd
+            : convarRange.bodyStart;
+    content = content.slice(0, tail) + '\n' + block + content.slice(tail);
+
+    // Sanity: line-based edits must never unbalance the file.
+    if (braceCount(content) !== braceCount(original)) {
+        return status('error', 'Patch produced an unbalanced gameinfo.gi; no changes were written.');
+    }
+
+    const finalText = crlf ? content.split('\n').join('\r\n') : content;
+    saved[preset.id] = perPresetOverrides;
+    const newLook = !!sidecar?.video &&
+        (sidecar.presetId !== preset.id || (sidecar.videoVariant ?? null) !== (videoVariant?.id ?? null));
+    const video = planVideo(deadlockPath, sidecar?.video ?? null, plan.effectiveVideo,
+        opts.restoreVideo === true || newLook, unavailable);
+    const files: PerformanceFileChange[] = [
+        { path: gameinfoPath, before: original, after: finalText }, ...video.files,
+    ];
+    const activeVideo = getVideoPath(deadlockPath);
+    const videoInput = files.find((f) => f.path === activeVideo);
+    // Include even a missing or unparseable video.txt in the revision so
+    // a change of Steam account cannot redirect a pending commit.
+    const fileDigest = performanceDigest([
+        files, sidecarText, activeVideo, videoInput ? videoInput.before : readPerformanceFile(activeVideo),
+        policy, pins, optIns, videoVariant?.id, additionalSources,
+    ]);
+    const preview = finalizePerformancePlan(plan, unavailable, fileDigest);
+    const { sourceDigest, effectiveConvars, effectiveSectionOps, effectiveVideo } = preview;
+    const approval: ApprovedPerformancePlan = {
+        preset, additionalSources, policy,
+        plan: { sourceDigest, effectiveConvars, effectiveSectionOps, effectiveVideo },
+    };
+    const after = serializeAppliedState({
+        presetId: preset.id,
+        version: preset.version,
+        contentHash: sha256(finalText),
+        approvedDigest: performanceDigest(approval),
+        policyWithheld: preview.heldBack.map((held) => held.id),
+        layerOmissions: preview.skipped.filter((e) => e.reason === 'disabled' || e.reason === 'dependency').map((e) => e.id),
+        optIns,
+        overridesByPreset: saved,
+        pinnedConvars: pins,
+        video: video.state,
+        videoVariant: videoVariant?.id ?? null,
+    });
+    files.push({ path: statePath(gameinfoPath), before: sidecarText, after });
+    const kept = Object.keys(perPresetOverrides).length;
+    const switchNote = switching ? ' Replaced ' + appliedPreset.name + '.' : '';
+    const keptNote = kept ? ` Kept ${kept} of your override${kept === 1 ? '' : 's'}.` : '';
+    const result = status('applied', preset.name + ' v' + preset.version + ' applied.' + switchNote + keptNote + video.note,
+        kept, false, preset);
+    // Two previews can have identical live operations but different dormant
+    // overrides. Bind the id to the exact serialized sidecar as well.
+    return { plan: { ...preview, planId: performanceDigest([preview.planId, after]) }, files, approval, result };
+}
+
+function writePrepared(
+    deadlockPath: string,
+    prepared: PreparedApply,
+    action: 'apply' | 'repair' | 'restore' = 'apply'
+): PerformanceConfigStatus {
+    const { files, approval, result } = prepared;
+    assertSteamIdle(deadlockPath);
+    assertCoupledSettings(prepared.plan);
+    const gameinfo = files[0];
+    if (gameinfo.before && hasConVars(gameinfo.before)) {
+        try {
+            writeFileSync(gameinfoBackupPathFor(gameinfo.path), withoutManagedEdits(gameinfo.before), { flag: 'wx' });
+        } catch { /* Shared, one-time pre-Grimoire recovery copy. */ }
+    }
+    const changeId = new PerformanceHistory(deadlockPath).record(files, {
+        action, presetId: approval.preset.id, version: approval.preset.version, approvedDigest: performanceDigest(approval),
+    }, approval);
+    return { ...result, changeId };
+}
+
+function assertCoupledSettings(plan: PerformancePlanPreview) {
+    if (plan.blockers?.includes('clothConflict')) throw new Error('COMPLOCK_CLOTH_CONFLICT');
+}
+
+export function approvedPerformanceSetup(deadlockPath: string) {
+    const state = readAppliedState(getGameinfoPath(deadlockPath));
+    const approval = state && !state.removed ? approvedFor(deadlockPath, state, state.presetId) : null;
+    return {
+        presetId: state && !state.removed ? state.presetId : undefined, version: state?.version,
+        revision: approval?.preset.upstream.commit, optIns: state?.optIns ?? [],
+        policy: approval?.policy, pins: state?.pinnedConvars ?? {}, videoVariant: state?.videoVariant,
+        additionalSources: approval?.additionalSources ?? [],
+    };
+}
+
+/** Do not register a commit token for a third-party setup. The recipient
+ * reviews individual choices and can then ask for a normal local plan. */
+export function reviewSharedPerformanceSetup(deadlockPath: string, opts: ApplyOptions) {
+    const result = prepareApply(deadlockPath, {
+        ...opts, resetPolicy: true, safetyShield: true, allowDisplayOverrides: false, allowedKeys: [],
+    }, false, undefined, true);
+    if (!('plan' in result)) throw new Error('PERFORMANCE_IMPORT_UNAVAILABLE');
+    return result.plan;
+}
+
+/** Return a dry run. The caller must bind its ID and publish the record
+ * together with the reviewed artifacts under the mod mutation lock. */
+export function prepareModulePerformance(deadlockPath: string, modules: PerformancePlanSource[], choices?: PerformancePlanRequest) {
+    const current = approvedPerformanceSetup(deadlockPath);
+    const additionalSources = [...current.additionalSources.filter(s => s.kind !== 'complock'), ...modules];
+    if (!choices && performanceDigest(additionalSources) === performanceDigest(current.additionalSources)) return;
+    const presetId = choices?.presetId ?? current.presetId ??
+        BEGIN_RE.exec(readFileSync(getGameinfoPath(deadlockPath), 'utf8'))?.[1] ?? 'complock-only';
+    const last = presetId === 'complock-only' && !additionalSources.length;
+    const prepared = prepareApply(deadlockPath, {
+        videoVariant: current.videoVariant, ...choices, presetId, additionalSources,
+    }, false, undefined, true);
+    if (!('plan' in prepared)) throw new Error('COMPLOCK_CONFIG_INVALID');
+    const history = new PerformanceHistory(deadlockPath);
+    const backup = gameinfoBackupPathFor(getGameinfoPath(deadlockPath));
+    const before = prepared.files[0].before;
+    return {
+        preview: prepared.plan,
+        backup: before && !existsSync(backup) && !last
+            ? { path: backup, before: null, after: withoutManagedEdits(before) }
+            : undefined,
+        record: () => {
+            // A dry run must explain the conflict before any approval or write.
+            assertCoupledSettings(prepared.plan);
+            if (last) return history.prepareRecord(removalFiles(deadlockPath), {
+                action: 'remove', presetId: null, version: null, approvedDigest: null,
+            });
+            return history.prepareRecord(prepared.files, {
+                action: 'apply', presetId, version: prepared.approval.preset.version,
+                approvedDigest: performanceDigest(prepared.approval),
+            }, prepared.approval);
+        },
+    };
+}
+
+const pendingPlans = new Map<string, { deadlockPath: string; opts: ApplyOptions }>();
+
+export function previewPerformancePlan(deadlockPath: string | null, opts: ApplyOptions = {}): PerformancePlanPreview {
+    if (!deadlockPath) throw new Error('PERFORMANCE_PATH_MISSING');
+    const prepared = prepareApply(deadlockPath, opts, true);
+    if (!('plan' in prepared)) throw new Error(prepared.message);
+    const { plan } = prepared;
+    pendingPlans.set(plan.planId, { deadlockPath, opts: structuredClone(opts) });
+    if (pendingPlans.size > 24) pendingPlans.delete(pendingPlans.keys().next().value!);
+    return plan;
+}
+
+/** Keep the reviewed release (including a bundled-only update), layer edits
+ * and consent. Reject a changed source before deriving a fresh commit token. */
+export function previewExactPerformancePlan(deadlockPath: string | null, planId: string): PerformancePlanPreview {
+    const pending = pendingPlans.get(planId);
+    if (!deadlockPath || pending?.deadlockPath !== deadlockPath) throw new Error('PERFORMANCE_PLAN_STALE');
+    const reviewed = prepareApply(deadlockPath, pending.opts, true);
+    if (!('plan' in reviewed) || reviewed.plan.planId !== planId) throw new Error('PERFORMANCE_PLAN_STALE');
+    assertCoupledSettings(reviewed.plan);
+    return previewPerformancePlan(deadlockPath, exactChoice(pending.opts, reviewed.plan.heldBack));
+}
+
+/** The renderer sends only the plan id. Re-read all input files and resolve
+ *  the same source again before admitting any bytes to the journal. */
+export function commitPerformancePlan(deadlockPath: string | null, planId: string): PerformanceConfigStatus {
+    const pending = pendingPlans.get(planId);
+    pendingPlans.delete(planId);
+    if (!deadlockPath || pending?.deadlockPath !== deadlockPath) return status('error', 'PERFORMANCE_PLAN_STALE');
+    try {
+        const next = prepareApply(deadlockPath, pending.opts, true);
+        if (!('plan' in next) || next.plan.planId !== planId) return status('error', 'PERFORMANCE_PLAN_STALE');
+        return writePrepared(deadlockPath, next);
     } catch (err) {
-        return status('error', `Failed to apply performance config: ${err}`);
+        return status('error', String(err));
+    }
+}
+
+export function applyPerformanceConfig(
+    deadlockPath: string | null,
+    opts: ApplyOptions = {}
+): PerformanceConfigStatus {
+    if (!deadlockPath) return status('error', 'Deadlock path not configured.');
+    try {
+        const prepared = prepareApply(deadlockPath, opts, false);
+        return 'plan' in prepared ? writePrepared(deadlockPath, prepared) : prepared;
+    } catch (err) {
+        return status('error', String(err));
     }
 }
 
@@ -1039,22 +1206,19 @@ export function setPerformanceConvarOverride(
     // next to the preset's `fps_max` as a duplicate line.
     const normalized = key.trim().replace(/^ConVars\//, '').toLowerCase();
     if (!/^[a-z_][\w.]*$/.test(normalized) || normalized === '__proto__') {
-        return status('error', 'Enter a convar name using letters, numbers, underscores or dots.');
+        return { ...status('error', 'Invalid convar name.'), errorKey: 'pinInvalid' };
     }
     if (keyExcluded(normalized, CLASSIFICATION)) {
-        return status('error', `${normalized} is a convar Grimoire never writes and cannot be pinned.`);
+        return { ...status('error', `Cannot pin protected convar ${normalized}.`), errorKey: 'pinProtected' };
     }
     if (value !== null && nestedConvarNames(readFileSync(getGameinfoPath(deadlockPath!), 'utf-8')).has(normalized)) {
-        return status('error', `${normalized} is a block in gameinfo.gi or sits inside one, so it cannot be pinned.`);
+        return { ...status('error', `Cannot pin nested convar ${normalized}.`), errorKey: 'pinProtected' };
     }
 
-    const preset = resolvePreset(current.appliedPresetId, current.appliedVersion);
-    const isOptIn = preset.optIn.some((control) => control.key === normalized);
+    const isOptIn = current.appliedRelease?.optIn.some((control) => control.key === normalized) ??
+        getPreset(current.appliedPresetId, current.appliedVersion).optIn.some((control) => control.key === normalized);
     if (value !== null && isOptIn && !base.optIns.includes(normalized)) {
-        return status(
-            'error',
-            `Turn on ${normalized} under the author's gameplay settings before pinning its value.`
-        );
+        return { ...status('error', `Enable ${normalized} before pinning it.`), errorKey: 'pinGameplay' };
     }
 
     const raw = value === null ? null : value.trim();
@@ -1062,8 +1226,8 @@ export function setPerformanceConvarOverride(
         raw !== null && raw.length >= 2 && raw.startsWith('"') && raw.endsWith('"')
             ? raw.slice(1, -1)
             : raw;
-    if (pinned !== null && (!pinned || pinned.includes('//') || INVALID_PIN_VALUE.test(pinned))) {
-        return status('error', 'Enter a value without quotes, backslashes, braces, // or line breaks.');
+    if (pinned !== null && !validPerformanceValue(pinned)) {
+        return { ...status('error', 'Invalid convar value.'), errorKey: 'pinInvalid' };
     }
 
     return applyPerformanceConfig(deadlockPath, {
@@ -1094,11 +1258,6 @@ export function setPerformanceConvarOverrideEnabled(
     return applyPerformanceConfig(deadlockPath, { ...base, pinnedUpdates: { [normalized]: { enabled } } });
 }
 
-// Control characters, backslashes and braces would break the quoted value or
-// the file's block structure.
-// eslint-disable-next-line no-control-regex
-const INVALID_PIN_VALUE = /["\\{}\u0000-\u001f\u007f\u2028\u2029]/;
-
 /** What a pin change reapplies with: exactly the preset, release, opt-ins and
  *  video.txt variant already in the file. A string is the reason it can't. */
 function reapplyOptions(
@@ -1107,19 +1266,19 @@ function reapplyOptions(
 ): Required<Pick<ApplyOptions, 'presetId' | 'version' | 'optIns' | 'videoVariant'>> | string {
     const presetId = current.appliedPresetId!;
     const version = current.appliedVersion!;
-    const preset = resolvePreset(presetId, version);
-    // A track-latest release drops out of the cache once a newer one is
-    // fetched, and resolving it then falls back to a bundled release.
+    const gameinfoPath = getGameinfoPath(deadlockPath);
+    const sidecar = readAppliedState(gameinfoPath);
+    const content = readFileSync(gameinfoPath, 'utf-8');
+    const preset = definitionFor(deadlockPath, sidecar, presetId, version, content);
+    // A pre-history installation may no longer have its original body.
     if (preset.version !== version) {
         return `${preset.name} v${version} is no longer available. Apply the config again, then change the pin.`;
     }
-    const gameinfoPath = getGameinfoPath(deadlockPath);
-    const sidecar = readAppliedState(gameinfoPath);
     // Without a sidecar the file is the only record of which opt-ins are on.
-    const managed = sidecar ? null : managedConvarValues(readFileSync(gameinfoPath, 'utf-8').replace(/\r\n/g, '\n'));
+    const managed = sidecar ? null : managedConvarValues(content.replace(/\r\n/g, '\n'));
     const optIns = sidecar
         ? (sidecar.optIns ?? [])
-        : preset.optIn.map((control) => control.key).filter((key) => managed![key] !== undefined);
+        : preset.optIn.map((control) => control.key).filter((key) => managed![key.toLowerCase()] !== undefined);
     return { presetId, version, optIns, videoVariant: current.appliedVideoVariant ?? null };
 }
 
@@ -1196,58 +1355,43 @@ function removeMarkers(content: string): string {
     return out.join('\n');
 }
 
-/** Keep global pins when the config is removed: the sidecar stays, flagged
- *  as an intentional removal, so turning it back on restores them. No pins
- *  keeps the old clear-the-sidecar behavior used for wipe detection. */
-function rememberPinsAfterRemove(gameinfoPath: string): void {
-    const state = readAppliedState(gameinfoPath);
-    const pins = state?.pinnedConvars;
-    if (!state || !pins || !Object.keys(pins).length) {
-        clearAppliedState(gameinfoPath);
-        return;
-    }
-    try {
-        writeFileSync(
-            statePath(gameinfoPath),
-            JSON.stringify({
-                presetId: state.presetId,
-                version: state.version,
-                removed: true,
-                pinnedConvars: pins,
-            }),
-            'utf-8'
-        );
-    } catch {
-        // Best-effort, as with every other sidecar write.
-        clearAppliedState(gameinfoPath);
-    }
+function withoutManagedEdits(text: string): string {
+    const restored = removeMarkers(text.replace(/\r\n/g, '\n'));
+    return text.includes('\r\n') ? restored.replace(/\n/g, '\r\n') : restored;
+}
+
+/** Stage removal from the current bytes, retaining global pins. A wipe may
+ *  have removed gameinfo markers while leaving the managed video half. */
+function removalFiles(deadlockPath: string): PerformanceFileChange[] {
+    const path = getGameinfoPath(deadlockPath);
+    const before = readFileSync(path, 'utf8');
+    const sidecar = readPerformanceFile(statePath(path));
+    const saved = parseAppliedState(sidecar);
+    const files: PerformanceFileChange[] = [{ path, before, after: withoutManagedEdits(before) }];
+    if (saved?.video) files.push(...planVideo(deadlockPath, saved.video, [], false, new Map()).files);
+    const keep = saved?.pinnedConvars && Object.keys(saved.pinnedConvars).length;
+    files.push({
+        path: statePath(path), before: sidecar,
+        after: keep ? JSON.stringify({
+            presetId: saved.presetId, version: saved.version, removed: true, pinnedConvars: saved.pinnedConvars,
+        }) : null,
+    });
+    return files;
 }
 
 export function removePerformanceConfig(deadlockPath: string | null): PerformanceConfigStatus {
     if (!deadlockPath) return status('error', 'Deadlock path not configured.');
-    const gameinfoPath = getGameinfoPath(deadlockPath);
-    if (!existsSync(gameinfoPath)) {
-        return status('error', 'gameinfo.gi not found.');
-    }
     try {
-        // A game update that wiped gameinfo.gi leaves video.txt alone, so this
-        // runs whether or not the markers are still there.
-        revertVideoFile(readAppliedState(gameinfoPath)?.video);
-        const content = readFileSync(gameinfoPath, 'utf-8');
-        if (!content.includes(MARKER)) {
-            if (readAppliedState(gameinfoPath)?.removed) {
-                return status('not-applied', 'Performance config is already removed.');
-            }
-            rememberPinsAfterRemove(gameinfoPath);
-            return status('not-applied', 'No performance config to remove.');
-        }
-        const crlf = content.includes('\r\n');
-        const restored = removeMarkers(crlf ? content.split('\r\n').join('\n') : content);
-        writeFileSync(gameinfoPath, crlf ? restored.split('\n').join('\r\n') : restored, 'utf-8');
-        rememberPinsAfterRemove(gameinfoPath);
-        return status('not-applied', 'Performance config removed; stock values restored.');
+        const history = new PerformanceHistory(deadlockPath);
+        history.recover();
+        const modules = approvedPerformanceSetup(deadlockPath).additionalSources.filter(s => s.kind === 'complock');
+        if (modules.length) return applyPerformanceConfig(deadlockPath, { presetId: 'complock-only', additionalSources: modules });
+        const changeId = history.record(removalFiles(deadlockPath), {
+            action: 'remove', presetId: null, version: null, approvedDigest: null,
+        });
+        return { ...status('not-applied', 'Performance config removed; stock values restored.'), changeId };
     } catch (err) {
-        return status('error', `Failed to remove performance config: ${err}`);
+        return status('error', 'Failed to remove performance config: ' + err);
     }
 }
 
@@ -1278,7 +1422,7 @@ export function restorePerformanceConfigBackup(
 ): PerformanceConfigStatus {
     if (!deadlockPath) return status('error', 'Deadlock path not configured.');
     const gameinfoPath = getGameinfoPath(deadlockPath);
-    const backupPath = backupPathFor(gameinfoPath);
+    const backupPath = gameinfoBackupPathFor(gameinfoPath);
     if (!existsSync(backupPath)) {
         return status(
             'error',
@@ -1286,8 +1430,12 @@ export function restorePerformanceConfigBackup(
         );
     }
     try {
-        const backup = readFileSync(backupPath, 'utf-8');
-        writeFileSync(gameinfoPath, backup, 'utf-8');
+        const history = new PerformanceHistory(deadlockPath);
+        history.recover();
+        const backup = withoutManagedEdits(readFileSync(backupPath, 'utf-8'));
+        if (!hasConVars(backup)) throw new Error('PERFORMANCE_INVALID_BACKUP');
+        history.record([{ path: gameinfoPath, before: readPerformanceFile(gameinfoPath), after: backup }],
+            { action: 'backup', presetId: null, version: null, approvedDigest: null });
         // Markers are gone (the backup predates any apply) but the sidecar
         // stays, so this reads back as a clean "wiped" state: Reapply re-adds
         // the preset and folds the saved overrides back in.
@@ -1306,6 +1454,291 @@ export function restorePerformanceConfigBackup(
     } catch (err) {
         return status('error', `Failed to restore gameinfo.gi backup: ${err}`);
     }
+}
+
+function managedOperations(content: string): PerformanceOperation[] {
+    const operations: PerformanceOperation[] = [];
+    const active = parseConfig(content).entries;
+    for (const { path, key, value, managed } of active.values()) {
+        if (managed) operations.push({ path: path.length ? path : ['GameInfo'], key, value });
+    }
+    if (content.includes('// grimoire-perf removed:')) {
+        for (const [id, { path, key }] of parseConfig(withoutManagedEdits(content)).entries) {
+            if (!active.has(id)) operations.push({ path: path.length ? path : ['GameInfo'], key, remove: true });
+        }
+    }
+    return operations;
+}
+
+/** A legacy commit may have been evicted before this version of Grimoire
+ *  was installed. Rebuild the tagged subset from disk without writing.
+ *  Never substitute today's upstream body or claim unmarked local edits. */
+function legacyPresetFromMarkers(content: string, state: AppliedState | null): PerformancePreset {
+    const match = BEGIN_RE.exec(content);
+    if (!match || !PRESETS.some((p) => p.id === match[1])) throw new Error('PERFORMANCE_SOURCE_MISSING');
+    const [, id, version, commit] = match;
+    const base = getPreset(id);
+    const sections: PerformanceOperation[] = [];
+    const convars: Array<[string, string]> = [];
+    const optIn: PerformancePreset['optIn'] = [];
+    for (const op of managedOperations(content)) {
+        if (op.path.length !== 1 || op.path[0].toLowerCase() !== 'convars') {
+            sections.push(op);
+            continue;
+        }
+        if (op.value === undefined || state?.pinnedConvars?.[op.key]?.enabled) continue;
+        const control = CLASSIFICATION.optInKeys.find((c) => c.key === op.key);
+        if (control) optIn.push({ key: op.key, value: op.value, group: control.group as typeof optIn[number]['group'] });
+        else convars.push([op.key, op.value]);
+    }
+    const video = Object.entries(state?.video?.written ?? {});
+    return {
+        id, version, tier: base.tier, name: base.name, author: base.author,
+        upstream: { ...base.upstream, ref: version, commit: commit ?? performanceDigest(content).slice(0, 40) },
+        tracked: true, sectionOps: sections, convars, optIn, video,
+    };
+}
+
+function recoverLegacySource(deadlockPath: string, content: string, state: AppliedState | null): AppliedState {
+    const preset = legacyPresetFromMarkers(content, state);
+    new PerformanceHistory(deadlockPath).saveLegacySource(preset);
+    return { ...state, presetId: preset.id, version: preset.version, optIns: preset.optIn.map((item) => item.key) };
+}
+
+/** Inspect tagged values, including old writes that are no longer part of
+ *  the current generator output. Never claim an unrelated manual setting. */
+function managedRisks(
+    deadlockPath: string, content: string, state: AppliedState | null, tracked = false,
+    targets: Pick<PerformanceFileChange, 'path' | 'after'>[] = []
+) {
+    const operations = managedOperations(content);
+    if (state?.video && isVideoPath(deadlockPath, state.video.path)) {
+        try {
+            const target = targets.find((file) => file.path === state.video!.path);
+            const values = new Map(parseVideoConfig(target ? target.after ?? '' : readFileSync(state.video.path, 'utf8')));
+            for (const [key, value] of Object.entries(state.video.written)) {
+                const live = values.get(key);
+                if (live !== undefined && normalizeConvarValue(live) === normalizeConvarValue(value)) {
+                    operations.push({ path: ['video.txt'], key, value });
+                }
+            }
+        } catch { /* videoStatus reports an inaccessible file separately. */ }
+    }
+    const hardware = currentHardwareProfile(deadlockPath);
+    return operations.map((op) => classifyPerformanceOperation(op, hardware, {}, tracked)).filter((e) => e !== null);
+}
+
+export function repairPerformanceWithShield(deadlockPath: string | null): PerformanceConfigStatus {
+    const current = getPerformanceConfigStatus(deadlockPath);
+    if (!deadlockPath || current.state !== 'applied') return current;
+    try {
+        if (!current.appliedRelease && !current.approvedDigest) {
+            const path = getGameinfoPath(deadlockPath);
+            recoverLegacySource(deadlockPath, readFileSync(path, 'utf8'), readAppliedState(path));
+        }
+        const options = reapplyOptions(deadlockPath, current);
+        if (typeof options === 'string') return status('error', 'PERFORMANCE_SOURCE_MISSING');
+        const prepared = prepareApply(deadlockPath, {
+            ...options, safetyShield: true, allowDisplayOverrides: false,
+            allowedKeys: [], resetPolicy: true,
+        }, false);
+        return 'plan' in prepared ? writePrepared(deadlockPath, prepared, 'repair') : prepared;
+    } catch (err) {
+        return status('error', String(err));
+    }
+}
+
+export function getPerformanceUpstreamDiff(
+    deadlockPath: string | null, presetId: string, bundledOnly = false, draft?: PerformancePlanRequest
+): PerformanceUpstreamDiff {
+    if (!deadlockPath) throw new Error('PERFORMANCE_PATH_MISSING');
+    new PerformanceHistory(deadlockPath).recover();
+    const gameinfo = getGameinfoPath(deadlockPath);
+    const state = readAppliedState(gameinfo);
+    const content = readPerformanceFile(gameinfo) ?? '';
+    const marker = BEGIN_RE.exec(content);
+    const same = marker ? marker[1] === presetId : state?.presetId === presetId && !state.removed;
+    const current = same ? definitionFor(deadlockPath, state, presetId, marker?.[2] ?? state!.version, content) : getPreset(presetId);
+    if (draft?.presetId && draft.presetId !== presetId) throw new Error('PERFORMANCE_STALE_PLAN');
+    const checked = bundledOnly ? null : extraPresetResolver?.(presetId, 'latest');
+    const latest = checked ?? (bundledOnly || (same && hasVersion(presetId, current.version)) ? getPreset(presetId) : null);
+    const diff: PerformanceUpstreamDiff = {
+        hasUpdate: false, currentVersion: current.version, latestVersion: latest?.version ?? null,
+        addedCount: 0, changedCount: 0, removedCount: 0, riskHighlights: [], preview: null,
+    };
+    if (!latest || latest.id !== presetId || current.id !== presetId) return diff;
+    // Compare full source operations, including inactive controls. Do not
+    // conflate keys removed upstream with local pins or Shield decisions.
+    const collect = (preset: PerformancePreset) => {
+        const source = presetPlanSource(preset, preset.optIn.map((c) => c.key),
+            pickVideoVariant(preset, same ? state?.videoVariant : null)?.video);
+        const values = new Map(sourceOperations(source).map((op) => [
+            operationId(op).toLowerCase(), op.remove ? null : normalizeConvarValue(op.value ?? ''),
+        ]));
+        for (const item of source.withheld ?? []) {
+            values.set((item.where + '/' + item.key).toLowerCase(), normalizeConvarValue(item.value ?? ''));
+        }
+        return values;
+    };
+    const before = collect(current);
+    const after = collect(latest);
+    for (const [id, value] of after) {
+        if (!before.has(id)) diff.addedCount++;
+        else if (before.get(id) !== value) diff.changedCount++;
+    }
+    for (const id of before.keys()) if (!after.has(id)) diff.removedCount++;
+    diff.hasUpdate = !!(diff.addedCount || diff.changedCount || diff.removedCount ||
+        current.version !== latest.version || current.upstream.commit !== latest.upstream.commit);
+    if (diff.hasUpdate) {
+        diff.preview = previewPerformancePlan(deadlockPath, {
+            optIns: same ? state?.optIns ?? [] : [], videoVariant: same ? state?.videoVariant : null,
+            ...draft, presetId, version: 'latest', reviewBundled: !checked,
+            resetPolicy: true, safetyShield: true, allowDisplayOverrides: false, allowedKeys: [],
+        });
+        diff.riskHighlights = diff.preview.heldBack.filter(({ id }) => {
+            const key = id.toLowerCase();
+            return !before.has(key) || before.get(key) !== after.get(key);
+        });
+    }
+    return diff;
+}
+
+export function getPerformanceHistory(deadlockPath: string | null): PerformanceHistoryEntry[] {
+    if (!deadlockPath) return [];
+    const history = new PerformanceHistory(deadlockPath);
+    history.recover();
+    return history.summaries();
+}
+
+function reverseFiles(files: PerformanceFileChange[]): PerformanceFileChange[] {
+    return files.map(({ path, before, after }) => ({ path, before: after, after: before }));
+}
+
+/** Both engine history and combined module snapshots may predate a hard block. */
+export function assertPerformanceRestoreAllowed(deadlockPath: string, files: Pick<PerformanceFileChange, 'path' | 'after'>[]) {
+    const gameinfo = getGameinfoPath(deadlockPath);
+    const sidecar = files.find(f => f.path === statePath(gameinfo));
+    const state = sidecar ? parseAppliedState(sidecar.after) : readAppliedState(gameinfo);
+    const restored = files.find(f => f.path === gameinfo)?.after ?? '';
+    if (managedRisks(deadlockPath, restored, state, false, files).some(e => e.tier === 'blocked')) {
+        throw new Error('PERFORMANCE_INVALID_BACKUP');
+    }
+    return state;
+}
+
+export function undoLastPerformanceChange(deadlockPath: string | null, expectedId?: string): PerformanceConfigStatus {
+    if (!deadlockPath) return status('error', 'PERFORMANCE_PATH_MISSING');
+    try {
+        const history = new PerformanceHistory(deadlockPath);
+        history.recover();
+        if (expectedId && history.list()[0]?.id !== expectedId) return status('error', 'PERFORMANCE_PLAN_STALE');
+        const target = history.undoTarget();
+        if (!target) return status('error', 'PERFORMANCE_SOURCE_MISSING');
+        const files = reverseFiles(target.files);
+        const state = assertPerformanceRestoreAllowed(deadlockPath, files);
+        const active = state?.removed ? null : state;
+        const oldModules = active ? approvedFor(deadlockPath, active, active.presetId)?.additionalSources ?? [] : [];
+        const modules = (sources: PerformancePlanSource[]) => performanceDigest(sources.filter(s => s.kind === 'complock'));
+        if (modules(oldModules) !== modules(approvedPerformanceSetup(deadlockPath).additionalSources)) {
+            return status('error', 'COMPLOCK_ROLLBACK_REQUIRED');
+        }
+        history.record(files, {
+            action: 'undo', presetId: active?.presetId ?? null, version: active?.version ?? null,
+            approvedDigest: active?.approvedDigest ?? null,
+        });
+        return getPerformanceConfigStatus(deadlockPath);
+    } catch (err) {
+        return status('error', String(err));
+    }
+}
+
+function replayOptions(state: AppliedState): ApplyOptions {
+    return {
+        presetId: state.presetId, version: state.version, optIns: state.optIns ?? [],
+        videoVariant: state.videoVariant, restoreVideo: true,
+    };
+}
+
+/** Replay the saved approval on today's base so SearchPaths and game
+ *  updates survive. No network or mutable latest cache is involved. */
+export function restoreLastWorkingPerformanceSetup(deadlockPath: string | null): PerformanceConfigStatus {
+    return restorePerformanceHistoryEntry(deadlockPath);
+}
+
+export function restorePerformanceHistoryEntry(deadlockPath: string | null, id?: string): PerformanceConfigStatus {
+    if (!deadlockPath) return status('error', 'PERFORMANCE_PATH_MISSING');
+    try {
+        const history = new PerformanceHistory(deadlockPath);
+        history.recover();
+        const target = id === undefined ? history.workingTarget() : history.restoreTarget(id);
+        const path = statePath(getGameinfoPath(deadlockPath));
+        const state = parseAppliedState(target?.files.find((f) => f.path === path)?.after ?? null);
+        if (!state?.approvedDigest) return status('error', 'PERFORMANCE_SOURCE_MISSING');
+        const prepared = prepareApply(deadlockPath, replayOptions(state), false, state);
+        return 'plan' in prepared ? writePrepared(deadlockPath, prepared, 'restore') : prepared;
+    } catch (err) {
+        return status('error', String(err));
+    }
+}
+
+/** Record only the approval actually seen at launch, never a later edit. */
+export function markPerformanceSetupWorking(deadlockPath: string, digest: string): void {
+    const history = new PerformanceHistory(deadlockPath);
+    history.recover();
+    const gameinfo = getGameinfoPath(deadlockPath);
+    const live = readAppliedState(gameinfo);
+    if (live?.approvedDigest !== digest || live.removed || !live.contentHash) return;
+    const current = readPerformanceFile(gameinfo);
+    if (current !== null && live.contentHash === sha256(current)) history.markWorking(digest);
+}
+
+/** A temporary launch does not advance history. Its restore record is
+ *  committed in the same transaction as the temporary removal. */
+export function suspendPerformanceConfig(deadlockPath: string, keepCoupled = true): boolean {
+    const history = new PerformanceHistory(deadlockPath);
+    history.recover();
+    if (existsSync(history.suspended)) throw new Error('PERFORMANCE_SUSPENDED');
+    if (!existsSync(getGameinfoPath(deadlockPath))) return false;
+    const files = removalFiles(deadlockPath);
+    // A temporary modded launch keeps VPKs mounted. Keep only the engine
+    // switch required by the mounted No Cloth artifact for that session.
+    if (keepCoupled && approvedPerformanceSetup(deadlockPath).additionalSources.some(s =>
+        s.kind === 'complock' && s.id === 'complock-cloth')) {
+        const text = files[0].after!;
+        const coupled = applyOp(text.replace(/\r\n/g, '\n'), { path: ['ConVars'], key: 'cloth_update', value: 'false' });
+        if (!coupled) throw new Error('COMPLOCK_CLOTH_CONFLICT');
+        files[0].after = text.includes('\r\n') ? coupled.replace(/\n/g, '\r\n') : coupled;
+    }
+    if (files.every((file) => file.before === file.after)) return false;
+    history.transaction([...files, { path: history.suspended, before: null, after: JSON.stringify(files) }]);
+    return true;
+}
+
+export function resumePerformanceConfig(deadlockPath: string): void {
+    const history = new PerformanceHistory(deadlockPath);
+    history.recover();
+    const raw = readPerformanceFile(history.suspended);
+    if (raw === null) return;
+    const stored: PerformanceFileChange[] = JSON.parse(raw);
+    history.validate(stored);
+    let files = reverseFiles(stored);
+    const gameinfo = getGameinfoPath(deadlockPath);
+    const saved = files.find((file) => file.path === statePath(gameinfo));
+    let state = parseAppliedState(saved?.after ?? null);
+    if (saved && readPerformanceFile(saved.path) !== saved.before) throw new Error('PERFORMANCE_RECOVERY_CONFLICT');
+    const original = files.find((file) => file.path === gameinfo)?.after ?? '';
+    const blocked = managedRisks(deadlockPath, original, state, false, files).some((e) => e.tier === 'blocked');
+    if (blocked || files.some((f) => readPerformanceFile(f.path) !== f.before)) {
+        if (!state?.approvedDigest) state = recoverLegacySource(deadlockPath, original, state);
+        // The game can rewrite video.txt on exit. Rebase our owned settings
+        // on those bytes so other in-game changes aren't rolled back.
+        const prepared = prepareApply(deadlockPath, replayOptions(state), false, state);
+        if (!('plan' in prepared)) throw new Error('PERFORMANCE_RECOVERY_CONFLICT');
+        assertCoupledSettings(prepared.plan);
+        history.saveApproval(prepared.approval);
+        files = prepared.files;
+    }
+    history.transaction([...files, { path: history.suspended, before: raw, after: null }]);
 }
 
 // ---------------------------------------------------------------------------
@@ -1369,9 +1802,9 @@ export function listPerformancePresets(): PerformancePresetSummary[] {
 export function getPerformanceConfigStatus(deadlockPath: string | null): PerformanceConfigStatus {
     if (!deadlockPath) return status('not-applied', 'Deadlock path not configured.');
     const gameinfoPath = getGameinfoPath(deadlockPath);
-    if (!existsSync(gameinfoPath)) return status('not-applied', 'gameinfo.gi not found.');
-
     try {
+        new PerformanceHistory(deadlockPath).recover();
+        if (!existsSync(gameinfoPath)) return status('not-applied', 'gameinfo.gi not found.');
         const content = readFileSync(gameinfoPath, 'utf-8');
         const begin = BEGIN_RE.exec(content);
         if (begin) {
@@ -1394,9 +1827,13 @@ export function getPerformanceConfigStatus(deadlockPath: string | null): Perform
                 }
             }
             const video = videoStatus(deadlockPath, sidecar?.video);
+            const definition = definitionFor(deadlockPath, sidecar, appliedId, begin[2], content);
+            const release = known?.releases.find((item) => item.version === begin[2]);
+            const activeRisks = managedRisks(deadlockPath, content, sidecar,
+                definition.tracked || !isCurrentDefinition(definition, readMarker(begin)));
             const outdated =
                 !!known &&
-                (!isCurrentDefinition(resolvePreset(appliedId, begin[2]), readMarker(begin)) ||
+                (!isCurrentDefinition(definition, readMarker(begin)) ||
                     (sidecar !== null && sidecar.classification !== CLASSIFICATION_HASH));
             const appliedName = known?.name ?? appliedId;
             // "Newest we bundle", not "the one the user picked": the selection
@@ -1418,6 +1855,19 @@ export function getPerformanceConfigStatus(deadlockPath: string | null): Perform
                 state: 'applied',
                 appliedPresetId: appliedId,
                 appliedVersion: begin[2],
+                ...(isCurrentDefinition(definition, readMarker(begin)) ? {
+                    appliedRelease: {
+                        version: definition.version,
+                        ref: definition.upstream.ref,
+                        refKind: definition.upstream.refKind,
+                        commit: definition.upstream.commit,
+                        date: definition.trackedDate ?? release?.date ?? '',
+                        settingCount: definition.convars.length + definition.sectionOps.length,
+                        videoSettingCount: definition.video.length,
+                        videoVariants: definition.videoVariants?.map((v) => v.id),
+                        optIn: definition.optIn,
+                    },
+                } : {}),
                 // For a preset we do not bundle (a marker from a newer or
                 // hand-written Grimoire), report the file's own version rather
                 // than the default preset's: claiming an update is available
@@ -1432,7 +1882,12 @@ export function getPerformanceConfigStatus(deadlockPath: string | null): Perform
                 ...(outdated ? { outdated } : {}),
                 overrideCount,
                 ...(video ? { video } : {}),
-                videoAvailable: known ? resolvePreset(appliedId, begin[2]).video.length : 0,
+                videoAvailable: known ? definition.video.length : 0,
+                needsSafetyReview: activeRisks.length > 0,
+                heldBackActiveCount: activeRisks.length,
+                approvedDigest: sidecar?.approvedDigest,
+                policy: approvedFor(deadlockPath, sidecar, appliedId, begin[2])?.policy,
+                policyWithheld: sidecar?.policyWithheld ?? [],
                 ...(existsSync(getVideoPath(deadlockPath)) ? {} : { videoFileMissing: true }),
                 message: handEdited
                     ? `${base}${overrideNote} The file has manual edits: Reapply folds them into your overrides.`
@@ -1463,7 +1918,7 @@ export function getPerformanceConfigStatus(deadlockPath: string | null): Perform
             // back to an older release and then got wiped by a game update
             // should be offered their release back, not quietly moved to the
             // newest one they had already rejected.
-            const wipedPreset = resolvePreset(wipedId, wipedSidecar.version);
+            const wipedPreset = definitionFor(deadlockPath, wipedSidecar, wipedId, wipedSidecar.version);
             if (restorable) {
                 return status(
                     'wiped',
@@ -1473,7 +1928,7 @@ export function getPerformanceConfigStatus(deadlockPath: string | null): Perform
                     wipedPreset
                 );
             }
-            const unmarked = unmarkedPerformanceStatus(gameinfoPath, content, liveConvars, wipedSidecar);
+            const unmarked = unmarkedPerformanceStatus(deadlockPath, gameinfoPath, content, liveConvars, wipedSidecar);
             if (unmarked) return unmarked;
             const restoreNote = savedOverrides
                 ? ` Your ${savedOverrides} saved override${savedOverrides === 1 ? '' : 's'} will be restored too.`
@@ -1500,8 +1955,13 @@ function status(
     preset?: PerformancePreset
 ): PerformanceConfigStatus {
     const target = preset ?? getPreset(DEFAULT_PRESET_ID);
+    const errorKey = message.includes('PERFORMANCE_PLAN_STALE') ? 'stale' :
+        message.includes('PERFORMANCE_SUSPENDED') ? 'suspended' :
+        message.includes('PERFORMANCE_SOURCE_MISSING') ? 'missingSource' :
+        /PERFORMANCE_(?:DAMAGED|RECOVERY|INVALID_)/.test(message) ? 'recovery' : 'write';
     return {
         state,
+        ...(state === 'error' ? { errorKey } as const : {}),
         appliedPresetId: state === 'applied' || state === 'wiped' ? target.id : null,
         appliedVersion: state === 'applied' ? target.version : null,
         bundledVersion: target.version,
@@ -1516,6 +1976,9 @@ function sha256(text: string): string {
 }
 
 interface AppliedState {
+    approvedDigest?: string;
+    policyWithheld?: string[];
+    layerOmissions?: string[];
     presetId: string;
     version: string;
     contentHash?: string;
@@ -1561,19 +2024,22 @@ function allOverrides(state: AppliedState | null): Record<string, Overrides> {
     return byPreset;
 }
 
-function readAppliedState(gameinfoPath: string): AppliedState | null {
-    try {
-        const raw = readFileSync(statePath(gameinfoPath), 'utf-8');
-        const parsed = JSON.parse(raw);
-        return parsed && typeof parsed.presetId === 'string' ? parsed : null;
-    } catch {
-        return null;
-    }
+function parseAppliedState(text: string | null): AppliedState | null {
+    if (text === null) return null;
+    const parsed = JSON.parse(text);
+    if (!parsed || typeof parsed.presetId !== 'string') throw new Error('PERFORMANCE_DAMAGED_SIDECAR');
+    return parsed;
 }
 
-function writeAppliedState(
-    gameinfoPath: string,
+function readAppliedState(gameinfoPath: string): AppliedState | null {
+    return parseAppliedState(readPerformanceFile(statePath(gameinfoPath)));
+}
+
+function serializeAppliedState(
     state: {
+        approvedDigest: string;
+        policyWithheld: string[];
+        layerOmissions: string[];
         presetId: string;
         version: string;
         contentHash: string;
@@ -1583,36 +2049,25 @@ function writeAppliedState(
         video: VideoRecord | null;
         videoVariant: string | null;
     }
-): void {
-    try {
-        const trimmed: AppliedState = {
-            presetId: state.presetId,
-            version: state.version,
-            contentHash: state.contentHash,
-            classification: CLASSIFICATION_HASH,
-        };
-        if (state.optIns.length) trimmed.optIns = state.optIns;
-        // Drop presets whose override map went empty so the sidecar does not
-        // grow a dead entry per preset the user tried.
-        const kept = Object.entries(state.overridesByPreset).filter(
-            ([, map]) => Object.keys(map).length > 0
-        );
-        if (kept.length) trimmed.overridesByPreset = Object.fromEntries(kept);
-        if (Object.keys(state.pinnedConvars).length) trimmed.pinnedConvars = state.pinnedConvars;
-        if (state.video) trimmed.video = state.video;
-        if (state.videoVariant) trimmed.videoVariant = state.videoVariant;
-        writeFileSync(statePath(gameinfoPath), JSON.stringify(trimmed), 'utf-8');
-    } catch {
-        // Best-effort: losing the sidecar only degrades wiped-detection to
-        // "not applied"; it must never fail the apply/remove itself.
-    }
-}
-
-function clearAppliedState(gameinfoPath: string): void {
-    try {
-        const file = statePath(gameinfoPath);
-        if (existsSync(file)) unlinkSync(file);
-    } catch {
-        // Best-effort, as above.
-    }
+): string {
+    const trimmed: AppliedState = {
+        approvedDigest: state.approvedDigest,
+        policyWithheld: state.policyWithheld,
+        layerOmissions: state.layerOmissions,
+        presetId: state.presetId,
+        version: state.version,
+        contentHash: state.contentHash,
+        classification: CLASSIFICATION_HASH,
+    };
+    if (state.optIns.length) trimmed.optIns = state.optIns;
+    // Drop presets whose override map went empty so the sidecar does not
+    // grow a dead entry per preset the user tried.
+    const kept = Object.entries(state.overridesByPreset).filter(
+        ([, map]) => Object.keys(map).length > 0
+    );
+    if (kept.length) trimmed.overridesByPreset = Object.fromEntries(kept);
+    if (Object.keys(state.pinnedConvars).length) trimmed.pinnedConvars = state.pinnedConvars;
+    if (state.video) trimmed.video = state.video;
+    if (state.videoVariant) trimmed.videoVariant = state.videoVariant;
+    return JSON.stringify(trimmed);
 }

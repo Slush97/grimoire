@@ -70,6 +70,7 @@ const DEFAULT_SETTINGS: AppSettings = {
     customBackgroundGradients: [],
     verboseModTrace: false,
     forgeLocalInstallEnabled: false,
+    complockBuilderEnabled: false,
 };
 
 const HEX_COLOR = /^#[0-9a-f]{6}$/i;

@@ -194,7 +194,7 @@ export function MakeCustomModModal({ onClose, onSave, vpkPath, initialName }: Ma
           </label>
 
           {error && (
-            <div className="text-sm text-state-danger bg-red-500/10 border border-red-500/30 rounded-lg p-2">
+            <div className="text-sm text-state-danger bg-state-danger/10 border border-state-danger/30 rounded-lg p-2">
               {error}
             </div>
           )}

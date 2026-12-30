@@ -10,6 +10,7 @@ import { scanModsReadOnly, type Mod } from './mods';
 import { isReservedPriorityVpkPath } from './deadlock';
 import { getModMetadata } from './metadata';
 import { parseVpkDirectoriesAsync, parseVpkEntryStats, readVpkEntryBytes } from './vpk';
+import { readGameBuild } from './gameBuild';
 import { gameSearchPaths } from './gameinfoSearchPaths';
 import { observeModChanges } from './modChangeObservation';
 import { crashResourceOwners, configurationForCrash, steamBuildAt, type CrashProvider, type CrashResourceOwner } from './crashConfiguration';
@@ -120,13 +121,6 @@ async function modResources(mod: Mod): Promise<{ files: Record<string, string>; 
     return result;
 }
 
-async function readBuild(gamePath: string): Promise<string> {
-    try {
-        const manifest = await fs.readFile(join(gamePath, '..', '..', 'appmanifest_1422450.acf'), 'utf8');
-        return manifest.match(/"buildid"\s+"(\d+)"/i)?.[1] ?? '';
-    } catch { return ''; }
-}
-
 async function readGameinfo(gamePath: string): Promise<string | null> {
     try { return await fs.readFile(join(gamePath, 'game/citadel/gameinfo.gi'), 'utf8'); }
     catch (error) {
@@ -149,7 +143,7 @@ async function captureConfiguration(gamePath: string, value: State, launch?: { m
     if (launch && launch.mods.some(mod => !mods.some(current => current.path === mod.path && current.enabled === mod.enabled))) return;
     const gameinfo = await readGameinfo(gamePath);
     const mounts = gameinfo === null ? null : gameSearchPaths(gameinfo);
-    currentBuild = await readBuild(gamePath);
+    currentBuild = readGameBuild(gamePath).buildId ?? '';
     const signature = JSON.stringify([currentBuild, gameinfo, await Promise.all(mods.map(async mod => [mod.id, mod.path, mod.enabled,
         mod.priority, mod.size, (await fs.stat(mod.path)).mtimeMs, getModMetadata(mod.metaKey)?.modName ?? mod.name]))]);
     if (captured?.signature !== signature) {
@@ -288,7 +282,7 @@ export function refreshCrashAdvisories(): Promise<void> {
             for (const launch of launchObservations.splice(0)) {
                 if (launch.gamePath !== gamePath) continue;
                 if (launch.mods) await captureConfiguration(gamePath, value, { mods: launch.mods, observedAt: launch.observedAt });
-                else recordConfiguration(value, { observedAt: launch.observedAt, gameBuild: await readBuild(gamePath), source: 'launch', owners: {} }, true);
+                else recordConfiguration(value, { observedAt: launch.observedAt, gameBuild: readGameBuild(gamePath).buildId ?? '', source: 'launch', owners: {} }, true);
             }
             // Inspect against history BEFORE recording Steam's post-crash mount reset.
             await inspectReports(gamePath, value);

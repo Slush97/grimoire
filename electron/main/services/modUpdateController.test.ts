@@ -48,6 +48,25 @@ function setup() {
 beforeEach(() => vi.restoreAllMocks());
 
 describe('main-process update coordination', () => {
+    it('tracks CompLock work separately and clears the busy flag on failure without claiming a new install', async () => {
+        const { controller, states, deps } = setup();
+        const job = deferred();
+        const update = controller.runComplock(['hud'], async root => {
+            expect(root).toBe('normal');
+            await job.promise;
+        });
+        expect(states.at(-1)).toMatchObject({ busy: true, updatingComplockIds: ['hud'], updatingModIds: [] });
+        await expect(controller.runComplock(undefined, async () => {})).rejects.toThrow('COMPLOCK_UPDATE_BUSY');
+        job.reject(new Error('interrupted'));
+        await expect(update).rejects.toThrow('interrupted');
+        expect(states.at(-1)).toMatchObject({ busy: false, revision: 0 });
+        expect(controller.getState().updatingComplockIds).toBeUndefined();
+        await controller.runComplock(['hud'], async () => {});
+        expect(controller.getState()).toMatchObject({ busy: false, revision: 1 });
+        expect(deps.details).not.toHaveBeenCalled();
+        expect(deps.replace).not.toHaveBeenCalled();
+    });
+
     it('queues enabled replacements before disabled variants across every submission in a batch', async () => {
         const h = setup();
         h.setMods([

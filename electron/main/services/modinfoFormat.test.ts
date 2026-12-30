@@ -265,7 +265,7 @@ describe('parseModinfo rejects malformed documents', () => {
 // machinery (no test writes a real VPK), so parseVpkEntryStats' binary walk is
 // an acknowledged integration gap, covered in practice by real imprint runs.
 describe('findImprintRepackMismatch', () => {
-  const entry = (path: string, size: number): VpkEntryStat => ({ path, size });
+  const entry = (path: string, size: number): VpkEntryStat => ({ path, size, crc32: 0 });
   const gameEntries = [
     entry('models/heroes/abrams/body.vmdl_c', 1000),
     entry('materials/skin.vtex_c', 2000),

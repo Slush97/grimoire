@@ -10,6 +10,35 @@ async function englishEntries() {
 }
 
 describe('Settings search', () => {
+  it('targets specific controls in the Performance Hub', async () => {
+    const entries = await englishEntries();
+    for (const [term, target] of [
+      ['Performance Hub', 'settings-performance'],
+      ['Clean FPS', 'settings-performance-fps'],
+      ['Custom layers', 'settings-performance-layers'],
+      ['Pinned values', 'settings-performance-pins'],
+      ['Adapt config to this PC', 'settings-performance-shield'],
+      ['Track latest', 'settings-performance-tools'],
+      ['Sqooky', 'settings-performance-fps'],
+      ['No Cloth', 'settings-performance-complock'],
+      ['Setup tools', 'settings-performance-tools'],
+      ['PC tuning filter', 'settings-performance-shield'],
+      ['Use exact author config', 'settings-performance-shield'],
+      ['CompLock', 'settings-performance-complock'],
+      ['Patch Guard', 'settings-performance-guard'],
+      ['Recovery', 'settings-performance-recovery'],
+      ['Undo last change', 'settings-performance-recovery'],
+      ['Setup history', 'settings-performance-history'],
+      ['Import CompLock pack', 'settings-performance-import'],
+      ['Setup diagnostics', 'settings-performance-diagnostics'],
+      ['Check my setup', 'settings-performance-diagnostics'],
+      ['Share setup', 'settings-performance-share'],
+      ['Share or import setup', 'settings-performance-share'],
+    ]) {
+      expect(searchSettings(entries, term)).toContainEqual(expect.objectContaining({ section: 'performance', target }));
+    }
+  });
+
   it('finds controls by label, category, and description across sections', async () => {
     const entries = await englishEntries();
     expect(searchSettings(entries, 'language')[0]).toMatchObject({ section: 'appearance', label: 'Language & region' });
@@ -73,6 +102,9 @@ describe('Settings search', () => {
     const backups = settingsContentFilter(searchSettings(entries, 'backups'));
     expect(backups.visible.has('settings-preferences-settings-sections-preferences-card')).toBe(true);
     expect(backups.visible.has('settings-preferences-settings-sections-integrations-card')).toBe(false);
+    const builder = settingsContentFilter(searchSettings(entries, 'CompLock'));
+    expect(builder.visible.has('settings-preferences-settings-sections-integrations-card')).toBe(true);
+    expect(builder.matches.has('settings-preferences-complock-builder-toggle')).toBe(true);
     const art = settingsContentFilter(searchSettings(entries, 'transparent'));
     expect(art.visible.has('settings-art-controls')).toBe(true);
     expect(art.visible.has('settings-appearance-settings-sections-appearance-card')).toBe(true);

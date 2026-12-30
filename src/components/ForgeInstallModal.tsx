@@ -4,12 +4,14 @@ import { useTranslation } from 'react-i18next';
 
 import { Modal, ModalBody, ModalFooter } from './common/Modal';
 import { Button } from './common/ui';
+import { PerformanceDialog, ValueRow } from './performance/PerformanceUI';
+import { modalDescription, modalWell, valueTable } from './performance/performanceStyles';
 import { formatBytes } from '../lib/formatBytes';
 import { getForgeBadgePath } from '../lib/assetPath';
 import type { ForgeInstallRequestData } from '../types/electron';
 
 /**
- * Confirmation dialog for a mod handed over by deadlockforge.net.
+ * Confirmation dialog for a mod handed over by an allowed builder site.
  *
  * This dialog is the security boundary for the whole local-install feature.
  * Any page that gets past the origin allowlist can ask to install something,
@@ -56,11 +58,49 @@ export default function ForgeInstallModal({
     // meaning, and showing it plainly is what lets a user notice a prompt they
     // did not expect.
     const displayOrigin = data.origin.replace(/^https?:\/\//, '');
+    const isComplock = data.origin === 'https://deadlockconfig.com';
 
     const goToSettings = () => {
         onRespond(false);
         navigate('/settings');
     };
+
+    const title = needsGamePath ? t('forge.install.needsPathTitle') : t('forge.install.title');
+    const origin = t('forge.install.from', { origin: displayOrigin });
+    const actions = (
+        <>
+            <Button variant="secondary" onClick={() => onRespond(false)}>
+                {t('common.actions.cancel')}
+            </Button>
+            {needsGamePath ? (
+                <Button onClick={goToSettings}>{t('forge.install.openSettings')}</Button>
+            ) : (
+                <Button onClick={() => onRespond(true)} disabled={!armed}>
+                    {t('forge.install.confirm')}
+                </Button>
+            )}
+        </>
+    );
+
+    if (isComplock) {
+        return (
+            <PerformanceDialog name="complock-install" title={title} subtitle={origin}
+                onClose={() => onRespond(false)} footer={actions}>
+                <div className={`${modalWell} divide-y divide-border/60`}>
+                    {!needsGamePath && (
+                        <dl className={valueTable}>
+                            <ValueRow label={t('forge.install.modLabel')}>{data.name}</ValueRow>
+                            {data.author && <ValueRow label={t('forge.install.authorLabel')}>{data.author}</ValueRow>}
+                            <ValueRow label={t('forge.install.sizeLabel')}>{formatBytes(data.sizeBytes)}</ValueRow>
+                        </dl>
+                    )}
+                    <p className={`${modalDescription} px-4 py-3`}>
+                        {needsGamePath ? t('forge.install.needsPathBody') : t('forge.install.complockDisclaimer')}
+                    </p>
+                </div>
+            </PerformanceDialog>
+        );
+    }
 
     return (
         <Modal open onClose={() => onRespond(false)} labelledBy={titleId} size="sm">
@@ -74,12 +114,10 @@ export default function ForgeInstallModal({
                 />
                 <div className="min-w-0">
                     <h2 id={titleId} className="font-reaver text-base font-semibold text-text-primary">
-                        {needsGamePath
-                            ? t('forge.install.needsPathTitle')
-                            : t('forge.install.title')}
+                        {title}
                     </h2>
                     <p className="text-xs text-text-secondary">
-                        {t('forge.install.from', { origin: displayOrigin })}
+                        {origin}
                     </p>
                 </div>
             </div>
@@ -127,18 +165,7 @@ export default function ForgeInstallModal({
 
             </ModalBody>
 
-            <ModalFooter>
-                <Button variant="secondary" onClick={() => onRespond(false)}>
-                    {t('common.actions.cancel')}
-                </Button>
-                {needsGamePath ? (
-                    <Button onClick={goToSettings}>{t('forge.install.openSettings')}</Button>
-                ) : (
-                    <Button onClick={() => onRespond(true)} disabled={!armed}>
-                        {t('forge.install.confirm')}
-                    </Button>
-                )}
-            </ModalFooter>
+            <ModalFooter>{actions}</ModalFooter>
         </Modal>
     );
 }

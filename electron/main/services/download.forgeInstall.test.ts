@@ -47,6 +47,7 @@ vi.mock('./mods', async importOriginal => {
 });
 
 import { installForgeVpk } from './download';
+import { safetyVpk } from './modSafetyFixtures';
 import { generateModId, runExclusiveModMutation } from './mods';
 import { saveMetadata } from './metadata';
 
@@ -101,6 +102,21 @@ afterEach(async () => {
 });
 
 describe('Forge installation isolation', () => {
+    it.each(['hpbars', 'hitsounds'])('persists a disabled custom %s variant after review', async type => {
+        const input = { ...forge(), origin: 'https://deadlockconfig.com', type };
+        await expect(installForgeVpk(normal, input, mainWindow)).rejects.toThrow('COMPLOCK_BUILDER_DISABLED');
+        h.settings.complockBuilderEnabled = true;
+        const bytes = safetyVpk([{ path: 'items/custom.txt', bytes: Buffer.from('custom') }], 2);
+        await fs.writeFile(sourcePath, bytes);
+        const { installedVpks } = await installForgeVpk(normal, input, mainWindow);
+        const row = (await sidecar(false))[installedVpks[0]];
+        expect(row.forgeInstall).toBeUndefined();
+        expect(row.complock).toMatchObject({ componentId: type, customVariant: true, wantedEnabled: false,
+            pauseState: 'disabled', installedByteSha256: createHash('sha256').update(bytes).digest('hex') });
+        expect(await fs.readFile(join(disabled(normal), installedVpks[0]))).toEqual(bytes);
+        expect(h.safety).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ requireReview: true }));
+    });
+
     it.each([false, true])('keeps bytes and metadata together while a mode switch waits (starts in dev: %s)', async devMode => {
         h.settings = { ...h.settings, devMode };
         const path = devMode ? developer : normal;

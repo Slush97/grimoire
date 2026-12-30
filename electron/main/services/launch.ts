@@ -7,6 +7,8 @@ import { inspectVpkSafety, isModSafetyTrusted, moveSafetySnapshot } from './modS
 import { moveVdataSnapshot } from './vdataCheck';
 import { assertActiveModsSafety, moveToDisabledLibrary } from './modSafetyAudit';
 import { runExclusiveModMutation } from './mods';
+import { assertSteamIdle } from './gameBuild';
+import { runPatchGuard } from './patchGuard';
 import { migrateModMetadata } from './metadata';
 import { beginVanillaWindow, endVanillaWindow } from './vanillaWindow';
 import { getUserDataPath } from '../utils/paths';
@@ -23,6 +25,11 @@ import { getActiveDeadlockPath, loadSettings } from './settings';
 import { writeLaunchOptions, readLaunchOptions, isSteamRunning, resolveLaunchOptionsWrite } from './launchOptions';
 import { findBottleForPath } from './steamRoots';
 import { launchAppInBottle } from './bottleLaunch';
+import {
+    getPerformanceConfigStatus, markPerformanceSetupWorking,
+    resumePerformanceConfig, suspendPerformanceConfig,
+} from './performanceConfig';
+import { PerformanceHistory } from './performanceHistory';
 
 // Deadlock's Steam AppID. Used for the steam://rungameid/... URI scheme on
 // Windows and Linux, and for steam.exe -applaunch inside a bottle on macOS.
@@ -183,8 +190,7 @@ interface WindowsDeadlockProcesses {
     game: number[] | null;
 }
 
-async function inspectWindowsDeadlock(): Promise<WindowsDeadlockProcesses> {
-    const deadlockPath = getActiveDeadlockPath();
+async function inspectWindowsDeadlock(deadlockPath = getActiveDeadlockPath()): Promise<WindowsDeadlockProcesses> {
     if (!deadlockPath) return { listed: [], game: [] };
 
     // Cheap name check first so an idle poll never starts PowerShell.
@@ -216,10 +222,10 @@ async function inspectWindowsDeadlock(): Promise<WindowsDeadlockProcesses> {
  * Match against the full cmdline (pgrep -f) instead, which finds both the game
  * and its Proton wrapper chain.
  */
-async function probeDeadlockRunning(): Promise<boolean | null> {
+async function probeDeadlockRunning(deadlockPath?: string): Promise<boolean | null> {
     if (process.platform === 'win32') {
         try {
-            const { listed, game } = await inspectWindowsDeadlock();
+            const { listed, game } = await inspectWindowsDeadlock(deadlockPath);
             // With paths unreadable (PowerShell or WMI blocked, timeout) match by
             // image name alone: a CSDK false positive beats losing the game.
             return (game ?? listed).length > 0;
@@ -233,12 +239,13 @@ async function probeDeadlockRunning(): Promise<boolean | null> {
         // host only ever sees it via the full cmdline.
         if (process.platform === 'linux' || process.platform === 'darwin') {
             const result = await runCommand('pgrep', ['-f', DEADLOCK_PROCESS_NAME]);
-            return result.code === 0 && result.stdout.trim().length > 0;
+            if (result.code === 1) return false;
+            return result.code === 0 ? result.stdout.trim().length > 0 : null;
         }
     } catch {
-        return false;
+        return null;
     }
-    return false;
+    return null;
 }
 
 export async function isDeadlockRunning(): Promise<boolean> {
@@ -616,8 +623,63 @@ async function triggerSteamLaunch(deadlockPath: string): Promise<void> {
 
 export interface LaunchOptions {
     deadlockPath: string;
+    /** Keep the VPK launch mode independent of managed performance edits. */
+    launchWithoutPerformance?: boolean;
     onRestoreComplete?: (result: RestoreResult) => void;
     beforeLaunch?: () => void | Promise<void>;
+}
+
+/** Performance files, unlike VPKs, can be rewritten throughout a session.
+ *  Wait for exit, including on startup after a Grimoire interruption. Never
+ *  interpret a failed process query as a confirmed exit. */
+export async function followPerformanceSession(
+    deadlockPath: string,
+    suspended: boolean,
+    digest: string | undefined,
+    alreadyRunning = false,
+    probe: () => Promise<boolean | null> = () => probeDeadlockRunning(deadlockPath)
+): Promise<void> {
+    const deadline = Date.now() + GAME_START_TIMEOUT_MS;
+    let since: number | null = alreadyRunning ? Date.now() : null;
+    for (;;) {
+        const running = await probe();
+        if (running) {
+            since ??= Date.now();
+        } else if (running === false && (since !== null || Date.now() >= deadline)) {
+            if (suspended) resumePerformanceConfig(deadlockPath);
+            else if (digest && since !== null && Date.now() - since >= GAME_START_TIMEOUT_MS) {
+                // A sustained session is evidence of a usable launch, not a
+                // measurement of FPS. Ignore cancelled and short-lived starts.
+                markPerformanceSetupWorking(deadlockPath, digest);
+            }
+            return;
+        }
+        await sleep(since === null ? 1000 : 5000);
+    }
+}
+
+function followSession(deadlockPath: string, suspended: boolean, digest?: string, running = false): void {
+    void followPerformanceSession(deadlockPath, suspended, digest, running).catch((error) =>
+        console.error('[launch] Performance recovery pending:', error));
+}
+
+async function startPerformanceSession(deadlockPath: string, without: boolean, keepCoupled = true): Promise<void> {
+    assertSteamIdle(deadlockPath);
+    const history = new PerformanceHistory(deadlockPath);
+    history.recover();
+    if (existsSync(history.suspended)) throw new Error('PERFORMANCE_SUSPENDED');
+    if (without && await probeDeadlockRunning(deadlockPath) !== false) throw new Error('PERFORMANCE_GAME_RUNNING');
+    const active = without ? undefined : getPerformanceConfigStatus(deadlockPath);
+    const digest = active?.state === 'applied' && !active.handEdited && !active.needsSafetyReview
+        ? active.approvedDigest : undefined;
+    const suspended = without && suspendPerformanceConfig(deadlockPath, keepCoupled);
+    try {
+        await triggerSteamLaunch(deadlockPath);
+    } catch (error) {
+        if (suspended) resumePerformanceConfig(deadlockPath);
+        throw error;
+    }
+    if (suspended || digest) followSession(deadlockPath, suspended, digest);
 }
 
 /**
@@ -627,6 +689,7 @@ export interface LaunchOptions {
  */
 export async function launchModded({
     deadlockPath,
+    launchWithoutPerformance = false,
     onRestoreComplete,
     beforeLaunch,
 }: LaunchOptions): Promise<void> {
@@ -635,6 +698,7 @@ export async function launchModded({
     }
     launchInFlight = true;
     try {
+        assertSteamIdle(deadlockPath);
         const stash = await readStash();
         if (stash) {
             const result = await restoreFromStash(deadlockPath, stash);
@@ -645,10 +709,12 @@ export async function launchModded({
                 );
             }
         }
+        const guard = await runPatchGuard(deadlockPath);
+        if (guard.deferred) throw new Error(guard.deferred === 'steam-updating' ? 'STEAM_UPDATING' : 'COMPLOCK_SESSION_LOCKED');
         await assertActiveModsSafety(deadlockPath);
         await beforeLaunch?.();
         await syncLaunchOptionsToSteam();
-        await triggerSteamLaunch(deadlockPath);
+        await startPerformanceSession(deadlockPath, launchWithoutPerformance);
     } finally {
         launchInFlight = false;
     }
@@ -665,9 +731,11 @@ export async function launchModded({
  */
 export async function launchVanilla({
     deadlockPath,
+    launchWithoutPerformance = false,
     onRestoreComplete,
     beforeLaunch,
 }: LaunchOptions): Promise<void> {
+    assertSteamIdle(deadlockPath);
     if (launchInFlight) {
         throw new Error('Another launch is already in progress');
     }
@@ -712,7 +780,7 @@ export async function launchVanilla({
         await assertActiveModsSafety(deadlockPath);
         await beforeLaunch?.();
         await syncLaunchOptionsToSteam();
-        await triggerSteamLaunch(deadlockPath);
+        await startPerformanceSession(deadlockPath, launchWithoutPerformance, false);
     } catch (err) {
         // Steam URL failed — immediately restore so the user isn't left with
         // no mods AND no game.
@@ -738,6 +806,16 @@ export async function launchVanilla({
 export async function recoverFromStashOnStartup(
     deadlockPath: string
 ): Promise<RestoreResult | null> {
+    try {
+        const history = new PerformanceHistory(deadlockPath);
+        history.recover();
+        if (existsSync(history.suspended)) {
+            if (await probeDeadlockRunning(deadlockPath) === false) resumePerformanceConfig(deadlockPath);
+            else followSession(deadlockPath, true, undefined, true);
+        }
+    } catch (error) {
+        console.error('[launch] Performance recovery pending:', error);
+    }
     const stash = await readStash();
     if (!stash) return null;
     return restoreFromStash(deadlockPath, stash);

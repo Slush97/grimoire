@@ -124,6 +124,8 @@ import './ipc/saltIngest';
 import './ipc/servers';
 import './ipc/foundry';
 import './ipc/performanceConfig';
+import './ipc/complock';
+import { readGameBuild } from './services/gameBuild';
 import './ipc/forge';
 import './ipc/modInterchange';
 
@@ -183,11 +185,10 @@ function getConfiguredDeadlockPath(): string | null {
 }
 
 /**
- * Install a VPK handed over by deadlockforge.net through the local bridge.
+ * Install a VPK handed over by an enabled builder through the local bridge.
  *
- * By the time this runs the bridge has verified the payload is a real VPK
- * inside the size envelope, and the user has confirmed the dialog. All that is
- * left is to route it into the normal install pipeline.
+ * The bridge checked the magic and size and obtained user confirmation.
+ * The install pipeline performs the remaining integrity and safety checks.
  */
 async function handleForgeInstall(request: ForgeInstallRequest): Promise<void> {
     const deadlockPath = getConfiguredDeadlockPath();
@@ -214,7 +215,7 @@ async function handleForgeInstall(request: ForgeInstallRequest): Promise<void> {
 
 async function runStartupMetadataMaintenance(): Promise<void> {
     const deadlockPath = getConfiguredDeadlockPath();
-    if (!deadlockPath) return;
+    if (!deadlockPath || readGameBuild(deadlockPath).updating) return;
     const devMode = loadSettings().devMode;
     const stillActive = () => getConfiguredDeadlockPath() === deadlockPath && loadSettings().devMode === devMode;
 
@@ -625,9 +626,7 @@ if (!gotTheLock) {
         startCrashAdvisories();
         void cleanupExpiredModBackups().catch((error) => console.warn('[ModBackups] Startup cleanup failed:', error));
 
-        // Start the DeadlockForge local install bridge. No-op unless the user
-        // has switched it on in Settings, so the listening socket does not
-        // exist for anyone who never uses DeadlockForge.
+        // The listener opens only for builders the player enabled in Settings.
         configureForgeBridge(handleForgeInstall, getMainWindow);
         void startForgeBridge();
 

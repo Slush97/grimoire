@@ -1732,7 +1732,7 @@ function LockerGlobalView({ groups, priorityMods, hideNsfw, onBack, onToggle, on
         <div className="absolute inset-x-0 bottom-0 h-32 bg-gradient-to-t from-black/50 to-transparent" />
       </div>
 
-      {/* Progressive frosted-glass background — the same feathered, hard-edge-free
+      {/* The frosted-glass background uses the same feathered, hard-edge-free
           treatment as LockerHeroView. Three stacked blur layers, each masked with
           a longer taper so the effective blur softens from heavy to clear instead
           of stopping on a border. The container is far wider than the sidebar so
@@ -2204,7 +2204,7 @@ const HeroGalleryCard = memo(function HeroGalleryCard({
         title={isFavorite ? t('locker.page.unfavorite') : t('locker.page.favorite')}
         className={`absolute right-2 top-2 z-20 flex items-center justify-center rounded-full border p-1 transition-opacity ${
           isFavorite
-            ? 'border-yellow-400/60 bg-yellow-400/20 text-yellow-300 opacity-100'
+            ? 'border-favorite/60 bg-favorite/20 text-favorite opacity-100'
             : 'border-hl/30 bg-black/70 text-white/90 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 hover:bg-black/85'
         }`}
       >
@@ -2226,7 +2226,7 @@ const HeroGalleryCard = memo(function HeroGalleryCard({
                 key={key}
                 className={`h-3.5 w-3.5 ${
                   active
-                    ? 'text-[#3b4250]'
+                    ? 'text-bg-tertiary'
                     : 'fill-none text-white/45'
                 }`}
                 fill={active ? `url(#${FACET_SHEEN_ID})` : 'none'}
@@ -2401,7 +2401,7 @@ const HeroCard = memo(function HeroCard({
           type="button"
           onClick={onToggleFavorite}
           className={`px-3 flex items-center transition-colors cursor-pointer ${
-            isFavorite ? 'text-yellow-400' : 'text-text-secondary hover:text-text-primary'
+            isFavorite ? 'text-favorite' : 'text-text-secondary hover:text-text-primary'
           }`}
           title={isFavorite ? t('locker.page.unfavorite') : t('locker.page.favorite')}
         >

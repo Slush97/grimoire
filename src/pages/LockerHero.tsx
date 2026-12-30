@@ -321,7 +321,7 @@ export function LockerHeroView({
 
   return (
     <div ref={viewRef} data-locker-hero-view data-locker-hero={hero.name} className="relative flex h-full overflow-hidden">
-      {/* Hero backdrop (2D portrait or live 3D pose) — full-bleed behind every
+      {/* The hero backdrop (2D portrait or live 3D pose) fills the area behind every
           panel so it can bleed through the frosted-glass rail + selection
           column. The image is sized to the window height with natural aspect
           ratio (h-full w-auto) so wider viewports don't force object-cover to

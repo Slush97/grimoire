@@ -2,7 +2,7 @@
 // newest upstream release is (GitHub API), fetch it plus the current stock
 // baseline (raw.githubusercontent), and hand both to performanceLatestCore to
 // gate, diff, and cache. Runs only on user actions (opening the Performance
-// card with tracking on, or applying); there is no background polling, and a
+// card with tracking on, or checking manually). There is no polling. A
 // fresh install with the feature off never touches the network from here.
 //
 // Sources resolve differently on purpose:
@@ -24,13 +24,14 @@ import {
     cachedLatestIsCurrent,
     getCachedLatest,
     isCheckFresh,
+    latestAsPreset,
     latestMatchesBundledNewest,
     readLatestCache,
     resolveCachedPreset,
     writeLatestCache,
     type LatestRelease,
 } from './performanceLatestCore';
-import { setExtraPresetResolver } from './performanceConfig';
+import { preserveLegacyPerformanceRevision, setExtraPresetResolver } from './performanceConfig';
 import { githubRateLimiter } from './rateLimiter';
 import type { PerformanceLatestInfo } from '../../../src/types/electron';
 
@@ -200,7 +201,8 @@ export function getPerformanceLatestInfo(presetId: string): PerformanceLatestInf
  *  which is the designed offline behavior, not a failure of it. */
 export async function checkPerformanceLatest(
     presetId: string,
-    force = false
+    force = false,
+    deadlockPath?: string | null
 ): Promise<PerformanceLatestInfo> {
     const dir = cacheDir();
     if (!PRESETS.some((p) => p.id === presetId)) {
@@ -212,6 +214,7 @@ export async function checkPerformanceLatest(
     }
 
     const family = getFamily(presetId);
+    if (family.tier === 'clean') return toInfo(presetId, null);
     try {
         const upstream = await resolveUpstream(family);
         const baselineHead = await latestCommitFor(BASELINE.repo, BASELINE.path);
@@ -248,9 +251,15 @@ export async function checkPerformanceLatest(
             return toInfo(presetId, cached, `Upstream latest was rejected: ${built.error}`);
         }
 
-        cache.byPreset[presetId] = built.release;
-        cache.checkedAt[presetId] = now.toISOString();
-        writeLatestCache(dir, cache);
+        // Another family may have completed a check during these fetches.
+        const fresh = readLatestCache(dir);
+        const previous = fresh.byPreset[presetId];
+        if (deadlockPath && previous?.presetId === presetId) {
+            preserveLegacyPerformanceRevision(deadlockPath, latestAsPreset(previous));
+        }
+        fresh.byPreset[presetId] = built.release;
+        fresh.checkedAt[presetId] = now.toISOString();
+        writeLatestCache(dir, fresh);
         return toInfo(presetId, built.release);
     } catch (err) {
         const detail = err instanceof Error ? err.message : String(err);

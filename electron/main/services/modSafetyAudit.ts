@@ -1,7 +1,7 @@
 import { promises as fs } from 'node:fs';
 import { join, basename } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { getDisabledPath, getModScanRootPaths } from './deadlock';
+import { getDisabledPath, getModScanRootPaths, metaKeyFor } from './deadlock';
 import { scanMods, disableModUnlocked, runExclusiveModMutation } from './mods';
 import { findChunkSiblingNames } from './vpk';
 import { isDeadlockRunning } from './launch';
@@ -56,7 +56,12 @@ export async function moveToDisabledLibrary(deadlockPath: string, path: string, 
 /** Includes reserved/generated slots and hand-placed VPKs, irrespective of metadata. */
 export async function assertActiveModsSafety(deadlockPath: string): Promise<void> {
     for (const root of getModScanRootPaths(deadlockPath)) {
-        for (const path of await candidates(root)) await assertVpkSafety(path);
+        for (const path of await candidates(root)) {
+            const meta = getModMetadata(metaKeyFor(path));
+            if (meta?.complock?.componentId === 'hud' || meta?.complock?.customVariant) {
+                await assertVpkSafety(path, { name: meta.modName, requireReview: true });
+            } else await assertVpkSafety(path);
+        }
     }
 }
 

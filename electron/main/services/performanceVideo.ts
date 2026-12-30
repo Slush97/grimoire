@@ -18,9 +18,10 @@
 // replaced. Revert only touches a key that still holds the value Grimoire
 // wrote; one the user or the game has changed since is theirs now.
 import { existsSync, readdirSync, statSync } from 'fs';
-import { join } from 'path';
+import { join, relative, resolve, sep } from 'path';
 import { getCitadelPath } from './deadlock';
 import { getSteamRoots } from './steamRoots';
+import { normalizeConvarValue } from './performancePresetGen';
 
 const DEADLOCK_APP_ID = '1422450';
 
@@ -64,6 +65,16 @@ export function getVideoPath(deadlockPath: string): string {
     return userdataVideoPath() ?? join(getCitadelPath(deadlockPath), 'cfg', 'video.txt');
 }
 
+/** A sidecar can refer to a previously active Steam account. Never let a
+ *  copied or damaged sidecar turn that into an arbitrary write path. */
+export function isVideoPath(deadlockPath: string, file: string): boolean {
+    if (resolve(file) === resolve(getCitadelPath(deadlockPath), 'cfg', 'video.txt')) return true;
+    return getSteamRoots().some((root) => {
+        const path = relative(join(root, 'userdata'), file).split(sep).join('/');
+        return /^\d+\/1422450\/local\/cfg\/video\.txt$/.test(path);
+    });
+}
+
 const SETTING_RE = /^([ \t]*)"setting\.([A-Za-z_]\w*)"([ \t]+)"([^"\r\n]*)"/;
 
 // The game rewrites video.txt in its own number format ("3.0" comes back as
@@ -75,8 +86,7 @@ const AUTO_RESOLUTION = new Set(['defaultres', 'defaultresheight']);
 function sameValue(current: string | undefined, value: string): boolean {
     if (current === value) return true;
     if (current === undefined || !current.trim() || !value.trim()) return false;
-    const n = Number(current);
-    return Number.isFinite(n) && n === Number(value);
+    return normalizeConvarValue(current) === normalizeConvarValue(value);
 }
 
 function holdsWritten(key: string, current: string | undefined, written: string): boolean {

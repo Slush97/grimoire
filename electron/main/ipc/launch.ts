@@ -1,6 +1,8 @@
 import { ipcMain } from 'electron';
 import type { GameRunningStatus } from '../../../src/types/electron';
 import { getActiveDeadlockPath, loadSettings } from '../services/settings';
+import { readGameBuild } from '../services/gameBuild';
+import { refreshPatchGuard } from '../services/patchGuard';
 import {
     launchModded,
     launchVanilla,
@@ -36,7 +38,7 @@ function emitRestore(result: RestoreResult): void {
     win?.webContents.send('vanilla-restore-complete', result);
 }
 
-ipcMain.handle('launch-modded', async (): Promise<void> => {
+ipcMain.handle('launch-modded', async (_event, withoutPerformance?: boolean): Promise<void> => {
     const deadlockPath = getActiveDeadlockPath();
     if (!deadlockPath) {
         throw new Error('No Deadlock path configured');
@@ -44,6 +46,7 @@ ipcMain.handle('launch-modded', async (): Promise<void> => {
     try {
         await launchModded({
             deadlockPath,
+            launchWithoutPerformance: withoutPerformance === true,
             onRestoreComplete: emitRestore,
             beforeLaunch: async () => {
                 await reconcileCursorPack(deadlockPath).catch((err) =>
@@ -164,7 +167,14 @@ export async function runStartupRecovery(): Promise<void> {
     await pruneModQuarantine().catch(err => console.warn('[mod-safety] Could not prune quarantine:', err));
     void pruneModSafetyPathCache();
     const deadlockPath = getActiveDeadlockPath();
-    if (!deadlockPath) return;
+    if (!deadlockPath || readGameBuild(deadlockPath).updating) return;
+    try {
+        const result = await refreshPatchGuard(deadlockPath);
+        if (result.deferred === 'steam-updating') return;
+    } catch (error) {
+        console.error('[complock] Startup recovery deferred:', error);
+        return;
+    }
     if (loadSettings().experimentalModSafety) {
         try {
             await auditInstalledSafety(deadlockPath);
@@ -176,6 +186,7 @@ export async function runStartupRecovery(): Promise<void> {
     try {
         const result = await recoverFromStashOnStartup(deadlockPath);
         if (result) {
+            await refreshPatchGuard(deadlockPath);
             console.log('[launch] Startup recovery:', result);
             // Notify the renderer once it's ready.
             const win = getMainWindow();

@@ -156,7 +156,7 @@ describe('hero mod swap transaction', () => {
         const replacementBytes = readFileSync(passing.path);
         const rename = fs.rename.bind(fs);
         vi.spyOn(fs, 'rename').mockImplementation(async (from, to) => {
-            if (to === current.path && String(from).includes('grimoire')) throw new Error('placement failed');
+            if (to === current.path && basename(dirname(String(from))) === 'grimoire') throw new Error('placement failed');
             await rename(from, to);
         });
         await expect(swapEnabledMods(root, [passing.id], [current.id])).rejects.toThrow('placement failed');

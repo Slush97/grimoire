@@ -1,36 +1,36 @@
 {
   "sourceLanguage": "en",
-  "totalKeys": 3577,
+  "totalKeys": 4087,
   "languages": [
     {
       "code": "bg",
       "name": "български",
-      "translatedKeys": 1773,
-      "pct": 50
+      "translatedKeys": 1770,
+      "pct": 43
     },
     {
       "code": "en",
       "name": "English",
-      "translatedKeys": 3577,
+      "translatedKeys": 4087,
       "pct": 100
     },
     {
       "code": "es",
       "name": "español",
-      "translatedKeys": 3454,
-      "pct": 97
+      "translatedKeys": 3440,
+      "pct": 84
     },
     {
       "code": "fr",
       "name": "français",
-      "translatedKeys": 1957,
-      "pct": 55
+      "translatedKeys": 1948,
+      "pct": 48
     },
     {
       "code": "ru",
       "name": "русский",
-      "translatedKeys": 3421,
-      "pct": 96
+      "translatedKeys": 4087,
+      "pct": 100
     }
   ]
 }

@@ -471,6 +471,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
 
     // Launch
     launchModded: () => ipcRenderer.invoke('launch-modded'),
+    launchWithoutPerformance: () => ipcRenderer.invoke('launch-modded', true),
     launchVanilla: () => ipcRenderer.invoke('launch-vanilla'),
     getGameRunningStatus: () => ipcRenderer.invoke('get-game-running-status'),
     stopGame: () => ipcRenderer.invoke('stop-game'),
@@ -528,6 +529,44 @@ contextBridge.exposeInMainWorld('electronAPI', {
     getGameinfoStatus: () => ipcRenderer.invoke('get-gameinfo-status'),
     fixGameinfo: () => ipcRenderer.invoke('fix-gameinfo'),
     getPerformanceConfigStatus: () => ipcRenderer.invoke('get-performance-config-status'),
+    getHardwareProfile: () => ipcRenderer.invoke('get-hardware-profile'),
+    diagnosePerformanceSetup: () => ipcRenderer.invoke('diagnose-performance-setup'),
+    exportPerformanceSetupCode: () => ipcRenderer.invoke('export-performance-setup-code'),
+    previewPerformanceSetupImport: (code) => ipcRenderer.invoke('preview-performance-setup-import', code),
+    getComplockCatalog: (force) => ipcRenderer.invoke('get-complock-catalog', force),
+    getComplockSetup: () => ipcRenderer.invoke('get-complock-setup'),
+    previewComplockInstall: (request) => ipcRenderer.invoke('preview-complock-install', request),
+    previewPausedComplockModules: (componentIds) => ipcRenderer.invoke('preview-paused-complock-modules', componentIds),
+    commitComplockPlan: (id, approvedFingerprints) =>
+        ipcRenderer.invoke('commit-complock-plan', id, approvedFingerprints),
+    cancelComplockPlan: (id) => ipcRenderer.invoke('cancel-complock-plan', id),
+    chooseComplockHud: (id, ownership) => ipcRenderer.invoke('choose-complock-hud', id, ownership),
+    adoptComplockInstall: (hudOwnership, replaceChangedToken) => ipcRenderer.invoke('adopt-complock-install', hudOwnership, replaceChangedToken),
+    archiveExternalComplockLedger: (token) => ipcRenderer.invoke('archive-external-complock-ledger', token),
+    importComplockPackZip: (hudOwnership) => ipcRenderer.invoke('import-complock-pack-zip', hudOwnership),
+    setComplockEnabled: (componentId, enabled) => ipcRenderer.invoke('set-complock-enabled', componentId, enabled),
+    resolveHudOwnership: (ownership, variantId, approvedFingerprints) =>
+        ipcRenderer.invoke('resolve-hud-ownership', ownership, variantId, approvedFingerprints),
+    pinComplockRevision: (componentId, pinned) => ipcRenderer.invoke('pin-complock-revision', componentId, pinned),
+    rollbackComplockUpdate: (expectedId) => ipcRenderer.invoke('rollback-complock-update', expectedId),
+    checkComplockUpdates: (force) => ipcRenderer.invoke('check-complock-updates', force),
+    previewComplockUpdates: (componentIds, restore) =>
+        ipcRenderer.invoke('preview-complock-updates', componentIds, restore),
+    updateComplockComponents: (componentIds) => ipcRenderer.invoke('update-complock-components', componentIds),
+    updateAndRestorePatchPausedModules: (componentIds) =>
+        ipcRenderer.invoke('update-and-restore-patch-paused-modules', componentIds),
+    runPatchGuard: () => ipcRenderer.invoke('run-patch-guard'),
+    setPatchGuardPolicy: (policy) => ipcRenderer.invoke('set-patch-guard-policy', policy),
+    previewPerformancePlan: (request) => ipcRenderer.invoke('preview-performance-plan', request),
+    previewExactPerformancePlan: (planId) => ipcRenderer.invoke('preview-exact-performance-plan', planId),
+    commitPerformancePlan: (planId) => ipcRenderer.invoke('commit-performance-plan', planId),
+    getPerformanceUpstreamDiff: (presetId, bundledOnly, draft) =>
+        ipcRenderer.invoke('get-performance-upstream-diff', presetId, bundledOnly, draft),
+    getPerformanceHistory: () => ipcRenderer.invoke('get-performance-history'),
+    undoLastPerformanceChange: (id) => ipcRenderer.invoke('undo-last-performance-change', id),
+    restoreLastWorkingPerformanceSetup: () => ipcRenderer.invoke('restore-last-working-performance-setup'),
+    restorePerformanceHistoryEntry: (id) => ipcRenderer.invoke('restore-performance-history-entry', id),
+    repairPerformanceWithShield: () => ipcRenderer.invoke('repair-performance-with-shield'),
     listPerformancePresets: () => ipcRenderer.invoke('list-performance-presets'),
     applyPerformanceConfig: (
         presetId?: string,

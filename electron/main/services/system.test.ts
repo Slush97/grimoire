@@ -282,8 +282,10 @@ describe('gameinfo search-path repair', () => {
         const targetDir = join(game.root, 'linked_dir');
         mkdirSync(grimoireDir, { recursive: true });
         mkdirSync(targetDir, { recursive: true });
-        symlinkSync(join(game.root, 'missing_pak_dir.vpk'), join(grimoireDir, 'pak05_dir.vpk'));
-        symlinkSync(targetDir, join(grimoireDir, 'pak06_dir.vpk'));
+        // A Windows junction supports both targets without Developer Mode.
+        const link = process.platform === 'win32' ? 'junction' : undefined;
+        symlinkSync(join(game.root, 'missing_pak_dir.vpk'), join(grimoireDir, 'pak05_dir.vpk'), link);
+        symlinkSync(targetDir, join(grimoireDir, 'pak06_dir.vpk'), link);
         expect(getGameinfoStatus(game.root).configured).toBe(true);
     });
 });

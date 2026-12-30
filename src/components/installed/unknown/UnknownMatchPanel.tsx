@@ -125,7 +125,7 @@ export function UnknownMatchPanel({
       />
 
       {applyError && (
-        <div className="bg-red-500/10 border border-red-500/30 rounded-md p-3 text-sm text-state-danger flex items-start gap-2">
+        <div className="bg-state-danger/10 border border-state-danger/30 rounded-md p-3 text-sm text-state-danger flex items-start gap-2">
           <AlertTriangle className="w-4 h-4 flex-shrink-0 mt-0.5" />
           <span>{applyError}</span>
         </div>
@@ -149,8 +149,8 @@ export function UnknownMatchPanel({
           {t('installed.unknown.autoDetectSummary')}
         </summary>
         <div className="px-4 pb-4 space-y-3 border-t border-hl/5 pt-3">
-          <div className="flex items-start gap-2 text-xs text-yellow-200/90 bg-yellow-500/10 border border-yellow-500/25 rounded-md p-2.5">
-            <AlertTriangle className="w-4 h-4 flex-shrink-0 mt-0.5 text-yellow-400" />
+          <div className="flex items-start gap-2 text-xs text-state-warning/90 bg-state-warning/10 border border-state-warning/25 rounded-md p-2.5">
+            <AlertTriangle className="w-4 h-4 flex-shrink-0 mt-0.5 text-state-warning" />
             <span>
               {t('installed.unknown.autoDetectWarning')}
             </span>
@@ -178,7 +178,7 @@ export function UnknownMatchPanel({
           )}
 
           {error && (
-            <div className="bg-red-500/10 border border-red-500/30 rounded-md p-3 text-sm text-state-danger flex items-start gap-2">
+            <div className="bg-state-danger/10 border border-state-danger/30 rounded-md p-3 text-sm text-state-danger flex items-start gap-2">
               <AlertTriangle className="w-4 h-4 flex-shrink-0 mt-0.5" />
               <span>{error}</span>
             </div>
@@ -435,7 +435,7 @@ function UnknownManualSearch({
             i18nKey="installed.unknown.manualSearchIntro"
             components={{
               lead: <span className="font-medium text-text-primary" />,
-              banana: <Banana className="inline-block w-3.5 h-3.5 -mt-0.5 text-yellow-400" />,
+              banana: <Banana className="inline-block w-3.5 h-3.5 -mt-0.5 text-brand-gamebanana" />,
             }}
           />
         </div>
@@ -488,7 +488,7 @@ function UnknownManualSearch({
       </div>
 
       {searchError && (
-        <div className="bg-red-500/10 border border-red-500/30 rounded-md p-2.5 text-xs text-state-danger flex items-start gap-2">
+        <div className="bg-state-danger/10 border border-state-danger/30 rounded-md p-2.5 text-xs text-state-danger flex items-start gap-2">
           <AlertTriangle className="w-3.5 h-3.5 flex-shrink-0 mt-0.5" />
           <span>{searchError}</span>
         </div>
@@ -545,7 +545,7 @@ function UnknownManualSearch({
                     rel="noopener noreferrer"
                     title={`Open ${gbMod.name} on GameBanana to download it directly`}
                     aria-label={`Open ${gbMod.name} on GameBanana`}
-                    className="flex-shrink-0 ml-1 inline-flex items-center justify-center w-9 h-9 rounded-md border border-hl/10 bg-bg-primary/60 text-text-tertiary transition-colors hover:border-yellow-400/50 hover:text-yellow-400 hover:bg-yellow-400/5"
+                    className="flex-shrink-0 ml-1 inline-flex items-center justify-center w-9 h-9 rounded-md border border-hl/10 bg-bg-primary/60 text-text-tertiary transition-colors hover:border-brand-gamebanana/50 hover:text-brand-gamebanana hover:bg-brand-gamebanana/5"
                   >
                     <Banana className="w-4 h-4" />
                   </a>

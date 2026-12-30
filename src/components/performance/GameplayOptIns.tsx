@@ -17,7 +17,7 @@ interface GameplayOptInsProps {
   /** Hand edits banked as overrides. A disabled row shows its banked value,
    *  because that is what turning it back on writes. */
   savedValues?: Record<string, string>;
-  onChange: (keys: string[]) => void;
+  onChange: (key: string, enabled: boolean) => void;
   disabled?: boolean;
 }
 
@@ -41,12 +41,7 @@ export default function GameplayOptIns({
   if (controls.length === 0) return null;
 
   const enabled = new Set(selected);
-  const toggle = (key: string, on: boolean) => {
-    const next = new Set(enabled);
-    if (on) next.add(key);
-    else next.delete(key);
-    onChange(controls.filter((c) => next.has(c.key)).map((c) => c.key));
-  };
+  const toggle = onChange;
   const toggleGroup = (group: PerformanceOptIn['group']) =>
     setOpen((prev) => {
       const next = new Set(prev);

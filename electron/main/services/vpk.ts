@@ -605,6 +605,8 @@ export interface VpkEntryStat {
     path: string;
     /** Logical entry byte length: preload bytes + archive entry length. */
     size: number;
+    /** Unsigned CRC from the directory, independent of the VPK's own identity. */
+    crc32: number;
 }
 
 /**
@@ -621,8 +623,8 @@ export function parseVpkEntryStats(vpkPath: string): VpkEntryStat[] | null {
         fd = openSync(vpkPath, 'r');
 
         const headerBuffer = Buffer.alloc(12);
-        readSync(fd, headerBuffer, 0, 12, 0);
-        if (headerBuffer.readUInt32LE(0) !== VPK_SIGNATURE) {
+        if (readSync(fd, headerBuffer, 0, 12, 0) !== 12 || headerBuffer.readUInt32LE(0) !== VPK_SIGNATURE ||
+            ![1, 2].includes(headerBuffer.readUInt32LE(4))) {
             closeSync(fd);
             return null;
         }
@@ -637,16 +639,17 @@ export function parseVpkEntryStats(vpkPath: string): VpkEntryStat[] | null {
         }
 
         const treeBuffer = Buffer.alloc(treeSize);
-        readSync(fd, treeBuffer, 0, treeSize, headerSize);
+        const bytesRead = readSync(fd, treeBuffer, 0, treeSize, headerSize);
         closeSync(fd);
         fd = null;
+        if (bytesRead !== treeSize) return null;
 
         const entries: VpkEntryStat[] = [];
         let offset = 0;
         while (offset < treeBuffer.length) {
             const extResult = readNullTerminatedString(treeBuffer, offset);
             offset += extResult.bytesRead;
-            if (extResult.str === '') break;
+            if (extResult.str === '') return entries;
             const extension = extResult.str;
 
             let firstPath = true;
@@ -671,13 +674,16 @@ export function parseVpkEntryStats(vpkPath: string): VpkEntryStat[] | null {
                     const fullPath = dirPath
                         ? `${dirPath}/${nameResult.str}.${extension}`
                         : `${nameResult.str}.${extension}`;
-                    entries.push({ path: fullPath, size: preloadBytes + entryLength });
+                    if (offset + 18 + preloadBytes > treeBuffer.length || treeBuffer.readUInt16LE(offset + 16) !== 0xffff) return null;
+                    entries.push({ path: fullPath, size: preloadBytes + entryLength, crc32: treeBuffer.readUInt32LE(offset) });
 
                     offset += 18 + preloadBytes;
                 }
             }
         }
-        return entries;
+        // Truncation at a directory boundary must not look like a stock file
+        // was deleted. A valid tree always ends with an empty extension.
+        return null;
     } catch (error) {
         if (fd !== null) {
             try { closeSync(fd); } catch { /* already closed */ }
@@ -731,10 +737,9 @@ export function validateImportVpk(vpkPath: string): void {
         }
     } finally { closeSync(descriptor); }
     const index = vpkEntryIndex(vpkPath);
-    const stats = parseVpkEntryStats(vpkPath);
-    if (!index || !stats?.length || index.slots.size !== stats.length) throw new Error('Cannot read complete VPK contents');
-    // The general-purpose readers tolerate partial trees for diagnostics. Imports
-    // require every string and directory level to terminate successfully.
+    if (!index) throw new Error('Cannot read complete VPK contents');
+    // Check the raw directory first so an incomplete tree gets its specific
+    // diagnostic before the entry count and payload bounds are validated.
     let offset = 0;
     const readName = () => {
         const end = index.tree.indexOf(0, offset);
@@ -756,6 +761,8 @@ export function validateImportVpk(vpkPath: string): void {
         }
     }
     if (index.tree.subarray(offset).some(byte => byte !== 0)) throw new Error('Invalid VPK directory data');
+    const stats = parseVpkEntryStats(vpkPath);
+    if (!stats?.length || index.slots.size !== stats.length) throw new Error('Cannot read complete VPK contents');
     const dataEnd = header.readUInt32LE(4) === 2 ? index.dataStart + header.readUInt32LE(12) : index.size;
     if (dataEnd + (header.readUInt32LE(4) === 2 ? header.readUInt32LE(16) + header.readUInt32LE(20) + header.readUInt32LE(24) : 0) > index.size) {
         throw new Error('VPK data sections are truncated');

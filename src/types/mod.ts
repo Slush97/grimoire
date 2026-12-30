@@ -662,6 +662,7 @@ export interface ModTagOverrides {
 }
 
 export interface Mod {
+  complock?: import('./complock').CompLockModuleMeta;
   safety?: import('./modSafety').ModSafetySnapshot;
   outdatedVdata?: OutdatedVdata[];
   staleModels?: StaleModel[];
@@ -1203,6 +1204,8 @@ export interface AppSettings {
    *  Off by default, so no listener exists at all unless the user asks for it.
    *  Every install still goes through a confirmation dialog. */
   forgeLocalInstallEnabled: boolean;
+  /** Independent permission for HP Bar and Hitsound Builder handoffs. */
+  complockBuilderEnabled: boolean;
   /** How mods marked NSFW are shown app-wide. `hide` also drops them from
    *  Browse; surfaces that can't drop a mod (Installed, Locker) blur instead. */
   nsfwContentMode: NsfwContentMode;
@@ -1404,13 +1407,8 @@ export interface AppSettings {
    *  several (OptiLock Ultra Potato: with or without shadows). A missing entry,
    *  or one the release does not ship, means the preset's default variant. */
   performanceVideoVariants?: Record<string, string>;
-  /** Track the newest upstream release of the selected preset instead of the
-   *  newest bundled one: the card fetches upstream (GitHub) on demand and
-   *  Apply writes the fetched release, falling back to bundled data when
-   *  offline. Undefined = on (the presets exist to mirror living community
-   *  configs); explicit false = only ever apply the reviewed bundled
-   *  releases. A per-preset version pick in `performanceConfigVersions` beats
-   *  tracking: an explicit rollback is the stronger, deliberate choice. */
+  /** Check the selected community preset for updates. A check never changes
+   *  an approved release. Explicit false disables network checks. */
   performanceTrackLatest?: boolean;
   /** Editor binary used to open gameinfo.gi for hand edits. null = the OS
    *  default app; undefined = never chosen, so the picker is shown first.

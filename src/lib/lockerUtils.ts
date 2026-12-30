@@ -118,7 +118,7 @@ export function getSidebarHeroImageStyle(name: string | null | undefined): CSSPr
 }
 
 /**
- * Known hero names — drives fuzzy matching for sound/voice mods whose titles
+ * Known hero names drive fuzzy matching for sound/voice mods whose titles
  * tend to mention a hero (e.g. "Drifter ult replacement", "Pocket - VO").
  *
  * Sourced from @grimoire/social-types/heroes so the Worker and client share
@@ -351,7 +351,7 @@ const GLOBAL_SOUND_CATEGORIES: ReadonlySet<string> = new Set([
 
 /**
  * Sound-section equivalent of isLockerManagedMod. Drops Sound mods whose
- * GameBanana category is one of the global (non-hero) buckets — see
+ * GameBanana category is one of the global (non-hero) buckets. See
  * GLOBAL_SOUND_CATEGORIES. Hero-specific subcategories (Abilities, VOs,
  * etc.) flow through.
  */

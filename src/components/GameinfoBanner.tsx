@@ -1,8 +1,10 @@
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { useNavigate } from 'react-router-dom';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { AlertTriangle, X } from 'lucide-react';
-import { Button } from './common/ui';
+import { Button, IconButton } from './common/ui';
+import PatchGuardActions, { PatchGuardMessage } from './performance/PatchGuardActions';
+import { useComplockReview } from './performance/useComplockReview';
 import { showToast } from '../stores/toastStore';
 import { useGameinfoStore } from '../stores/gameinfoStore';
 
@@ -38,48 +40,51 @@ export default function GameinfoBanner() {
             : reason === 'error'
               ? t('layout.gameinfo.error')
               : null;
-  const canFix = reason !== 'not-found' && reason !== 'error';
+  const { pathname } = useLocation();
+  const review = useComplockReview();
+  const canFix = !!reason && reason !== 'not-found' && reason !== 'error';
+  const paused = gameinfo?.patchGuard?.findings.filter(item => item.paused).map(item => item.componentId) ?? [];
+  const key = JSON.stringify([text, paused, gameinfo?.patchGuard?.build.buildId]);
+  const showPatch = paused.length > 0 && pathname !== '/settings/performance';
 
-  if (!text || text === dismissed) return null;
+  if ((!text && !showPatch) || key === dismissed) return null;
 
   const onFix = async () => {
     const { perfRestored, perfError } = await fix();
     if (perfRestored) showToast(t('layout.perfRestored'), { tone: 'success' });
     if (perfError) showToast(perfError, { tone: 'error' });
+    if (paused.length) await recheck();
   };
 
   return (
-    <div className="sticky top-0 z-40 h-11 shrink-0 border-b border-state-warning/30 bg-bg-secondary">
-      <div className="update-stripes update-stripes-warning h-full bg-state-warning/5">
-        <div className="mx-auto flex h-full w-full max-w-6xl items-center gap-3 px-4">
-          <AlertTriangle className="h-5 w-5 shrink-0 text-state-warning" aria-hidden="true" />
-          <p
-            className="min-w-0 flex-1 truncate text-sm text-text-primary"
-            title={gameinfo?.configured ? undefined : gameinfo?.message}
-          >
+    <div data-post-patch="" className="sticky top-0 z-40 shrink-0 border-b border-state-warning/30 bg-bg-secondary">
+      <div className="bg-state-warning/5">
+        <div className="mx-auto flex min-h-11 w-full max-w-6xl flex-wrap items-center gap-3 px-4 py-2">
+          <AlertTriangle className="size-5 shrink-0 text-state-warning" aria-hidden />
+          <p className="min-w-0 flex-1 basis-64 text-sm text-text-primary tabular-nums"
+            title={gameinfo?.configured ? undefined : gameinfo?.message}>
             {text}
+            {showPatch && <span className="block">
+              <PatchGuardMessage ids={paused} />
+            </span>}
           </p>
-          <div className="flex shrink-0 items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             {canFix && (
               <Button variant="warning" size="sm" onClick={() => void onFix()} isLoading={fixing}>
                 {t('layout.fixNow')}
               </Button>
             )}
-            <Button variant="secondary" size="sm" onClick={() => navigate('/settings')}>
-              {t('layout.openSettings')}
-            </Button>
-            <button
-              type="button"
-              onClick={() => setDismissed(text)}
-              aria-label={t('layout.hideGameinfoBanner')}
-              title={t('layout.hideGameinfoBannerShort')}
-              className="flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-sm text-text-secondary transition-colors hover:bg-hl/10 hover:text-text-primary focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
-            >
-              <X className="h-4 w-4" />
-            </button>
+            {showPatch ? <PatchGuardActions ids={paused} review={review} disabled={fixing} /> : (
+              <Button variant="secondary" size="sm" onClick={() => navigate('/settings')}>
+                {t('layout.openSettings')}
+              </Button>
+            )}
+            <IconButton icon={X} size="sm" tone="ghost" onClick={() => setDismissed(key)}
+              label={t('layout.hideGameinfoBanner')} title={t('layout.hideGameinfoBannerShort')} />
           </div>
         </div>
       </div>
+      {review.dialog}
     </div>
   );
 }

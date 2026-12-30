@@ -18,8 +18,10 @@ const h = vi.hoisted(() => ({ steamRoot: '' }));
 vi.mock('./steamRoots', () => ({ getSteamRoots: () => [h.steamRoot] }));
 import {
     applyPerformanceConfig,
+    commitPerformancePlan,
     getPerformanceConfigStatus,
     listPerformancePresets,
+    previewPerformancePlan,
     reapplyWipedPerformanceConfig,
     removePerformanceConfig,
     resetPerformanceConfigOverrides,
@@ -354,8 +356,9 @@ describe('preset version history', () => {
 describe('creator gameplay settings', () => {
     const withOptIns = PRESETS.filter((p) => p.optIn.length > 0);
 
-    it('every preset exposes at least one creator gameplay convar', () => {
-        expect(withOptIns.length).toBe(PRESETS.length);
+    it('community presets expose gameplay settings while Clean FPS leaves gameplay alone', () => {
+        expect(withOptIns).toEqual(PRESETS.filter((p) => p.id !== 'grimoire-clean'));
+        expect(PRESETS.find((p) => p.isDefault)?.id).toBe('grimoire-clean');
     });
 
     it.each(withOptIns.map((p) => [p.id] as const))(
@@ -1089,8 +1092,8 @@ describe('video.txt settings', () => {
         expect(text).not.toMatch(/setting\.(fps_max|aspectratiomode|knowndevice|r_citadel_outlines)"/);
     });
 
-    it("writes OptiLock's video.txt as shipped, display settings included", () => {
-        applyPerformanceConfig(gameRoot, { presetId: 'optilock-fps' });
+    it("writes OptiLock's display candidates only with explicit permission", () => {
+        applyPerformanceConfig(gameRoot, { presetId: 'optilock-fps', allowDisplayOverrides: true });
         const text = readVideo();
         expect(text).toContain('"DeviceID"\t\t"11269"');
         expect(text).toContain('"setting.r_citadel_shadow_quality"\t\t"0"');
@@ -1150,7 +1153,7 @@ describe('video.txt settings', () => {
     });
 
     it('a number the game reformats does not survive a switch or Remove', () => {
-        applyPerformanceConfig(gameRoot, { presetId: 'optilock-ultra-potato', videoVariant: 'noShadows' });
+        applyPerformanceConfig(gameRoot, { presetId: 'optilock-ultra-potato', videoVariant: 'noShadows', allowDisplayOverrides: true });
         const gamma = () => /"setting\.r_fullscreen_gamma"\t\t"([^"]*)"/.exec(readVideo())?.[1];
         const shipped = gamma()!;
         writeFileSync(videoPath, readVideo().replace(`"${shipped}"`, `"${Number(shipped).toFixed(6)}"`), 'utf-8');
@@ -1280,8 +1283,8 @@ describe('video.txt settings', () => {
             expect(readVideo()).toBe(applied);
         });
 
-        it('writes the mip bias the No Shadows file ships, uncapped', () => {
-            applyPerformanceConfig(gameRoot, { presetId: ULTRA });
+        it('keeps the authored mip bias for an explicit texture-memory opt-in', () => {
+            applyPerformanceConfig(gameRoot, { presetId: ULTRA, layers: { 'textures-memory': true } });
             expect(readVideo()).toContain('"setting.r_texture_stream_mip_bias"\t\t"8"');
         });
 
@@ -1571,17 +1574,18 @@ describe('global convar pins', () => {
         expect(getPerformanceConfigStatus(gameRoot).appliedOptIns).toEqual(on);
     });
 
-    it('refuses to move a track-latest release that has left the cache', () => {
+    it('pins on the approved tracked release even after it leaves the cache', () => {
         const tracked = { ...getPreset(PRESET), version: '9.9-tracked' };
         try {
-            setExtraPresetResolver((id, version) => (id === PRESET && version === tracked.version ? tracked : null));
-            applyPerformanceConfig(gameRoot, { presetId: PRESET, version: tracked.version });
+            setExtraPresetResolver((id, version) => (id === PRESET && version === 'latest' ? tracked : null));
+            const review = previewPerformancePlan(gameRoot, { presetId: PRESET, version: 'latest' });
+            expect(commitPerformancePlan(gameRoot, review.planId).state).toBe('applied');
             expect(read()).toContain(`v${tracked.version}`);
 
             setExtraPresetResolver(null);
-            const before = read();
-            expect(pin(OUTSIDE, '3').state).toBe('error');
-            expect(read()).toBe(before);
+            expect(pin(OUTSIDE, '3').state).toBe('applied');
+            expect(valueIn(read(), OUTSIDE)).toBe('3');
+            expect(read()).toContain(`v${tracked.version}`);
         } finally {
             setExtraPresetResolver(null);
         }

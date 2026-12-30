@@ -1,4 +1,14 @@
 import type { ProfileShuffle } from '../lib/profileShuffle';
+import type {
+    PerformanceHardwareProfile, PerformanceHistoryEntry, PerformancePlanPreview,
+    PerformancePlanRequest, PerformanceUpstreamDiff, PerformanceDiagnostic, PerformanceSetupImport,
+} from './performance';
+export type * from './performance';
+import type {
+    CompLockCatalog, CompLockInstallRequest, CompLockPreview, CompLockSetup, CompLockUpdate, HudOwnership,
+    PatchGuardResult, PatchPolicy,
+} from './complock';
+export type * from './complock';
 import type { AppTheme } from '../lib/theme';
 import type { ModSafetyPrompt, InstalledModSafety } from './modSafety';
 import type { ChooseModUpdateReplacementArgs, ModUpdateState, StartModUpdatesArgs } from './modUpdates';
@@ -141,6 +151,7 @@ export interface CleanupResult {
 
 export interface GameinfoStatus {
     configured: boolean;
+    patchGuard?: PatchGuardResult;
     /** Why, as a code the renderer can word for users; `message` stays the
      *  technical detail. 'language-paths-missing' and 'boot-paths-missing'
      *  still load mods. */
@@ -214,6 +225,7 @@ export interface PerformancePresetSummary {
     /** Upstream version of the newest bundled release, e.g. '2.8.2' or '4.2'. */
     version: string;
     tier:
+        | 'clean'
         | 'light'
         | 'balanced'
         | 'preview'
@@ -249,6 +261,15 @@ export interface PerformancePresetSummary {
 /** State of the applied performance preset in gameinfo.gi.
  *  'wiped' means it was applied before but a game update reset the file. */
 export interface PerformanceConfigStatus {
+    /** Only returned for a write that created an undoable history entry. */
+    changeId?: string;
+    policy?: import('./performance').PerformancePolicyOptions;
+    needsSafetyReview?: boolean;
+    heldBackActiveCount?: number;
+    policyWithheld?: string[];
+    approvedDigest?: string;
+    appliedRelease?: PerformancePresetVersion;
+    errorKey?: 'stale' | 'suspended' | 'missingSource' | 'recovery' | 'write' | 'pinProtected' | 'pinGameplay' | 'pinInvalid';
     state: 'not-applied' | 'applied' | 'unmanaged' | 'wiped' | 'error';
     /** The unmarked file still contains the last preset’s expected ConVars. */
     unmanagedConvarsMatch?: boolean;
@@ -675,8 +696,8 @@ export interface OneClickSuspiciousFilesData {
 }
 
 /**
- * An install offered by deadlockforge.net over the local bridge, awaiting the
- * user's confirmation.
+ * An install offered by an enabled builder over the local bridge, awaiting
+ * the user's confirmation.
  *
  * Every field here has already been validated or sanitized in the main process.
  * `sizeBytes` is what the bridge actually received, never a caller-supplied
@@ -1287,6 +1308,7 @@ export interface ElectronAPI {
 
     // Launch
     launchModded: () => Promise<void>;
+    launchWithoutPerformance: () => Promise<void>;
     launchVanilla: () => Promise<void>;
     getGameRunningStatus: () => Promise<GameRunningStatus>;
     stopGame: () => Promise<StopGameResult>;
@@ -1323,6 +1345,39 @@ export interface ElectronAPI {
     getGameinfoStatus: () => Promise<GameinfoStatus>;
     fixGameinfo: () => Promise<GameinfoStatus>;
     getPerformanceConfigStatus: () => Promise<PerformanceConfigStatus>;
+    getHardwareProfile: () => Promise<PerformanceHardwareProfile>;
+    diagnosePerformanceSetup: () => Promise<PerformanceDiagnostic[]>;
+    exportPerformanceSetupCode: () => Promise<string>;
+    previewPerformanceSetupImport: (code: string) => Promise<PerformanceSetupImport>;
+    getComplockCatalog: (force?: boolean) => Promise<CompLockCatalog>;
+    getComplockSetup: () => Promise<CompLockSetup>;
+    previewComplockInstall: (request: CompLockInstallRequest) => Promise<CompLockPreview>;
+    previewPausedComplockModules: (componentIds: string[]) => Promise<CompLockPreview>;
+    commitComplockPlan: (id: string, approvedFingerprints?: string[]) => Promise<CompLockSetup>;
+    cancelComplockPlan: (id: string) => Promise<void>;
+    chooseComplockHud: (id: string, ownership: HudOwnership) => Promise<CompLockPreview>;
+    adoptComplockInstall: (hudOwnership?: HudOwnership, replaceChangedToken?: string) => Promise<CompLockPreview>;
+    archiveExternalComplockLedger: (token: string) => Promise<CompLockSetup>;
+    importComplockPackZip: (hudOwnership?: HudOwnership) => Promise<CompLockPreview | null>;
+    setComplockEnabled: (componentId: string, enabled: boolean) => Promise<CompLockSetup>;
+    resolveHudOwnership: (ownership: HudOwnership, variantId?: string, approvedFingerprints?: string[]) => Promise<CompLockSetup>;
+    pinComplockRevision: (componentId: string, pinned: boolean) => Promise<CompLockSetup>;
+    rollbackComplockUpdate: (expectedId?: string) => Promise<CompLockSetup>;
+    checkComplockUpdates: (force?: boolean) => Promise<CompLockUpdate[]>;
+    previewComplockUpdates: (componentIds?: string[], restore?: boolean) => Promise<CompLockPreview | null>;
+    updateComplockComponents: (componentIds?: string[]) => Promise<CompLockSetup>;
+    updateAndRestorePatchPausedModules: (componentIds?: string[]) => Promise<CompLockSetup>;
+    runPatchGuard: () => Promise<PatchGuardResult>;
+    setPatchGuardPolicy: (policy: PatchPolicy) => Promise<PatchPolicy>;
+    previewPerformancePlan: (request?: PerformancePlanRequest) => Promise<PerformancePlanPreview>;
+    previewExactPerformancePlan: (planId: string) => Promise<PerformancePlanPreview>;
+    commitPerformancePlan: (planId: string) => Promise<PerformanceConfigStatus>;
+    getPerformanceUpstreamDiff: (presetId: string, bundledOnly?: boolean, draft?: PerformancePlanRequest) => Promise<PerformanceUpstreamDiff>;
+    getPerformanceHistory: () => Promise<PerformanceHistoryEntry[]>;
+    undoLastPerformanceChange: (expectedId?: string) => Promise<PerformanceConfigStatus>;
+    restoreLastWorkingPerformanceSetup: () => Promise<PerformanceConfigStatus>;
+    restorePerformanceHistoryEntry: (id: string) => Promise<PerformanceConfigStatus>;
+    repairPerformanceWithShield: () => Promise<PerformanceConfigStatus>;
     listPerformancePresets: () => Promise<PerformancePresetSummary[]>;
     applyPerformanceConfig: (
         presetId?: string,
@@ -1398,7 +1453,7 @@ export interface ElectronAPI {
         selected: string[] | null
     ) => Promise<void>;
 
-    // DeadlockForge local install bridge
+    // DeadlockForge and CompLock local install bridge
     onForgeInstallRequest: (
         callback: (data: ForgeInstallRequestData) => void
     ) => () => void;

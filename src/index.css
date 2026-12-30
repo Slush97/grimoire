@@ -24,9 +24,9 @@
 /* Z-index scale. New surfaces pick from this ladder instead of inventing
    values (no more z-[9999]):
      z-30  page-level overlays inside the content area (Locker hero/global panels)
-     z-40  sticky chrome (sidebar) and movable popups
+     z-40  sticky chrome (sidebar), movable popups and toasts
      z-50  modals (Modal component) and full-screen dialogs
-     z-60  surfaces that stack above a modal: toasts, ModDetailsModal
+     z-60  surfaces that stack above a modal, including ModDetailsModal
      z-80  context menus and popovers (always top) */
 
 /* Grimoire wordmark. Bundled (SIL OFL) so the window never asks Google Fonts. */
@@ -152,7 +152,13 @@
   --color-state-info:    #60a5fa;
   --color-state-update:  #f97316;
 
+  /* Shared icon and launcher artwork colors retain their own hues. */
+  --color-favorite: oklch(85.2% 0.199 91.936);
+  --color-launch-vanilla: oklch(27.9% 0.077 45.635);
+  --color-launch-modded: oklch(26.2% 0.051 172.552);
+
   /* Third-party brand colors (buttons/links that represent the brand itself). */
+  --color-brand-gamebanana: oklch(85.2% 0.199 91.936);
   --color-brand-discord: #5865F2;
   --color-brand-kofi: #FF5E5B;
   --color-brand-kofi-hover: #ff4542;
@@ -221,40 +227,8 @@
   --color-state-danger: #dc2626;
   --color-state-info: #2563eb;
   --color-state-update: #ea580c;
-}
-
-/* Raw Tailwind palette colors still in use (the debt `pnpm ui:check` tracks)
-   are pastels picked to read on near-black: a pale yellow label vanishes on
-   paper. Until they move to state tokens, the light theme points each pastel
-   shade in use at its deep counterpart (100 to 900, 200 to 800, 300 and 400
-   to 700) and the 950 tints at 100. Add a shade here when a new one shows up
-   in the code; drop the block when the debt is gone. */
-:root[data-theme='light'],
-.theme-light {
-  --color-amber-200: oklch(47.3% 0.137 46.201);
-  --color-amber-300: oklch(55.5% 0.163 48.998);
-  --color-amber-400: oklch(55.5% 0.163 48.998);
-  --color-amber-950: oklch(96.2% 0.059 95.617);
-  --color-blue-300: oklch(48.8% 0.243 264.376);
-  --color-blue-400: oklch(48.8% 0.243 264.376);
-  --color-cyan-200: oklch(45% 0.085 224.283);
-  --color-cyan-300: oklch(52% 0.105 223.128);
-  --color-emerald-300: oklch(50.8% 0.118 165.612);
-  --color-emerald-950: oklch(95% 0.052 163.051);
-  --color-green-300: oklch(52.7% 0.154 150.069);
-  --color-green-400: oklch(52.7% 0.154 150.069);
-  --color-orange-400: oklch(55.3% 0.195 38.402);
-  --color-red-100: oklch(39.6% 0.141 25.723);
-  --color-red-200: oklch(44.4% 0.177 26.899);
-  --color-red-300: oklch(50.5% 0.213 27.518);
-  --color-red-400: oklch(50.5% 0.213 27.518);
-  --color-rose-300: oklch(51.4% 0.222 16.935);
-  --color-sky-300: oklch(50% 0.134 242.749);
-  --color-violet-300: oklch(49.1% 0.27 292.581);
-  --color-yellow-100: oklch(42.1% 0.095 57.708);
-  --color-yellow-200: oklch(47.6% 0.114 61.907);
-  --color-yellow-300: oklch(55.4% 0.135 66.442);
-  --color-yellow-400: oklch(55.4% 0.135 66.442);
+  --color-favorite: oklch(55.4% 0.135 66.442);
+  --color-brand-gamebanana: oklch(55.4% 0.135 66.442);
 }
 
 /* The dark tokens again, for a subtree inside another theme. `always-dark`
@@ -284,31 +258,8 @@
   --color-state-danger: #f87171;
   --color-state-info: #60a5fa;
   --color-state-update: #f97316;
-  /* Tailwind's own pastels, undoing the light theme's remap. */
-  --color-amber-200: oklch(92.4% 0.12 95.746);
-  --color-amber-300: oklch(87.9% 0.169 91.605);
-  --color-amber-400: oklch(82.8% 0.189 84.429);
-  --color-amber-950: oklch(27.9% 0.077 45.635);
-  --color-blue-300: oklch(80.9% 0.105 251.813);
-  --color-blue-400: oklch(70.7% 0.165 254.624);
-  --color-cyan-200: oklch(91.7% 0.08 205.041);
-  --color-cyan-300: oklch(86.5% 0.127 207.078);
-  --color-emerald-300: oklch(84.5% 0.143 164.978);
-  --color-emerald-950: oklch(26.2% 0.051 172.552);
-  --color-green-300: oklch(87.1% 0.15 154.449);
-  --color-green-400: oklch(79.2% 0.209 151.711);
-  --color-orange-400: oklch(75% 0.183 55.934);
-  --color-red-100: oklch(93.6% 0.032 17.717);
-  --color-red-200: oklch(88.5% 0.062 18.334);
-  --color-red-300: oklch(80.8% 0.114 19.571);
-  --color-red-400: oklch(70.4% 0.191 22.216);
-  --color-rose-300: oklch(81% 0.117 11.638);
-  --color-sky-300: oklch(82.8% 0.111 230.318);
-  --color-violet-300: oklch(81.1% 0.111 293.571);
-  --color-yellow-100: oklch(97.3% 0.071 103.193);
-  --color-yellow-200: oklch(94.5% 0.129 101.54);
-  --color-yellow-300: oklch(90.5% 0.182 98.111);
-  --color-yellow-400: oklch(85.2% 0.199 91.936);
+  --color-favorite: oklch(85.2% 0.199 91.936);
+  --color-brand-gamebanana: oklch(85.2% 0.199 91.936);
 }
 
 /* A themed subtree states its own ink: `color` is inherited as a computed
@@ -3133,7 +3084,7 @@ body {
   --stripe-color: color-mix(in srgb, var(--color-state-warning) 7%, transparent);
 }
 
-/* Release notes — styles HTML rendered from GitHub release markdown
+/* Release notes style the HTML rendered from GitHub release markdown
    inside UpdateModal. We don't ship @tailwindcss/typography, so headings,
    lists, and code blocks would otherwise be flattened by Tailwind preflight. */
 .release-notes {

@@ -1,12 +1,29 @@
 import { ipcMain } from 'electron';
 import { existsSync } from 'fs';
+import { z } from 'zod';
+import { getUserDataPath } from '../utils/paths';
+import { configurePerformanceHistory } from '../services/performanceHistory';
+import { getHardwareProfile } from '../services/performanceHardware';
+import { catalogClient, complockRoot } from './complockContext';
+import { diagnosePerformanceSetup } from '../services/performanceDiagnostics';
+import { exportPerformanceSetupCode, previewPerformanceSetupImport } from '../services/performanceShare';
+import { performanceRequest } from './performanceRequest';
 import { getActiveDeadlockPath, loadSettings } from '../services/settings';
 import { getGameinfoPath } from '../services/deadlock';
 import { listEditorCandidates, openInEditor } from '../services/externalEditor';
 import {
     applyPerformanceConfig,
+    commitPerformancePlan,
     getPerformanceConfigStatus,
+    getPerformanceHistory,
+    getPerformanceUpstreamDiff,
     listPerformancePresets,
+    previewExactPerformancePlan,
+    previewPerformancePlan,
+    repairPerformanceWithShield,
+    restoreLastWorkingPerformanceSetup,
+    restorePerformanceHistoryEntry,
+    undoLastPerformanceChange,
     reapplyWipedPerformanceConfig,
     removePerformanceConfig,
     resetPerformanceConfigOverrides,
@@ -23,6 +40,38 @@ import type {
     PerformanceLatestInfo,
     PerformancePresetSummary,
 } from '../../../src/types/electron';
+
+configurePerformanceHistory(getUserDataPath);
+
+async function profiledPath(): Promise<string | null> {
+    const path = getActiveDeadlockPath();
+    if (path) await getHardwareProfile(path);
+    if (path !== getActiveDeadlockPath()) throw new Error('PERFORMANCE_PLAN_STALE');
+    return path;
+}
+
+ipcMain.handle('get-hardware-profile', () => getHardwareProfile(getActiveDeadlockPath()));
+ipcMain.handle('diagnose-performance-setup', async () =>
+    diagnosePerformanceSetup(await complockRoot(false), { catalog: catalogClient().cached() }));
+ipcMain.handle('export-performance-setup-code', async () =>
+    exportPerformanceSetupCode(await complockRoot(false), catalogClient().cached()));
+ipcMain.handle('preview-performance-setup-import', async (_, code: unknown) =>
+    previewPerformanceSetupImport(await complockRoot(false), z.string().max(24 * 1024).parse(code), catalogClient().cached()));
+ipcMain.handle('preview-performance-plan', async (_event, request: unknown = {}) =>
+    previewPerformancePlan(await profiledPath(), performanceRequest.parse(request)));
+ipcMain.handle('preview-exact-performance-plan', async (_, id: unknown) =>
+    previewExactPerformancePlan(await profiledPath(), z.string().regex(/^[a-f0-9]{64}$/).parse(id)));
+ipcMain.handle('commit-performance-plan', async (_event, id: string) =>
+    commitPerformancePlan(await profiledPath(), String(id)));
+ipcMain.handle('get-performance-upstream-diff', async (_event, id: string, bundledOnly?: boolean, draft?: unknown) =>
+    getPerformanceUpstreamDiff(await profiledPath(), String(id), bundledOnly === true, performanceRequest.optional().parse(draft)));
+ipcMain.handle('get-performance-history', () => getPerformanceHistory(getActiveDeadlockPath()));
+ipcMain.handle('undo-last-performance-change', async (_, id?: unknown) =>
+    undoLastPerformanceChange(await profiledPath(), z.string().regex(/^[a-f0-9]{64}$/).optional().parse(id)));
+ipcMain.handle('restore-last-working-performance-setup', async () => restoreLastWorkingPerformanceSetup(await profiledPath()));
+ipcMain.handle('restore-performance-history-entry', async (_, id: unknown) =>
+    restorePerformanceHistoryEntry(await profiledPath(), z.string().regex(/^[a-f0-9]{64}$/).parse(id)));
+ipcMain.handle('repair-performance-with-shield', async () => repairPerformanceWithShield(await profiledPath()));
 
 // The preset and opt-in selection the renderer passes in are only a request:
 // the service validates the preset id and drops opt-in keys the chosen preset
@@ -55,8 +104,8 @@ function selection(
 }
 
 // get-performance-config-status
-ipcMain.handle('get-performance-config-status', (): PerformanceConfigStatus => {
-    return getPerformanceConfigStatus(getActiveDeadlockPath());
+ipcMain.handle('get-performance-config-status', async (): Promise<PerformanceConfigStatus> => {
+    return getPerformanceConfigStatus(await profiledPath());
 });
 
 // list-performance-presets
@@ -67,15 +116,15 @@ ipcMain.handle('list-performance-presets', (): PerformancePresetSummary[] => {
 // apply-performance-config
 ipcMain.handle(
     'apply-performance-config',
-    (
+    async (
         _event,
         presetId?: string,
         optIns?: string[],
         version?: string | null,
         restoreVideo?: boolean,
         videoVariant?: string | null
-    ): PerformanceConfigStatus => {
-        return applyPerformanceConfig(getActiveDeadlockPath(), {
+    ): Promise<PerformanceConfigStatus> => {
+        return applyPerformanceConfig(await profiledPath(), {
             ...selection(presetId, optIns, version, videoVariant),
             restoreVideo,
         });
@@ -91,15 +140,15 @@ ipcMain.handle('remove-performance-config', (): PerformanceConfigStatus => {
 // user's saved hand-edit overrides)
 ipcMain.handle(
     'reset-performance-config-overrides',
-    (
+    async (
         _event,
         presetId?: string,
         optIns?: string[],
         version?: string | null,
         videoVariant?: string | null
-    ): PerformanceConfigStatus => {
+    ): Promise<PerformanceConfigStatus> => {
         return resetPerformanceConfigOverrides(
-            getActiveDeadlockPath(),
+            await profiledPath(),
             selection(presetId, optIns, version, videoVariant)
         );
     }
@@ -109,8 +158,8 @@ ipcMain.handle(
 // preset, or clear the pin with null; applies immediately)
 ipcMain.handle(
     'set-performance-convar-override',
-    (_event, key: string, value: string | null): PerformanceConfigStatus => {
-        return setPerformanceConvarOverride(getActiveDeadlockPath(), String(key), value === null ? null : String(value));
+    async (_event, key: string, value: string | null): Promise<PerformanceConfigStatus> => {
+        return setPerformanceConvarOverride(await profiledPath(), String(key), value === null ? null : String(value));
     }
 );
 
@@ -118,8 +167,8 @@ ipcMain.handle(
 // keeping its value)
 ipcMain.handle(
     'set-performance-convar-override-enabled',
-    (_event, key: string, enabled: boolean): PerformanceConfigStatus => {
-        return setPerformanceConvarOverrideEnabled(getActiveDeadlockPath(), String(key), enabled === true);
+    async (_event, key: string, enabled: boolean): Promise<PerformanceConfigStatus> => {
+        return setPerformanceConvarOverrideEnabled(await profiledPath(), String(key), enabled === true);
     }
 );
 
@@ -138,14 +187,14 @@ ipcMain.handle(
 ipcMain.handle(
     'check-performance-latest',
     (_event, presetId: string, force?: boolean): Promise<PerformanceLatestInfo> => {
-        return checkPerformanceLatest(String(presetId), force === true);
+        return checkPerformanceLatest(String(presetId), force === true, getActiveDeadlockPath());
     }
 );
 
 // reapply-wiped-performance-config (the gameinfo banner's one-click repair
 // after a game update)
-ipcMain.handle('reapply-wiped-performance-config', (): PerformanceConfigStatus => {
-    return reapplyWipedPerformanceConfig(getActiveDeadlockPath());
+ipcMain.handle('reapply-wiped-performance-config', async (): Promise<PerformanceConfigStatus> => {
+    return reapplyWipedPerformanceConfig(await profiledPath());
 });
 
 // restore-performance-config-backup (recover an emptied/corrupt gameinfo.gi
