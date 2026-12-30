@@ -10,6 +10,20 @@ async function englishEntries() {
 }
 
 describe('Settings search', () => {
+  it('targets specific controls in the Performance Hub', async () => {
+    const entries = await englishEntries();
+    for (const [term, target] of [
+      ['Performance Hub', 'settings-performance'],
+      ['Safety Shield', 'settings-performance-shield'],
+      ['CompLock', 'performance-section-tab-complock'],
+      ['Patch Guard', 'performance-section-tab-history'],
+      ['Setup diagnostics', 'settings-performance-diagnostics'],
+      ['Share setup', 'settings-performance-share'],
+    ]) {
+      expect(searchSettings(entries, term)).toContainEqual(expect.objectContaining({ section: 'performance', target }));
+    }
+  });
+
   it('finds controls by label, category, and description across sections', async () => {
     const entries = await englishEntries();
     expect(searchSettings(entries, 'language')[0]).toMatchObject({ section: 'appearance', label: 'Language & region' });

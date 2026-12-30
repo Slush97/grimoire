@@ -54,6 +54,8 @@ export interface PerformancePolicyOptions {
 }
 
 export interface PerformancePlanRequest extends PerformancePolicyOptions {
+    /** Clear any previous layer choices before applying the requested ones. */
+    replaceLayers?: boolean;
     presetId?: string;
     /** 'latest' previews the checked revision. Only committing that preview
      *  accepts it over an already installed revision. */
@@ -90,7 +92,8 @@ export interface PerformanceLayerSummary {
 
 export type PerformancePlanWarning =
     | 'missingSection' | 'videoMissing' | 'videoInvalid' | 'videoEdited'
-    | 'dependency' | 'conflict' | 'vulkanBlur' | 'unknownMemory' | 'shieldOff';
+    | 'dependency' | 'conflict' | 'vulkanBlur' | 'unknownMemory' | 'shieldOff'
+    | 'resetOverrides' | 'restoreVideo';
 
 export type PerformanceSourceKind = 'bundled' | 'tracked' | 'complock' | 'custom' | 'override' | 'pin';
 
@@ -113,6 +116,10 @@ export interface PerformanceSourceSummary {
 }
 
 export interface PerformancePlanPreview {
+    /** Use the planner's classification instead of guessing from ConVar names in the renderer. */
+    operationLayers?: Record<string, PerformanceLayer>;
+    allowDisplayOverrides?: boolean;
+    blockers?: 'clothConflict'[];
     planId: string;
     presetId: string;
     version: string;
@@ -150,6 +157,8 @@ export interface PerformanceHistoryEntry {
     version: string | null;
     approvedDigest: string | null;
     working: boolean;
+    revision?: string;
+    canUndo?: boolean;
 }
 
 export type PerformanceDiagnosticSource = 'gameinfo.gi' | 'video.txt' | 'autoexec.cfg' | 'launchOptions' | 'mods';

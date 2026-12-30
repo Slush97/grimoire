@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { Trash2 } from 'lucide-react';
 import { Input } from '../common/forms';
 import { Button, ToggleIndicator } from '../common/ui';
-import type { PerformanceConvarPins, PerformanceConfigStatus } from '../../types/electron';
+import type { PerformanceConvarPins } from '../../types/electron';
 
 interface ConvarOverridesProps {
   /** Global pins, shared by every preset. Disabled pins keep their value. */
@@ -12,9 +12,7 @@ interface ConvarOverridesProps {
   fileValues?: Record<string, string>;
   policyWithheld?: readonly string[];
   disabled?: boolean;
-  onSet: (key: string, value: string) => Promise<PerformanceConfigStatus | null>;
-  onToggle: (key: string, enabled: boolean) => Promise<PerformanceConfigStatus | null>;
-  onRemove: (key: string) => Promise<PerformanceConfigStatus | null>;
+  onChange: (key: string, update: { value?: string | null; enabled?: boolean }) => void;
 }
 
 const KEY_RE = /^[A-Za-z_][\w.]*$/;
@@ -30,9 +28,7 @@ export default function ConvarOverrides({
   fileValues,
   policyWithheld,
   disabled,
-  onSet,
-  onToggle,
-  onRemove,
+  onChange,
 }: ConvarOverridesProps) {
   const { t } = useTranslation();
   const [key, setKey] = useState('');
@@ -40,34 +36,15 @@ export default function ConvarOverrides({
   const [editing, setEditing] = useState<string | null>(null);
   const [draft, setDraft] = useState('');
   const [error, setError] = useState<string | null>(null);
-  const [pending, setPending] = useState(false);
 
   const rows = Object.entries(overrides).sort(([a], [b]) => a.localeCompare(b));
   const held = new Set(policyWithheld?.map((id) => id.toLowerCase()));
   const enabledCount = rows.filter(([, pin]) => pin.enabled).length;
-  const busy = disabled || pending;
+  const busy = disabled;
 
-  const perform = async (action: () => Promise<PerformanceConfigStatus | null>) => {
-    setPending(true);
-    try {
-      const result = await action();
-      if (!result || result.state === 'error') {
-        setError(result?.errorKey ? t(`performance.error.${result.errorKey}`) : t('performance.overrides.failed'));
-        return false;
-      }
-      setError(null);
-      return true;
-    } catch {
-      setError(t('performance.overrides.failed'));
-      return false;
-    } finally {
-      setPending(false);
-    }
-  };
-
-  const add = async () => {
+  const add = () => {
     const convar = key.trim().replace(/^ConVars\//, '');
-    if (!KEY_RE.test(convar)) {
+    if (!KEY_RE.test(convar) || convar.toLowerCase() === '__proto__') {
       setError(t('performance.overrides.invalidKey'));
       return;
     }
@@ -76,29 +53,21 @@ export default function ConvarOverrides({
       setError(t('performance.overrides.invalidValue'));
       return;
     }
-    if (await perform(() => onSet(convar, pinned))) {
-      setKey('');
-      setValue('');
-    }
+    setError(null);
+    onChange(convar.toLowerCase(), { value: pinned, enabled: true });
+    setKey('');
+    setValue('');
   };
 
-  const save = async (convar: string) => {
+  const save = (convar: string) => {
     const pinned = draft.trim();
     if (invalidValue(pinned)) {
       setError(t('performance.overrides.invalidValue'));
       return;
     }
-    if (await perform(() => onSet(convar, pinned))) setEditing(null);
-  };
-
-  const remove = async (convar: string) => {
-    if (await perform(() => onRemove(convar))) {
-      if (editing === convar) setEditing(null);
-    }
-  };
-
-  const toggle = async (convar: string, enabled: boolean) => {
-    await perform(() => onToggle(convar, enabled));
+    setError(null);
+    onChange(convar, { value: pinned });
+    setEditing(null);
   };
 
   return (
@@ -106,10 +75,10 @@ export default function ConvarOverrides({
       <div className="flex flex-wrap items-baseline justify-between gap-2">
         <div>
           <p className="text-sm font-medium text-text-primary">{t('performance.overrides.title')}</p>
-          <p className="mt-0.5 text-xs text-text-secondary">{t('performance.overrides.description')}</p>
+          <p className="mt-0.5 text-xs text-text-secondary tabular-nums">{t('performance.overrides.description')}</p>
         </div>
         {rows.length > 0 && (
-          <span className="text-xs text-text-secondary">
+          <span className="text-xs text-text-secondary tabular-nums">
             {t('performance.overrides.count', { count: rows.length, enabled: enabledCount })}
           </span>
         )}
@@ -117,7 +86,7 @@ export default function ConvarOverrides({
 
       <div className="mt-3 space-y-2">
         {rows.length === 0 && (
-          <p className="text-xs text-text-secondary">{t('performance.overrides.empty')}</p>
+          <p className="text-xs text-text-secondary tabular-nums">{t('performance.overrides.empty')}</p>
         )}
         {rows.map(([convar, pin]) => {
           const inFile = fileValues?.[convar];
@@ -135,7 +104,7 @@ export default function ConvarOverrides({
                   className="peer sr-only"
                   checked={pin.enabled}
                   disabled={busy}
-                  onChange={(e) => void toggle(convar, e.target.checked)}
+                  onChange={(e) => onChange(convar, { enabled: e.target.checked })}
                   aria-label={t('performance.overrides.toggle', { key: convar })}
                 />
                 <ToggleIndicator
@@ -151,7 +120,7 @@ export default function ConvarOverrides({
               >
                 {convar}
               </code>
-              <span className="text-xs text-text-secondary">=</span>
+              <span className="text-xs text-text-secondary tabular-nums">=</span>
               {editing === convar ? (
                 <>
                   <div className="w-40">
@@ -160,7 +129,7 @@ export default function ConvarOverrides({
                       value={draft}
                       onChange={(e) => setDraft(e.target.value)}
                       onKeyDown={(e) => {
-                        if (e.key === 'Enter') void save(convar);
+                        if (e.key === 'Enter') save(convar);
                         if (e.key === 'Escape') setEditing(null);
                       }}
                       className="font-mono"
@@ -170,7 +139,7 @@ export default function ConvarOverrides({
                       autoFocus
                     />
                   </div>
-                  <Button size="sm" type="button" onClick={() => void save(convar)} disabled={busy}>
+                  <Button size="sm" variant="secondary" type="button" onClick={() => save(convar)} disabled={busy}>
                     {t('performance.overrides.save')}
                   </Button>
                   <Button
@@ -193,7 +162,7 @@ export default function ConvarOverrides({
                     {pin.value}
                   </code>
                   {inFile !== undefined && inFile !== pin.value && (
-                    <span className="text-xs text-text-secondary">
+                    <span className="text-xs text-text-secondary tabular-nums">
                       {t('performance.overrides.fileValue', { value: inFile })}
                     </span>
                   )}
@@ -218,7 +187,7 @@ export default function ConvarOverrides({
                       type="button"
                       variant="ghost"
                       icon={Trash2}
-                      onClick={() => void remove(convar)}
+                      onClick={() => onChange(convar, { value: null })}
                       disabled={busy}
                       title={t('performance.overrides.removeHint')}
                     >
@@ -233,7 +202,7 @@ export default function ConvarOverrides({
       </div>
 
       <div className="mt-3 flex flex-wrap items-end gap-2">
-        <label className="flex w-52 flex-col gap-1 text-xs text-text-secondary">
+        <label className="flex w-52 flex-col gap-1 text-xs text-text-secondary tabular-nums">
           {t('performance.overrides.key')}
           <Input
             inputSize="sm"
@@ -246,14 +215,14 @@ export default function ConvarOverrides({
             disabled={busy}
           />
         </label>
-        <label className="flex w-32 flex-col gap-1 text-xs text-text-secondary">
+        <label className="flex w-32 flex-col gap-1 text-xs text-text-secondary tabular-nums">
           {t('performance.overrides.value')}
           <Input
             inputSize="sm"
             value={value}
             onChange={(e) => setValue(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === 'Enter') void add();
+              if (e.key === 'Enter') add();
             }}
             placeholder={t('performance.overrides.valuePlaceholder')}
             className="font-mono"
@@ -262,7 +231,7 @@ export default function ConvarOverrides({
             disabled={busy}
           />
         </label>
-        <Button size="sm" type="button" onClick={() => void add()} disabled={busy}>
+        <Button size="sm" variant="secondary" type="button" onClick={() => add()} disabled={busy}>
           {t('performance.overrides.pin')}
         </Button>
       </div>

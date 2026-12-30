@@ -177,13 +177,10 @@
     "focus-ring": 2,
     "em-dash": 9
   },
-  "src/pages/Installed.tsx": {
-    "em-dash": 6
-  },
   "src/pages/Locker.tsx": {
     "raw-hex": 1,
     "raw-palette": 4,
-    "em-dash": 2
+    "em-dash": 1
   },
   "src/pages/LockerHero.tsx": {
     "em-dash": 1

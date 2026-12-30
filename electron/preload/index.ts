@@ -539,6 +539,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     commitComplockPlan: (id, approvedFingerprints) =>
         ipcRenderer.invoke('commit-complock-plan', id, approvedFingerprints),
     cancelComplockPlan: (id) => ipcRenderer.invoke('cancel-complock-plan', id),
+    chooseComplockHud: (id, ownership) => ipcRenderer.invoke('choose-complock-hud', id, ownership),
     adoptComplockInstall: (hudOwnership) => ipcRenderer.invoke('adopt-complock-install', hudOwnership),
     importComplockPackZip: (hudOwnership) => ipcRenderer.invoke('import-complock-pack-zip', hudOwnership),
     setComplockEnabled: (componentId, enabled) => ipcRenderer.invoke('set-complock-enabled', componentId, enabled),
@@ -556,11 +557,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
     setPatchGuardPolicy: (policy) => ipcRenderer.invoke('set-patch-guard-policy', policy),
     previewPerformancePlan: (request) => ipcRenderer.invoke('preview-performance-plan', request),
     commitPerformancePlan: (planId) => ipcRenderer.invoke('commit-performance-plan', planId),
-    getPerformanceUpstreamDiff: (presetId, bundledOnly) =>
-        ipcRenderer.invoke('get-performance-upstream-diff', presetId, bundledOnly),
+    getPerformanceUpstreamDiff: (presetId, bundledOnly, draft) =>
+        ipcRenderer.invoke('get-performance-upstream-diff', presetId, bundledOnly, draft),
     getPerformanceHistory: () => ipcRenderer.invoke('get-performance-history'),
     undoLastPerformanceChange: () => ipcRenderer.invoke('undo-last-performance-change'),
     restoreLastWorkingPerformanceSetup: () => ipcRenderer.invoke('restore-last-working-performance-setup'),
+    restorePerformanceHistoryEntry: (id) => ipcRenderer.invoke('restore-performance-history-entry', id),
     repairPerformanceWithShield: () => ipcRenderer.invoke('repair-performance-with-shield'),
     listPerformancePresets: () => ipcRenderer.invoke('list-performance-presets'),
     applyPerformanceConfig: (

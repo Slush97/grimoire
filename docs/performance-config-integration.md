@@ -228,6 +228,16 @@ This also handles authors reusing a version label for a different commit.
 The bundled-only option keeps offline reviews independent of the update cache.
 Clean FPS never checks a remote feed.
 
+Setup keeps Guided, Community and Custom choices in one local draft.
+`getPerformanceUpstreamDiff(presetId, bundledOnly, draft?)` can carry the
+draft's layers, opt-ins and pins into a protected review. It resets display
+consent, per-key exceptions and texture-cut consent. A draft with module
+edits uses the combined CompLock review instead. `replaceLayers` clears old
+layer choices before applying the requested ones. The renderer groups
+changes by the planner's `operationLayers` and displays any `blockers`
+before enabling commit. The main process also enforces the No Cloth
+dependency before writing.
+
 The main process supplies immutable sources and local hardware evidence to
 `resolvePerformancePlan`. A CompLock component can supply a
 `PerformancePlanSource` with a revision and section, ConVar and video
@@ -263,9 +273,13 @@ journals the old and new contents of gameinfo.gi, any affected video files,
 the sidecar and the history index. Removing the journal commits the change.
 Recovery restores the old bytes or original absence and leaves external
 edits untouched. Undo checks that files still match the last write.
-Last-working restore replays a saved approval on today's base, preserving
-local search paths. A game session observed running for at least a minute
-can mark its approval as working on exit. The approved digest and gameinfo.gi
+Last-working restore and `restorePerformanceHistoryEntry(id)` replay a
+verified approval on today's base, preserving local search paths and the
+currently managed CompLock sources. The latest entry's `canUndo` tells
+the renderer whether a previous change is available. Undo also checks
+for changes to coupled modules before writing. A game session observed
+running for at least a minute can mark its approval as working on exit.
+The approved digest and gameinfo.gi
 must still match. Until one is confirmed, restore falls back to a previous
 approval.
 

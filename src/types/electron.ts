@@ -261,6 +261,7 @@ export interface PerformancePresetSummary {
 /** State of the applied performance preset in gameinfo.gi.
  *  'wiped' means it was applied before but a game update reset the file. */
 export interface PerformanceConfigStatus {
+    policy?: import('./performance').PerformancePolicyOptions;
     needsSafetyReview?: boolean;
     heldBackActiveCount?: number;
     policyWithheld?: string[];
@@ -1351,6 +1352,7 @@ export interface ElectronAPI {
     previewComplockInstall: (request: CompLockInstallRequest) => Promise<CompLockPreview>;
     commitComplockPlan: (id: string, approvedFingerprints?: string[]) => Promise<CompLockSetup>;
     cancelComplockPlan: (id: string) => Promise<void>;
+    chooseComplockHud: (id: string, ownership: HudOwnership) => Promise<CompLockPreview>;
     adoptComplockInstall: (hudOwnership?: HudOwnership) => Promise<CompLockPreview>;
     importComplockPackZip: (hudOwnership?: HudOwnership) => Promise<CompLockPreview | null>;
     setComplockEnabled: (componentId: string, enabled: boolean) => Promise<CompLockSetup>;
@@ -1365,10 +1367,11 @@ export interface ElectronAPI {
     setPatchGuardPolicy: (policy: PatchPolicy) => Promise<PatchPolicy>;
     previewPerformancePlan: (request?: PerformancePlanRequest) => Promise<PerformancePlanPreview>;
     commitPerformancePlan: (planId: string) => Promise<PerformanceConfigStatus>;
-    getPerformanceUpstreamDiff: (presetId: string, bundledOnly?: boolean) => Promise<PerformanceUpstreamDiff>;
+    getPerformanceUpstreamDiff: (presetId: string, bundledOnly?: boolean, draft?: PerformancePlanRequest) => Promise<PerformanceUpstreamDiff>;
     getPerformanceHistory: () => Promise<PerformanceHistoryEntry[]>;
     undoLastPerformanceChange: () => Promise<PerformanceConfigStatus>;
     restoreLastWorkingPerformanceSetup: () => Promise<PerformanceConfigStatus>;
+    restorePerformanceHistoryEntry: (id: string) => Promise<PerformanceConfigStatus>;
     repairPerformanceWithShield: () => Promise<PerformanceConfigStatus>;
     listPerformancePresets: () => Promise<PerformancePresetSummary[]>;
     applyPerformanceConfig: (

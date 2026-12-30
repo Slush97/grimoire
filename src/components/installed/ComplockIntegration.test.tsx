@@ -1,0 +1,208 @@
+// @vitest-environment jsdom
+
+import { act, screen, within } from '@testing-library/react';
+import { useLocation } from 'react-router-dom';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { Mod } from '../../types/mod';
+import type { GameinfoStatus } from '../../types/electron';
+import { useAppStore } from '../../stores/appStore';
+import { useComplockStore } from '../../stores/complockStore';
+import { useGameinfoStore } from '../../stores/gameinfoStore';
+import { useModUpdatesStore } from '../../stores/modUpdatesStore';
+import GameinfoBanner from '../GameinfoBanner';
+import { batch, installed, safety, setup, update } from '../performance/performanceFixtures';
+import { button, click, element, mockPerformance, mountAt } from '../performance/performanceTestUtils';
+import ComplockCollection from './ComplockCollection';
+import { collectComplockEntries } from './complockEntries';
+import ModUpdatesModal from './ModUpdatesModal';
+
+function mod(id: string, name: string, extra: Partial<Mod> = {}): Mod {
+  return { id, name, fileName: id + '.vpk', path: id, metaKey: id, enabled: true, priority: 0,
+    size: 100, installedAt: '2026-10-01', ...extra };
+}
+const skin = mod('skin', 'Existing skin', { gameBananaId: 11, gameBananaFileId: 1 });
+const particles = mod('particles', 'Particle Pruning', { complock: installed() });
+const paused = mod('hud', 'HUD++', { enabled: false, complock: installed({
+  componentId: 'hud', enabled: false, variantId: 'stock', pauseState: 'paused-patch', pausedReason: 'resource-changed',
+}) });
+const pinned = mod('cloth', 'No Cloth', { complock: installed({ componentId: 'cloth', pinnedRevision: 15 }) });
+const custom = mod('custom', 'HP Bars', { complock: installed({ componentId: 'hpbars', customVariant: true }) });
+const gameinfo: GameinfoStatus = {
+  configured: true, reason: 'ok', message: '', candidates: [], missing: false, patchGuard: {
+    build: setup().build, policy: 'protective', findings: [
+      { componentId: 'hud', paths: ['hud.xml_c'], paused: true, reason: 'resource-changed' },
+      { componentId: 'particles', paths: ['tracer.vpcf_c'], paused: false, reason: 'stock-unreadable' },
+    ],
+  },
+};
+function Location() {
+  const { pathname, search } = useLocation();
+  return <output>{pathname + search}</output>;
+}
+
+let api: ReturnType<typeof mockPerformance>;
+beforeEach(() => { api = mockPerformance(); });
+
+describe('GameinfoBanner patch recovery', () => {
+  it('counts only paused modules, checks updates and opens the CompLock pane', async () => {
+    useAppStore.setState({ mods: [skin, particles, paused] });
+    useGameinfoStore.setState({ gameinfo });
+    await mountAt('/', <><GameinfoBanner /><Location /></>);
+    expect(screen.getByText(/1 CompLock module is paused. Other active mods: 2/)).toBeTruthy();
+    await click('Check CompLock updates');
+    expect(api.checkComplockUpdates).toHaveBeenCalledWith(true);
+    expect(api.commitComplockPlan).not.toHaveBeenCalled();
+    await click('Review in Performance');
+    expect(screen.getByText('/settings/performance?tab=complock')).toBeTruthy();
+    expect(document.querySelector('[data-post-patch]')).toBeNull();
+  });
+
+  it('combines gameinfo and performance recovery with a separately reviewed update and restore', async () => {
+    const fix = vi.fn(async () => ({ perfRestored: true, perfError: null }));
+    useGameinfoStore.setState({ fix, perfWiped: true, gameinfo: { ...gameinfo, configured: false, reason: 'mods-not-loaded' } });
+    await mountAt('/', <GameinfoBanner />);
+    expect(document.querySelectorAll('[data-post-patch]')).toHaveLength(1);
+    expect(screen.getByText(/your performance config was removed/)).toBeTruthy();
+    await click('Fix now');
+    expect(fix).toHaveBeenCalledOnce();
+    expect(api.recheck).toHaveBeenCalledOnce();
+    await click('Update & restore');
+    expect(api.previewComplockUpdates).toHaveBeenCalledWith(['hud'], true);
+    expect(api.commitComplockPlan).not.toHaveBeenCalled();
+    await click('Apply reviewed update');
+    expect(api.commitComplockPlan).toHaveBeenCalledWith('reviewed-pack', []);
+  });
+
+  it('hides warn-only findings and reopens a dismissed recovery bar for a new build', async () => {
+    useGameinfoStore.setState({ gameinfo: { ...gameinfo, patchGuard: {
+      ...gameinfo.patchGuard!, findings: gameinfo.patchGuard!.findings.slice(1), policy: 'warn-only',
+    } } });
+    await mountAt('/', <GameinfoBanner />);
+    expect(document.querySelector('[data-post-patch]')).toBeNull();
+    act(() => useGameinfoStore.setState({ gameinfo }));
+    await click('Hide gameinfo banner until next launch');
+    expect(document.querySelector('[data-post-patch]')).toBeNull();
+    act(() => useGameinfoStore.setState({ gameinfo: { ...gameinfo, patchGuard: {
+      ...gameinfo.patchGuard!, build: { ...gameinfo.patchGuard!.build, buildId: '1750' },
+    } } }));
+    expect(button('Update & restore')).toBeTruthy();
+  });
+});
+
+describe('Installed CompLock collection', () => {
+  it('partitions after filtering without mutating physical order or grouping selection targets', () => {
+    const single = (mod: Mod) => ({ kind: 'single' as const, mod, key: mod.id });
+    const entries = { visibleEnabled: [single(particles), single(skin), single(pinned)], visibleDisabled: [single(paused)] };
+    const grouped = collectComplockEntries(entries, false);
+    expect(grouped.components).toEqual([particles, pinned, paused]);
+    expect(grouped.visibleEnabled).toEqual([single(skin)]);
+    expect(grouped.visibleDisabled).toEqual([]);
+    expect(entries.visibleEnabled.map(row => row.key)).toEqual(['particles', 'skin', 'cloth']);
+    expect(collectComplockEntries(entries, true)).toEqual({ ...entries, components: [] });
+  });
+
+  it('keeps a single collapsed card with per-component enable, pin, update, and navigation controls', async () => {
+    const onUpdates = vi.fn();
+    useComplockStore.setState({ updates: [update] });
+    await mountAt('/', <><ComplockCollection mods={[particles, paused, pinned]} searching={false} onUpdates={onUpdates} /><Location /></>);
+    expect(screen.queryByText('Particle Pruning')).toBeNull();
+    await click(element('[data-complock-collection] [aria-expanded]'));
+    expect(element('[data-installed-component="particles"]').textContent).toContain('Particle Pruning');
+    expect(screen.getByText('Paused after game patch')).toBeTruthy();
+    expect(screen.getByText('Pinned')).toBeTruthy();
+    expect(screen.getByText('Update available')).toBeTruthy();
+    await click(within(element('[data-installed-component="particles"]')).getByRole('switch'));
+    expect(api.setComplockEnabled).toHaveBeenCalledWith('particles', false);
+    await click('Pin revision for Particle Pruning');
+    expect(api.pinComplockRevision).toHaveBeenCalledWith('particles', true);
+    await click('Unpin revision for No Cloth');
+    expect(api.pinComplockRevision).toHaveBeenCalledWith('cloth', false);
+    await click('CompLock updates');
+    expect(onUpdates).toHaveBeenCalledOnce();
+    await click('Open Performance');
+    expect(screen.getByText('/settings/performance?tab=complock')).toBeTruthy();
+  });
+
+  it('uses the exact mod ID for a custom variant and keeps it out of revision pinning', async () => {
+    const toggleMod = vi.fn();
+    useAppStore.setState({ toggleMod });
+    await mountAt('/', <ComplockCollection mods={[custom]} searching onUpdates={vi.fn()} />);
+    expect(screen.queryByText('Pin revision')).toBeNull();
+    await click(screen.getByRole('switch'));
+    expect(toggleMod).toHaveBeenCalledWith('custom');
+    expect(api.setComplockEnabled).not.toHaveBeenCalled();
+  });
+});
+
+describe('ModUpdatesModal with CompLock', () => {
+  async function openUpdates(mods: Mod[]) {
+    const props = { mods, updateIds: new Set(mods.map(mod => mod.id)), onUpdate: vi.fn(), onIgnore: vi.fn(),
+      onOpen: vi.fn(), onClose: vi.fn() };
+    await mountAt('/', <ModUpdatesModal {...props} />);
+    return props;
+  }
+
+  it('separates GameBanana updates, preserves pins and custom variants, and commits only reviewed files', async () => {
+    api.checkComplockUpdates.mockResolvedValue([update]);
+    api.previewComplockUpdates.mockResolvedValue(batch({ safety: [safety] }));
+    const props = await openUpdates([skin, particles, pinned, custom]);
+    expect(screen.getByText('Pinned')).toBeTruthy();
+    expect(screen.getByText('Custom file')).toBeTruthy();
+    expect(element('[data-complock-update="particles"]').textContent).toContain('reduced · Revision 16');
+    await click('Update GameBanana mods');
+    expect(props.onUpdate).toHaveBeenCalledWith(['skin']);
+    await click('Review update for Particle Pruning');
+    expect(api.previewComplockUpdates).toHaveBeenCalledWith(['particles'], false);
+    expect(button('Apply reviewed update').disabled).toBe(true);
+    await click(screen.getByRole('checkbox'));
+    await click('Apply reviewed update');
+    expect(api.commitComplockPlan).toHaveBeenCalledWith('reviewed-pack', [safety.report.fingerprint]);
+    expect(props.onUpdate).toHaveBeenCalledOnce();
+  });
+
+  it('reviews paused files even when the compatible file already matches, without closing the parent modal', async () => {
+    api.checkComplockUpdates.mockResolvedValue([{ ...update, componentId: 'hud', variantId: 'stock', state: 'current' }]);
+    const props = await openUpdates([paused]);
+    await click('Review update for HUD++');
+    expect(api.previewComplockUpdates).toHaveBeenCalledWith(['hud'], true);
+    await click('Cancel');
+    expect(api.cancelComplockPlan).toHaveBeenCalledWith('reviewed-pack');
+    expect(props.onClose).not.toHaveBeenCalled();
+    expect(element('[data-complock-updates]')).toBeTruthy();
+  });
+
+  it('excludes a stale pin, a custom variant and a different installed variant from batch review', async () => {
+    api.checkComplockUpdates.mockResolvedValue([
+      update, { ...update, componentId: 'cloth' }, { ...update, componentId: 'hpbars' },
+      { ...update, componentId: 'soundcap', variantId: 'other' },
+    ]);
+    const sound = mod('sound', 'Sound cap', { complock: installed({ componentId: 'soundcap', variantId: 'stock' }) });
+    await openUpdates([particles, pinned, custom, sound]);
+    expect(screen.getAllByText('Update available')).toHaveLength(1);
+    expect(screen.queryByRole('button', { name: /Review \d+ updates/ })).toBeNull();
+    expect(screen.getAllByRole('button', { name: /Review update for/ })).toHaveLength(1);
+  });
+
+  it('respects live progress and does not offer a duplicate component update', async () => {
+    api.checkComplockUpdates.mockResolvedValue([update]);
+    useModUpdatesStore.setState(s => ({ state: { ...s.state, updatingComplockIds: ['particles'] } }));
+    await openUpdates([particles]);
+    expect(screen.getByRole('status').textContent).toBe('Updating…');
+    expect(screen.queryByText('Review update')).toBeNull();
+    expect(button('Check updates').disabled).toBe(true);
+    expect(api.previewComplockUpdates).not.toHaveBeenCalled();
+  });
+
+  it('releases an uncommitted review when the active installation changes', async () => {
+    api.checkComplockUpdates.mockResolvedValue([update]);
+    await openUpdates([particles]);
+    await click('Review update for Particle Pruning');
+    expect(element('[data-performance-dialog="complock-review"]')).toBeTruthy();
+    await act(async () => useAppStore.setState(state => ({
+      settings: { ...state.settings!, devMode: true, devDeadlockPath: '/fixture/second' },
+    })));
+    expect(document.querySelector('[data-performance-dialog="complock-review"]')).toBeNull();
+    expect(api.cancelComplockPlan).toHaveBeenCalledWith('reviewed-pack');
+    expect(api.commitComplockPlan).not.toHaveBeenCalled();
+  });
+});

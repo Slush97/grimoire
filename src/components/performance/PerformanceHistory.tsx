@@ -1,0 +1,132 @@
+import { useState } from 'react';
+import { useTranslation } from 'react-i18next';
+import {
+  restoreLastWorkingPerformanceSetup, restorePerformanceHistoryEntry, rollbackComplockUpdate,
+  runPatchGuard, setPatchGuardPolicy, undoLastPerformanceChange,
+} from '../../lib/api';
+import type { PatchGuardResult, PatchPolicy, PerformanceConfigStatus, PerformanceHistoryEntry } from '../../types/electron';
+import { useComplockStore } from '../../stores/complockStore';
+import { useGameinfoStore } from '../../stores/gameinfoStore';
+import { useAppStore } from '../../stores/appStore';
+import { showToast } from '../../stores/toastStore';
+import { Button, SegmentedControl } from '../common/ui';
+import { Disclosure } from './PerformanceUI';
+import { joined, panel } from './performanceStyles';
+import { complockIssue, componentName } from './complockMessages';
+import { refreshAfterComplock } from './useComplockReview';
+
+export default function PerformanceHistory({ entries, disabled, onRun, onLaunch, label, onRefresh }: {
+  entries: PerformanceHistoryEntry[];
+  disabled: boolean;
+  onRun: (action: () => Promise<PerformanceConfigStatus>) => void;
+  onLaunch: () => void;
+  label: (id: string) => string;
+  onRefresh: () => void;
+}) {
+  const { t, i18n } = useTranslation();
+  const { setup, catalog, refreshSetup } = useComplockStore();
+  const [busy, setBusy] = useState(false);
+  const [report, setReport] = useState<PatchGuardResult>();
+  const guard = useGameinfoStore(state => state.gameinfo?.patchGuard);
+  const locked = busy || disabled;
+  const run = async (fn: () => Promise<void>) => {
+    setBusy(true);
+    try { await fn(); }
+    catch (e) { showToast(t(complockIssue(e)), { tone: 'error' }); }
+    finally { setBusy(false); }
+  };
+  const changePolicy = (policy: PatchPolicy) => run(async () => {
+    await setPatchGuardPolicy(policy);
+    setReport(undefined);
+    await refreshSetup();
+  });
+  const check = () => run(async () => {
+    const result = await runPatchGuard();
+    setReport(result);
+    if (result.deferred) return;
+    await Promise.allSettled([
+      refreshSetup(), useGameinfoStore.getState().recheck(),
+      useAppStore.getState().loadMods({ silent: true, afterCurrent: true }),
+    ]);
+    onRefresh();
+  });
+  const rollback = () => run(async () => {
+    await refreshAfterComplock(await rollbackComplockUpdate());
+    onRefresh();
+    showToast(t('performance.history.rolledBack'), { tone: 'success' });
+  });
+  const policy = setup?.policy ?? guard?.policy ?? 'protective';
+  const findings = report?.findings ?? guard?.findings ?? [];
+  return (
+    <div data-performance-view="history" className="space-y-6">
+      <section className="space-y-3">
+        <h3 className="text-base font-medium text-text-primary">{t('performance.history.recovery')}</h3>
+        <div className="flex flex-wrap gap-2">
+          <Button variant="secondary" size="sm" disabled={locked || !entries.length || entries[0].canUndo === false}
+            onClick={() => onRun(undoLastPerformanceChange)}>{t('performance.history.undo')}</Button>
+          <Button variant="secondary" size="sm" disabled={locked || !entries.some((e, i) => e.working || (i > 0 && e.approvedDigest))}
+            onClick={() => onRun(restoreLastWorkingPerformanceSetup)}>{t('performance.history.working')}</Button>
+          {setup?.canRollback && <Button variant="secondary" size="sm" disabled={locked}
+            onClick={() => void rollback()}>{t('performance.history.rollback')}</Button>}
+          <Button variant="ghost" size="sm" onClick={onLaunch} disabled={locked}>{t('performance.hub.launch')}</Button>
+        </div>
+        <p className="text-xs text-text-secondary">{t('performance.history.scope')}</p>
+      </section>
+      <section id="settings-performance-guard" className={`${panel} space-y-3 p-4`}>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <h3 className="text-sm font-medium text-text-primary">{t('performance.patch.title')}</h3>
+          <SegmentedControl<PatchPolicy> value={policy} variant="joined" className={joined} size="sm" disabled={locked || !setup}
+            label={t('performance.patch.policy')} onChange={value => void changePolicy(value)}
+            options={(['protective', 'warn-only', 'strict'] as const).map(value =>
+              ({ value, label: t(`performance.patch.policyName.${value}`) }))} />
+        </div>
+        <p className="text-sm text-text-secondary">{t(`performance.patch.description.${policy}`)}</p>
+        <p className="text-xs text-text-secondary">{t('performance.patch.limits')}</p>
+        <div className="flex flex-wrap items-center gap-3">
+          <Button variant="secondary" size="sm" disabled={locked} onClick={() => void check()}>{t('performance.patch.run')}</Button>
+          {report && <p role="status" className="text-xs text-text-secondary tabular-nums">
+            {report.deferred ? t(`performance.patch.${report.deferred}`) :
+              t('performance.patch.result', { count: report.findings.length, paused: report.findings.filter(f => f.paused).length })}
+          </p>}
+        </div>
+        {findings.map(item => (
+          <div key={item.componentId} className="border-t border-border pt-2 text-xs text-text-secondary">
+            <span className="font-medium text-text-primary">{componentName(t, item.componentId, catalog, setup)}</span>
+            {' '}{t(`performance.patch.${item.reason}`)}
+            {item.paths.length > 0 && <Disclosure title={t('performance.hud.files')} meta={item.paths.length}>
+              <ul className="space-y-1 break-all font-mono">{item.paths.map(path => <li key={path}>{path}</li>)}</ul>
+            </Disclosure>}
+          </div>
+        ))}
+      </section>
+      <section className="space-y-3">
+        <h3 className="text-base font-medium text-text-primary">{t('performance.history.title')}</h3>
+        {!entries.length && <p className="text-sm text-text-secondary">{t('performance.history.empty')}</p>}
+        <ol className="divide-y divide-border">
+          {entries.map((entry, index) => {
+            const name = entry.presetId ? label(entry.presetId) : t('performance.history.stock');
+            const date = new Date(entry.createdAt).toLocaleString(i18n.resolvedLanguage);
+            return (
+              <li key={entry.id} className="flex flex-wrap items-center justify-between gap-3 py-3" data-history-entry={entry.id}>
+                <div className="min-w-0 space-y-1">
+                  <p className="flex flex-wrap items-center gap-2 text-sm text-text-primary tabular-nums">
+                    <span>{t(`performance.history.action.${entry.action}`, { name })}</span>
+                    {entry.version && <span className="text-xs text-text-secondary">{entry.version}</span>}
+                    {entry.working && <span className="text-xs text-text-secondary">{t('performance.history.confirmed')}</span>}
+                  </p>
+                  <p className="flex flex-wrap gap-3 text-xs text-text-secondary tabular-nums">
+                    <time dateTime={entry.createdAt}>{date}</time>
+                    {entry.revision && <code className="font-mono" title={entry.revision}>{entry.revision.slice(0, 12)}</code>}
+                  </p>
+                </div>
+                {entry.approvedDigest && index > 0 && <Button size="sm" variant="ghost" disabled={locked}
+                  aria-label={t('performance.history.restoreEntry', { name, date })}
+                  onClick={() => onRun(() => restorePerformanceHistoryEntry(entry.id))}>{t('performance.restore')}</Button>}
+              </li>
+            );
+          })}
+        </ol>
+      </section>
+    </div>
+  );
+}

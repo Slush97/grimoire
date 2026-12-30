@@ -72,7 +72,12 @@ export function settingsSearchEntries(
     { section: 'privacy', category: t('settings.nav.privacy'), label: t('settings.privacy.revealNsfwOnHover'), description: t('settings.privacy.revealNsfwOnHoverDescription'), target: 'settings-reveal-nsfw-on-hover' },
     { section: 'privacy', category: t('settings.nav.privacy'), label: t('settings.privacy.alwaysShowNsfwTag'), description: t('settings.privacy.alwaysShowNsfwTagDescription'), target: 'settings-browse-always-show-nsfw-tag' },
     { section: 'updates', category: t('settings.sections.updates'), label: t('settings.updates.channel'), description: t('settings.updates.nightlyDescription'), target: 'settings-update-channel' },
-    { section: 'performance', category: t('performance.title'), label: t('performance.title'), description: t('performance.description'), target: 'settings-performance' },
+    { section: 'performance', category: t('performance.title'), label: t('performance.hub.title'), description: t('performance.description'), target: 'settings-performance' },
+    { section: 'performance', category: t('performance.title'), label: t('performance.shield.title'), description: t('performance.shield.description'), target: 'settings-performance-shield' },
+    { section: 'performance', category: t('performance.title'), label: t('performance.hub.complock'), description: t('performance.catalog.search'), target: 'performance-section-tab-complock' },
+    { section: 'performance', category: t('performance.title'), label: t('performance.patch.title'), description: t('performance.patch.limits'), target: 'performance-section-tab-history' },
+    { section: 'performance', category: t('performance.title'), label: t('performance.check.title'), description: t('performance.hub.diagnose'), target: 'settings-performance-diagnostics' },
+    { section: 'performance', category: t('performance.title'), label: t('performance.share.title'), description: t('performance.share.privacy'), target: 'settings-performance-share' },
     { section: 'appearance', category: t('settings.sections.appearance'), label: t('settings.appearance.accent.title'), description: '', target: 'settings-accent' },
     { section: 'appearance', category: t('settings.sections.appearance'), label: t('settings.appearance.art.title'), description: t('settings.appearance.art.description'), target: 'settings-launcher-art' },
     { section: 'maintenance', category: t('settings.sections.maintenance'), label: t('settings.downloadServers.title'), description: '', target: 'settings-download-servers' },
@@ -103,6 +108,11 @@ export function searchSettings(entries: SettingsSearchEntry[], query: string): S
 }
 
 const TARGET_PARENTS: Readonly<Partial<Record<string, string>>> = {
+  'settings-performance-shield': 'settings-performance',
+  'performance-section-tab-complock': 'settings-performance',
+  'performance-section-tab-history': 'settings-performance',
+  'settings-performance-diagnostics': 'settings-performance',
+  'settings-performance-share': 'settings-performance',
   "settings-theme": "settings-appearance-settings-sections-appearance-card",
   "settings-accent": "settings-appearance-settings-sections-appearance-card",
   "settings-background": "settings-appearance-settings-sections-appearance-card",

@@ -6,7 +6,7 @@ import {
     applyPerformanceConfig, commitPerformancePlan, getPerformanceConfigStatus, getPerformanceHistory,
     getPerformanceUpstreamDiff, markPerformanceSetupWorking, previewPerformancePlan,
     reapplyWipedPerformanceConfig, removePerformanceConfig, repairPerformanceWithShield,
-    restoreLastWorkingPerformanceSetup, resumePerformanceConfig, setExtraPresetResolver,
+    restoreLastWorkingPerformanceSetup, restorePerformanceHistoryEntry, resumePerformanceConfig, setExtraPresetResolver,
     setPerformanceConvarOverride, suspendPerformanceConfig, undoLastPerformanceChange,
 } from './performanceConfig';
 import { CLASSIFICATION, getPreset } from './performanceConfigData';
@@ -213,6 +213,40 @@ describe('Sqooky December 14 change 23582523', () => {
 });
 
 describe('reviewing and committing a revision', () => {
+    it('reviews upstream with protection even when the old preset allowed display, engine and memory cuts', () => {
+        expect(applyPerformanceConfig(root, {
+            presetId, version: '3.3', safetyShield: false, allowDisplayOverrides: true,
+            layers: { 'textures-memory': true }, allowedKeys: ['ConVars/thread_pool_option'],
+        }).state).toBe('applied');
+        const before = bytes();
+        const diff = getPerformanceUpstreamDiff(root, presetId);
+        expect(diff.preview?.allowDisplayOverrides).toBe(false);
+        expect(diff.preview?.heldBack.map(entry => entry.id)).toContain('ConVars/thread_pool_option');
+        expect(bytes()).toEqual(before);
+        expect(commitPerformancePlan(root, diff.preview!.planId).state).toBe('applied');
+        expect(getPerformanceConfigStatus(root).policy).toEqual({
+            safetyShield: true, allowDisplayOverrides: false, layers: {}, allowedKeys: [],
+        });
+        checkProtection();
+    });
+
+    it('carries local layer edits into an upstream review and rejects a draft for another preset', () => {
+        const before = bytes();
+        expect(() => getPerformanceUpstreamDiff(root, presetId, false, { presetId: 'grimoire-clean' })).toThrow();
+        const diff = getPerformanceUpstreamDiff(root, presetId, false, {
+            presetId, version: '3.3', replaceLayers: true, layers: { audio: false, 'textures-memory': true },
+            pinnedUpdates: { r_shadows: { value: '0', enabled: true } }, safetyShield: false, allowDisplayOverrides: true,
+            resetOverrides: true, restoreVideo: true,
+        });
+        expect(diff.preview?.version).toBe('23582523');
+        expect(diff.preview?.allowDisplayOverrides).toBe(false);
+        expect(diff.preview?.warnings).toEqual(expect.arrayContaining(['resetOverrides', 'restoreVideo']));
+        expect(bytes()).toEqual(before);
+        expect(commitPerformancePlan(root, diff.preview!.planId).state).toBe('applied');
+        expect(getPerformanceConfigStatus(root).policy).toMatchObject({ layers: { audio: false }, safetyShield: true });
+        expect(getPerformanceConfigStatus(root).pinnedConvars?.r_shadows).toEqual({ value: '0', enabled: true });
+    });
+
     it('keeps an older pre-history commit with a reused version label until the user approves its replacement', () => {
         const bundled = getPreset(presetId);
         const marker = 'preset=' + presetId + ' v' + bundled.version + ' @abcdef123456';
@@ -266,6 +300,8 @@ describe('reviewing and committing a revision', () => {
         const keep = previewPerformancePlan(root);
         const reset = previewPerformancePlan(root, { resetOverrides: true });
         expect(keep.effectiveConvars).toEqual(reset.effectiveConvars);
+        expect(keep.warnings).not.toContain('resetOverrides');
+        expect(reset.warnings).toContain('resetOverrides');
         expect(keep.planId).not.toBe(reset.planId);
         expect(commitPerformancePlan(root, keep.planId).state).toBe('applied');
         expect(sidecar().overridesByPreset[presetId]['ConVars/citadel_camera_fov']).toEqual({ value: '115' });
@@ -417,6 +453,22 @@ describe('reviewing and committing a revision', () => {
 });
 
 describe('returning to an approved setup', () => {
+    it('restores a retained approval by ID, independent of the current release and the working marker', () => {
+        expect(applyPerformanceConfig(root, { presetId, version: 'latest' }).state).toBe('applied');
+        const [target] = getPerformanceHistory(root);
+        expect(target).toMatchObject({ revision: sha, canUndo: true, working: false });
+        expect(applyPerformanceConfig(root, { presetId: 'grimoire-clean' }).state).toBe('applied');
+        markPerformanceSetupWorking(root, sidecar().approvedDigest);
+        const before = bytes();
+        expect(restorePerformanceHistoryEntry(root, 'f'.repeat(64)).state).toBe('error');
+        expect(bytes()).toEqual(before);
+        cache(release('e'.repeat(40), { convars: [['something_else', '4']] }));
+        expect(restorePerformanceHistoryEntry(root, target.id)).toMatchObject({ state: 'applied', appliedVersion: '23582523' });
+        expect(active('something_else')).toBeUndefined();
+        expect(getPerformanceHistory(root)[0]).toMatchObject({ action: 'restore', revision: sha });
+        checkProtection();
+    });
+
     it('undoes in reverse order and restores a launch-confirmed release independently of the fetch cache', () => {
         expect(applyPerformanceConfig(root, { presetId, version: 'latest' }).state).toBe('applied');
         const first = bytes();

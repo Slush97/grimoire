@@ -750,7 +750,7 @@ export function preserveLegacyPerformanceRevision(deadlockPath: string, preset: 
 }
 
 function policyFrom(opts: ApplyOptions, previous?: PerformancePolicyOptions): PerformancePolicyOptions {
-    const layers = { ...previous?.layers, ...opts.layers };
+    const layers = { ...(!opts.replaceLayers && previous?.layers), ...opts.layers };
     if (opts.resetPolicy && layers['textures-memory'] === true) delete layers['textures-memory'];
     return {
         safetyShield: opts.safetyShield ?? previous?.safetyShield ?? true,
@@ -911,6 +911,9 @@ function prepareApply(
     const plan = resolvePerformancePlan({
         ...policy, sources, hardware, overrides: perPresetOverrides, pinnedConvars: pins,
     });
+    // The same warnings must travel with engine, module and upstream reviews.
+    if (opts.resetOverrides) plan.warnings.push('resetOverrides');
+    if (opts.restoreVideo) plan.warnings.push('restoreVideo');
     const unavailable = new Map<string, PerformancePlanWarning>();
     if (applied || (replay && existsSync(history.suspended))) content = removeMarkers(content);
     for (const op of plan.effectiveSectionOps) {
@@ -1051,7 +1054,7 @@ function writePrepared(
 ): PerformanceConfigStatus {
     const { files, approval, result } = prepared;
     assertSteamIdle(deadlockPath);
-    assertCoupledSettings(approval.additionalSources, prepared.plan);
+    assertCoupledSettings(prepared.plan);
     const gameinfo = files[0];
     if (gameinfo.before && hasConVars(gameinfo.before)) {
         try {
@@ -1064,11 +1067,8 @@ function writePrepared(
     return result;
 }
 
-function assertCoupledSettings(sources: PerformancePlanSource[], plan: PerformancePlanPreview) {
-    if (sources.some(source => source.kind === 'complock' && source.id === 'complock-cloth') &&
-        !plan.effectiveConvars.some(([key, value]) => key.toLowerCase() === 'cloth_update' && normalizeConvarValue(value) === '0')) {
-        throw new Error('COMPLOCK_CLOTH_CONFLICT');
-    }
+function assertCoupledSettings(plan: PerformancePlanPreview) {
+    if (plan.blockers?.includes('clothConflict')) throw new Error('COMPLOCK_CLOTH_CONFLICT');
 }
 
 export function approvedPerformanceSetup(deadlockPath: string) {
@@ -1094,15 +1094,17 @@ export function reviewSharedPerformanceSetup(deadlockPath: string, opts: ApplyOp
 
 /** Return a dry run. The caller must bind its ID and publish the record
  * together with the reviewed artifacts under the mod mutation lock. */
-export function prepareModulePerformance(deadlockPath: string, modules: PerformancePlanSource[]) {
+export function prepareModulePerformance(deadlockPath: string, modules: PerformancePlanSource[], choices?: PerformancePlanRequest) {
     const current = approvedPerformanceSetup(deadlockPath);
     const additionalSources = [...current.additionalSources.filter(s => s.kind !== 'complock'), ...modules];
-    if (performanceDigest(additionalSources) === performanceDigest(current.additionalSources)) return;
-    const presetId = current.presetId ?? BEGIN_RE.exec(readFileSync(getGameinfoPath(deadlockPath), 'utf8'))?.[1] ?? 'complock-only';
+    if (!choices && performanceDigest(additionalSources) === performanceDigest(current.additionalSources)) return;
+    const presetId = choices?.presetId ?? current.presetId ??
+        BEGIN_RE.exec(readFileSync(getGameinfoPath(deadlockPath), 'utf8'))?.[1] ?? 'complock-only';
     const last = presetId === 'complock-only' && !additionalSources.length;
-    const prepared = prepareApply(deadlockPath, { presetId, additionalSources, videoVariant: current.videoVariant }, false, undefined, true);
+    const prepared = prepareApply(deadlockPath, {
+        videoVariant: current.videoVariant, ...choices, presetId, additionalSources,
+    }, false, undefined, true);
     if (!('plan' in prepared)) throw new Error('COMPLOCK_CONFIG_INVALID');
-    assertCoupledSettings(additionalSources, prepared.plan);
     const history = new PerformanceHistory(deadlockPath);
     const backup = backupPathFor(getGameinfoPath(deadlockPath));
     const before = prepared.files[0].before;
@@ -1111,14 +1113,17 @@ export function prepareModulePerformance(deadlockPath: string, modules: Performa
         backup: before && !existsSync(backup) && !last
             ? { path: backup, before: null, after: withoutManagedEdits(before) }
             : undefined,
-        record: () => last
-            ? history.prepareRecord(removalFiles(deadlockPath), {
+        record: () => {
+            // A dry run must explain the conflict before any approval or write.
+            assertCoupledSettings(prepared.plan);
+            if (last) return history.prepareRecord(removalFiles(deadlockPath), {
                 action: 'remove', presetId: null, version: null, approvedDigest: null,
-            })
-            : history.prepareRecord(prepared.files, {
+            });
+            return history.prepareRecord(prepared.files, {
                 action: 'apply', presetId, version: prepared.approval.preset.version,
                 approvedDigest: performanceDigest(prepared.approval),
-            }, prepared.approval),
+            }, prepared.approval);
+        },
     };
 }
 
@@ -1537,7 +1542,7 @@ export function repairPerformanceWithShield(deadlockPath: string | null): Perfor
 }
 
 export function getPerformanceUpstreamDiff(
-    deadlockPath: string | null, presetId: string, bundledOnly = false
+    deadlockPath: string | null, presetId: string, bundledOnly = false, draft?: PerformancePlanRequest
 ): PerformanceUpstreamDiff {
     if (!deadlockPath) throw new Error('PERFORMANCE_PATH_MISSING');
     new PerformanceHistory(deadlockPath).recover();
@@ -1547,6 +1552,7 @@ export function getPerformanceUpstreamDiff(
     const marker = BEGIN_RE.exec(content);
     const same = marker ? marker[1] === presetId : state?.presetId === presetId && !state.removed;
     const current = same ? definitionFor(deadlockPath, state, presetId, marker?.[2] ?? state!.version, content) : getPreset(presetId);
+    if (draft?.presetId && draft.presetId !== presetId) throw new Error('PERFORMANCE_STALE_PLAN');
     const checked = bundledOnly ? null : extraPresetResolver?.(presetId, 'latest');
     const latest = checked ?? (bundledOnly || (same && hasVersion(presetId, current.version)) ? getPreset(presetId) : null);
     const diff: PerformanceUpstreamDiff = {
@@ -1578,8 +1584,9 @@ export function getPerformanceUpstreamDiff(
         current.version !== latest.version || current.upstream.commit !== latest.upstream.commit);
     if (diff.hasUpdate) {
         diff.preview = previewPerformancePlan(deadlockPath, {
-            presetId, version: 'latest', reviewBundled: !checked, optIns: same ? state?.optIns ?? [] : [],
-            videoVariant: same ? state?.videoVariant : null,
+            optIns: same ? state?.optIns ?? [] : [], videoVariant: same ? state?.videoVariant : null,
+            ...draft, presetId, version: 'latest', reviewBundled: !checked,
+            resetPolicy: true, safetyShield: true, allowDisplayOverrides: false, allowedKeys: [],
         });
         diff.riskHighlights = diff.preview.heldBack.filter(({ id }) => {
             const key = id.toLowerCase();
@@ -1593,7 +1600,7 @@ export function getPerformanceHistory(deadlockPath: string | null): PerformanceH
     if (!deadlockPath) return [];
     const history = new PerformanceHistory(deadlockPath);
     history.recover();
-    return history.list();
+    return history.summaries();
 }
 
 function reverseFiles(files: PerformanceFileChange[]): PerformanceFileChange[] {
@@ -1643,11 +1650,15 @@ function replayOptions(state: AppliedState): ApplyOptions {
 /** Replay the saved approval on today's base so SearchPaths and game
  *  updates survive. No network or mutable latest cache is involved. */
 export function restoreLastWorkingPerformanceSetup(deadlockPath: string | null): PerformanceConfigStatus {
+    return restorePerformanceHistoryEntry(deadlockPath);
+}
+
+export function restorePerformanceHistoryEntry(deadlockPath: string | null, id?: string): PerformanceConfigStatus {
     if (!deadlockPath) return status('error', 'PERFORMANCE_PATH_MISSING');
     try {
         const history = new PerformanceHistory(deadlockPath);
         history.recover();
-        const target = history.workingTarget();
+        const target = id === undefined ? history.workingTarget() : history.restoreTarget(id);
         const path = statePath(getGameinfoPath(deadlockPath));
         const state = parseAppliedState(target?.files.find((f) => f.path === path)?.after ?? null);
         if (!state?.approvedDigest) return status('error', 'PERFORMANCE_SOURCE_MISSING');
@@ -1711,7 +1722,7 @@ export function resumePerformanceConfig(deadlockPath: string): void {
         // on those bytes so other in-game changes aren't rolled back.
         const prepared = prepareApply(deadlockPath, replayOptions(state), false, state);
         if (!('plan' in prepared)) throw new Error('PERFORMANCE_RECOVERY_CONFLICT');
-        assertCoupledSettings(prepared.approval.additionalSources, prepared.plan);
+        assertCoupledSettings(prepared.plan);
         history.saveApproval(prepared.approval);
         files = prepared.files;
     }
@@ -1863,6 +1874,7 @@ export function getPerformanceConfigStatus(deadlockPath: string | null): Perform
                 needsSafetyReview: activeRisks.length > 0,
                 heldBackActiveCount: activeRisks.length,
                 approvedDigest: sidecar?.approvedDigest,
+                policy: approvedFor(deadlockPath, sidecar, appliedId, begin[2])?.policy,
                 policyWithheld: sidecar?.policyWithheld ?? [],
                 ...(existsSync(getVideoPath(deadlockPath)) ? {} : { videoFileMissing: true }),
                 message: handEdited

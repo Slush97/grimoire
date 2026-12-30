@@ -1,673 +1,380 @@
 // @vitest-environment jsdom
 
-import { act } from 'react';
-import { createRoot, type Root } from 'react-dom/client';
-import { MemoryRouter } from 'react-router-dom';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import PerformanceConfigCard from './PerformanceConfigCard';
-import { useAppStore } from '../../stores/appStore';
-import { useToastStore } from '../../stores/toastStore';
+import { act, fireEvent, screen, within } from '@testing-library/react';
+import { beforeEach, describe, expect, it } from 'vitest';
 import { useGameinfoStore } from '../../stores/gameinfoStore';
-import type { AppSettings } from '../../types/mod';
-import type {
-  GameinfoStatus,
-  PerformanceConfigStatus,
-  PerformanceLatestInfo,
-  PerformanceOptIn,
-  PerformancePresetSummary,
-} from '../../types/electron';
+import { useAppStore } from '../../stores/appStore';
+import type { GameinfoStatus, PerformancePlanPreview } from '../../types/electron';
+import { applied, entry, installed, NO_LATEST, NOT_APPLIED, plan, PRESETS, setup } from './performanceFixtures';
+import { button, click, deferred, element, mockPerformance, mountAt, tab } from './performanceTestUtils';
 
-vi.mock('react-i18next', () => ({
-  initReactI18next: { type: '3rdParty', init: () => {} },
-  useTranslation: () => ({
-    t: (key: string) => key,
-    i18n: { resolvedLanguage: 'en', language: 'en' },
-  }),
-}));
+let api: ReturnType<typeof mockPerformance>;
+beforeEach(() => { api = mockPerformance(); });
 
-(globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean })
-  .IS_REACT_ACT_ENVIRONMENT = true;
-
-const OPT_INS: PerformanceOptIn[] = [
-  { key: 'citadel_trooper_glow_disabled', value: '1', group: 'visibility' },
-  { key: 'citadel_boss_glow_disabled', value: '1', group: 'visibility' },
-  { key: 'citadel_camera_fov', value: '100', group: 'camera' },
-  { key: 'sv_cheats', value: '1', group: 'devtools' },
-];
-const CREATOR_DEFAULTS = ['citadel_trooper_glow_disabled', 'citadel_boss_glow_disabled', 'citadel_camera_fov'];
-
-function preset(
-  id: string,
-  name: string,
-  tier: PerformancePresetSummary['tier'],
-  author: string,
-  extra: Partial<PerformancePresetSummary> = {},
-  versions = ['2.9', '2.8']
-): PerformancePresetSummary {
-  const releases = versions.map((version) => ({
-    version,
-    ref: `v${version}`,
-    refKind: 'tag' as const,
-    commit: `c${version}`,
-    date: '2026-08-17',
-    settingCount: 100,
-    videoSettingCount: 0,
-    optIn: OPT_INS,
-  }));
-  return {
-    id,
-    name,
-    version: versions[0],
-    tier,
-    author,
-    unstable: false,
-    isDefault: false,
-    settingCount: 100,
-    upstream: {
-      url: `https://github.com/${author}/configs`,
-      repo: `${author}/configs`,
-      ref: releases[0].ref,
-      refKind: 'tag',
-      commit: releases[0].commit,
-      license: 'GPL-3.0',
-      credit: `${name} credit`,
-    },
-    optIn: OPT_INS,
-    versions: releases,
-    ...extra,
-  };
-}
-
-// The newest release ships two video.txt variants, the older one a single file.
-const ULTRA = preset('optilock-ultra-potato', 'OptiLock Ultra Potato', 'ultraPotato', 'dacooder');
-ULTRA.versions[0] = { ...ULTRA.versions[0], videoSettingCount: 50, videoVariants: ['noShadows', 'shadows'] };
-ULTRA.versions[1] = { ...ULTRA.versions[1], videoSettingCount: 50 };
-
-// Deliberately out of order: the card sorts mildest to strongest.
-const PRESETS = [
-  preset('sqooky-testing', "Sqooky's Testing", 'preview', 'Sqooky', { unstable: true }),
-  ULTRA,
-  preset('optilock-max', 'OptiLock Max FPS', 'maximum', 'dacooder'),
-  preset('sqooky-default', "Sqooky's Default", 'balanced', 'Sqooky', { isDefault: true }),
-  preset('kaizu-min-spec', 'kaizuchanerus Minimum Spec', 'potato', 'kaizuchanerus'),
-  preset('optilock-fps', 'OptiLock FPS', 'competitive', 'dacooder'),
-  preset('boot-max-fps', "boot's Max FPS", 'aggressive', 'boot'),
-];
-
-const NO_LATEST: PerformanceLatestInfo = {
-  presetId: '',
-  version: null,
-  ref: null,
-  refKind: null,
-  commit: null,
-  date: null,
-  fetchedAt: null,
-  withheldCount: 0,
-  matchesBundled: null,
-  error: null,
+const preset = (id: string) => click(element(`[data-preset="${id}"] input`));
+const master = () => screen.getAllByRole<HTMLInputElement>('switch')[0];
+const remote = {
+  ...NO_LATEST, presetId: 'sqooky-default', version: '3.0', commit: 'next-release',
+  ref: 'v3.0', date: '2026-11-01', matchesBundled: null,
 };
 
-function applied(presetId: string, version = '2.9', extra: Partial<PerformanceConfigStatus> = {}): PerformanceConfigStatus {
-  return {
-    state: 'applied',
-    appliedPresetId: presetId,
-    appliedVersion: version,
-    bundledVersion: '2.9',
-    appliedOptIns: CREATOR_DEFAULTS,
-    message: '',
-    ...extra,
-  };
-}
-
-const NOT_APPLIED: PerformanceConfigStatus = {
-  state: 'not-applied',
-  appliedVersion: null,
-  bundledVersion: '2.9',
-  message: '',
-};
-
-describe('PerformanceConfigCard', () => {
-  let host: HTMLDivElement;
-  let root: Root;
-  let status: PerformanceConfigStatus;
-  let latest: PerformanceLatestInfo;
-  let api: Record<string, ReturnType<typeof vi.fn>>;
-  let saveSettings: ReturnType<typeof vi.fn>;
-
-  beforeEach(() => {
-    host = document.createElement('div');
-    document.body.append(host);
-    root = createRoot(host);
-    status = NOT_APPLIED;
-    latest = NO_LATEST;
-    api = {
-      getPerformanceConfigStatus: vi.fn(async () => status),
-      listPerformancePresets: vi.fn(async () => PRESETS),
-      checkPerformanceLatest: vi.fn(async () => latest),
-      getPerformanceUpstreamDiff: vi.fn(async () => ({
-        hasUpdate: true, currentVersion: '2.9', latestVersion: latest.version,
-        addedCount: 1, changedCount: 0, removedCount: 0,
-        preview: { planId: 'reviewed-id', presetId: 'sqooky-default', heldBack: [] },
-      })),
-      commitPerformancePlan: vi.fn(async () => {
-        status = applied('sqooky-default', latest.version!);
-        return status;
-      }),
-      undoLastPerformanceChange: vi.fn(async () => status),
-      applyPerformanceConfig: vi.fn(async (presetId: string, optIns: string[], version: string) => {
-        status = applied(presetId, version === 'latest' ? latest.version! : version, { appliedOptIns: optIns });
-        return status;
-      }),
-      removePerformanceConfig: vi.fn(async () => {
-        status = NOT_APPLIED;
-        return status;
-      }),
-      reapplyWipedPerformanceConfig: vi.fn(async () => {
-        status = applied('sqooky-default');
-        return status;
-      }),
-      restorePerformanceConfigBackup: vi.fn(async () => status),
-      resetPerformanceConfigOverrides: vi.fn(async () => status),
-      openPerformanceConfigFile: vi.fn(async () => undefined),
-    };
-    window.electronAPI = api as unknown as Window['electronAPI'];
-    saveSettings = vi.fn(async (settings: AppSettings) => {
-      useAppStore.setState({ settings });
-    });
-    useAppStore.setState({
-      settings: {} as AppSettings,
-      saveSettings,
-      setBrowseUi: vi.fn(),
-    } as never);
-    useToastStore.setState({ toasts: [] });
-    useGameinfoStore.setState({ gameinfo: null, perfWiped: false, fixing: false });
+describe('Performance Hub', () => {
+  it('defaults to Clean FPS, local hardware and four muted goals with no background requests to publishers', async () => {
+    api.getComplockSetup.mockResolvedValue(setup({ installed: [
+      installed(), installed({ componentId: 'soundcap', pauseState: 'paused-patch', enabled: false }),
+      installed({ componentId: 'hud', detected: 'published' }),
+    ] }));
+    await mountAt();
+    expect(screen.getByText('Off (staged: Clean FPS)')).toBeTruthy();
+    expect(screen.getByText('1 CompLock module active')).toBeTruthy();
+    expect(element('[data-performance-hardware]').textContent)
+      .toBe('Ryzen 7 7800X3D · RX 9070 XT · 16 GB VRAM · 360 Hz · DX11');
+    expect(document.querySelectorAll('[data-goal]')).toHaveLength(4);
+    expect(element('[data-state="inactive"]').className).toContain('grayscale');
+    expect(api.checkPerformanceLatest).not.toHaveBeenCalled();
+    expect(api.getPerformanceLatestInfo).not.toHaveBeenCalled();
+    expect(api.getComplockCatalog).not.toHaveBeenCalled();
+    expect(api.previewPerformancePlan).not.toHaveBeenCalled();
   });
 
-  afterEach(() => {
-    act(() => root.unmount());
-    host.remove();
+  it('keeps the setup usable after a failed hardware read', async () => {
+    api.getHardwareProfile.mockRejectedValue(new Error());
+    await mountAt();
+    expect(screen.getByText('Hardware details unavailable')).toBeTruthy();
+    expect(master().disabled).toBe(false);
   });
 
-  async function flush() {
-    for (let i = 0; i < 6; i++) {
-      await act(async () => {
-        await Promise.resolve();
-      });
-    }
-  }
-
-  async function render(settings: Partial<AppSettings> = {}) {
-    useAppStore.setState({ settings: settings as AppSettings });
-    await act(async () => {
-      root.render(
-        <MemoryRouter>
-          <PerformanceConfigCard />
-        </MemoryRouter>
-      );
-    });
-    await flush();
-  }
-
-  async function click(el: Element | null | undefined) {
-    expect(el).toBeTruthy();
-    await act(async () => {
-      (el as HTMLElement).click();
-    });
-    await flush();
-  }
-
-  const cards = () => [...host.querySelectorAll<HTMLLabelElement>('[role="radiogroup"] label')];
-  const card = (tier: string) => cards().find((c) => c.textContent?.includes(`performance.preset.tier.${tier}`));
-  const radio = (tier: string) => card(tier)?.querySelector('input[type="radio"]');
-  const powerSwitch = () => host.querySelector<HTMLInputElement>('input[role="switch"]')!;
-  const button = (label: string) =>
-    [...host.querySelectorAll('button')].find((b) => b.textContent?.trim() === label);
-
-  describe('layout', () => {
-    it('lists every config mildest to strongest with the recommended one selected', async () => {
-      await render();
-      expect(cards().map((c) => c.querySelector('.font-medium')?.textContent)).toEqual([
-        'performance.preset.tier.balanced',
-        'performance.preset.tier.competitive',
-        'performance.preset.tier.aggressive',
-        'performance.preset.tier.maximum',
-        'performance.preset.tier.potato',
-        'performance.preset.tier.ultraPotato',
-        'performance.preset.tier.preview',
-      ]);
-      expect((radio('balanced') as HTMLInputElement).checked).toBe(true);
-      expect(card('balanced')?.textContent).toContain('performance.preset.recommended');
-      expect(card('preview')?.textContent).toContain('performance.preset.experimental');
-    });
-
-    it('names the author once, without repeating it through the config name', async () => {
-      await render();
-      for (const p of PRESETS) {
-        const text = card(p.tier)?.textContent ?? '';
-        expect(text).toContain(p.author);
-        expect(text).not.toContain(p.name);
-      }
-    });
-
-    it('shows bundled pictures for verified authors and an initial for the rest', async () => {
-      await render();
-      for (const tier of ['balanced', 'competitive', 'maximum', 'potato', 'ultraPotato', 'preview']) {
-        expect(card(tier)?.querySelector('img')).toBeTruthy();
-      }
-      expect(card('aggressive')?.querySelector('img')).toBeNull();
-      expect(card('aggressive')?.textContent).toContain('b');
-    });
-
-    it('never shows commit hashes or raw status prose on the main card', async () => {
-      status = applied('sqooky-default', '2.9', { message: 'Sqooky v2.9 is applied.' });
-      await render();
-      expect(host.textContent).not.toContain('c2.9');
-      expect(host.textContent).not.toContain('is applied');
-    });
+  it('offers keyboard navigation, community credits and no internal module preset', async () => {
+    await mountAt();
+    fireEvent.keyDown(screen.getByRole('tab', { name: 'Guided' }), { key: 'ArrowRight' });
+    expect(document.activeElement?.id).toBe('performance-start-tab-community');
+    const radios = screen.getAllByRole<HTMLInputElement>('radio');
+    expect(radios).toHaveLength(PRESETS.length - 1);
+    expect(radios[0].checked).toBe(true);
+    expect(screen.queryByText('Internal preset')).toBeNull();
+    expect(element('[data-preset="sqooky-default"] img')).toBeTruthy();
+    expect(element('[data-preset="boot-max-fps"] [aria-hidden]').textContent).toBe('b');
+    expect(element('[data-preset="grimoire-clean"]').className).toContain('border-dashed');
+    expect(screen.getByText('CompLock config')).toBeTruthy();
+    await preset('sqooky-default');
+    expect(screen.getByText(/Sqooky.*GPL-3.0/)).toBeTruthy();
+    expect(screen.queryByText('c2.9')).toBeNull();
+    expect(api.saveSettings).not.toHaveBeenCalled();
+    await click('Discard');
+    expect(radios[0].checked).toBe(true);
+    expect(screen.queryByText('Pending changes')).toBeNull();
   });
 
-  describe('turning it on and off', () => {
-    it('applies the selected config with its saved choices when switched on', async () => {
-      await render({ performanceConfigOptIns: { 'sqooky-default': ['citadel_camera_fov'] } });
-      expect(powerSwitch().checked).toBe(false);
-      await click(powerSwitch());
-      expect(api.applyPerformanceConfig).toHaveBeenCalledWith('sqooky-default', ['citadel_camera_fov'], '2.9', false, null);
-      expect(powerSwitch().checked).toBe(true);
-    });
-
-    it('removes the config when switched off', async () => {
-      status = applied('sqooky-default');
-      await render();
-      await click(powerSwitch());
-      expect(api.removePerformanceConfig).toHaveBeenCalled();
-      expect(powerSwitch().checked).toBe(false);
-    });
-
-    it('renders staged controls in a muted inactive style while off, and lights them up when on', async () => {
-      await render({ performanceConfigPresetId: ULTRA.id });
-      await click(button('performance.advanced'));
-
-      const group = host.querySelector('[role="radiogroup"]')!;
-      const selectedCard = card('ultraPotato')!;
-      const inactiveSections = [...host.querySelectorAll('[data-state="inactive"]')];
-
-      expect(group.getAttribute('data-state')).toBe('inactive');
-      expect(group.className).toContain('opacity-60');
-      expect(group.className).toContain('grayscale');
-      expect(selectedCard.className).toContain('border-dashed');
-      expect(selectedCard.className).not.toContain('border-accent');
-      expect(selectedCard.className).not.toContain('bg-accent/5');
-      // Preset grid, Shadows variant row, and expanded Advanced panel all recede while off.
-      expect(inactiveSections).toHaveLength(3);
-
-      await click(powerSwitch());
-
-      expect(group.getAttribute('data-state')).toBe('active');
-      expect(group.className).not.toContain('opacity-60');
-      expect(group.className).not.toContain('grayscale');
-      expect(card('ultraPotato')?.className).toContain('border-accent');
-      expect(card('ultraPotato')?.className).toContain('bg-accent/5');
-      expect(host.querySelectorAll('[data-state="inactive"]')).toHaveLength(0);
-    });
-
-    it('keeps recovery notices at full contrast while off', async () => {
-      status = { ...NOT_APPLIED, state: 'wiped', appliedPresetId: 'sqooky-default' };
-      await render();
-      const noticeButton = button('performance.restore');
-      expect(noticeButton).toBeTruthy();
-      expect(noticeButton?.closest('[data-state="inactive"]')).toBeNull();
-    });
-  });
-
-  it('tells the app-wide banner to re-check after writing', async () => {
-    api.getGameinfoStatus = vi.fn(async () => ({
-      configured: true,
-      reason: 'ok',
-      message: '',
-      missing: false,
-      candidates: [],
+  it('reviews the saved choice before enabling and remembers settings only after the exact token commits', async () => {
+    api = mockPerformance({ performanceConfigPresetId: 'sqooky-default',
+      performanceConfigVersions: { 'sqooky-default': '2.8' }, performanceConfigOptIns: { 'sqooky-default': ['citadel_camera_fov'] } });
+    await mountAt();
+    await click(master());
+    expect(api.previewPerformancePlan).toHaveBeenCalledWith(expect.objectContaining({
+      presetId: 'sqooky-default', version: '2.8', optIns: ['citadel_camera_fov'],
     }));
-    useGameinfoStore.setState({
-      gameinfo: { configured: true, reason: 'ok', message: '', missing: false, candidates: [] },
-      perfWiped: true,
-    });
-    status = { ...NOT_APPLIED, state: 'wiped', appliedPresetId: 'sqooky-default' };
-    await render();
-    await click(button('performance.restore'));
-    expect(api.getGameinfoStatus).toHaveBeenCalled();
-    expect(useGameinfoStore.getState().perfWiped).toBe(false);
+    expect(api.commitPerformancePlan).not.toHaveBeenCalled();
+    expect(api.saveSettings).not.toHaveBeenCalled();
+    await click('Apply changes');
+    expect(api.commitPerformancePlan).toHaveBeenCalledWith('reviewed-engine');
+    expect(api.recheck).toHaveBeenCalledOnce();
+    expect(api.saveSettings).toHaveBeenCalledWith(expect.objectContaining({ performanceConfigPresetId: 'sqooky-default' }));
   });
 
-  describe('picking a config', () => {
-    it('defaults to Clean FPS without polling a community update feed', async () => {
-      const clean = preset('grimoire-clean', 'Clean FPS', 'clean', 'Grimoire', { isDefault: true }, ['1.0']);
-      clean.versions[0].optIn = [];
-      api.listPerformancePresets.mockResolvedValue([clean, ...PRESETS.map((p) => ({ ...p, isDefault: false }))]);
-      await render();
-      expect((radio('clean') as HTMLInputElement).checked).toBe(true);
-      expect(api.checkPerformanceLatest).not.toHaveBeenCalled();
-      await click(powerSwitch());
-      expect(api.applyPerformanceConfig).toHaveBeenCalledWith('grimoire-clean', [], '1.0', false, null);
-      expect(api.checkPerformanceLatest).not.toHaveBeenCalled();
-    });
-
-    it('distinguishes a saved pin from a value written by the Shield', async () => {
-      status = applied('sqooky-default', '2.9', {
-        pinnedConvars: { thread_pool_option: { value: '4', enabled: true } },
-        policyWithheld: ['ConVars/thread_pool_option'],
-      });
-      await render();
-      expect(host.textContent).toContain('performance.overrides.held');
-    });
-
-    it('only saves the choice while it is off', async () => {
-      await render();
-      await click(radio('competitive'));
-      expect(saveSettings).toHaveBeenCalledWith(expect.objectContaining({ performanceConfigPresetId: 'optilock-fps' }));
-      expect(api.applyPerformanceConfig).not.toHaveBeenCalled();
-    });
-
-    it('applies straight away while it is on, and Undo puts the previous one back', async () => {
-      status = applied('sqooky-default', '2.8', { appliedOptIns: ['citadel_camera_fov'] });
-      const before = { performanceConfigVersions: { 'sqooky-default': '2.8' } } as Partial<AppSettings>;
-      await render(before);
-
-      await click(radio('competitive'));
-      expect(api.applyPerformanceConfig).toHaveBeenLastCalledWith('optilock-fps', CREATOR_DEFAULTS, '2.9', false, null);
-      expect((radio('competitive') as HTMLInputElement).checked).toBe(true);
-
-      const toast = useToastStore.getState().toasts.at(-1)!;
-      expect(toast.message).toBe('performance.switched');
-      expect(toast.actionLabel).toBe('common.actions.undo');
-
-      await act(async () => toast.onAction!());
-      await flush();
-      expect(api.undoLastPerformanceChange).toHaveBeenCalledOnce();
-      expect(api.applyPerformanceConfig).toHaveBeenCalledTimes(1);
-      expect(saveSettings).toHaveBeenLastCalledWith(before);
-    });
-
-    it('shows the config that is in the file, not a stale saved choice', async () => {
-      status = applied('boot-max-fps');
-      await render({ performanceConfigPresetId: 'sqooky-default' });
-      expect((radio('aggressive') as HTMLInputElement).checked).toBe(true);
-    });
+  it('uses the installed choice ahead of saved preferences and removes it on switch off', async () => {
+    api = mockPerformance({ performanceConfigPresetId: 'optilock-fps' });
+    api.getPerformanceConfigStatus.mockResolvedValue(applied('sqooky-default'));
+    await mountAt();
+    expect(master().checked).toBe(true);
+    expect(element('[data-selected]').dataset.preset).toBe('sqooky-default');
+    expect(element('[data-selected]').className).not.toContain('grayscale');
+    await click(master());
+    expect(api.removePerformanceConfig).toHaveBeenCalledOnce();
+    expect(api.recheck).toHaveBeenCalledOnce();
   });
 
-  describe('following the newest upstream version', () => {
-    it('starts on the bundled release even when the update check finds a newer one', async () => {
-      latest = { ...NO_LATEST, presetId: 'sqooky-default', version: 'abc1234', ref: 'v3.0' };
-      await render();
-      await click(powerSwitch());
-      expect(api.applyPerformanceConfig).toHaveBeenCalledWith('sqooky-default', CREATOR_DEFAULTS, '2.9', false, null);
+  it('keeps visual and display layers intact for smoother fights, with a separately selected CompLock recommendation', async () => {
+    await mountAt();
+    await click(element('[data-goal="smoother"]'));
+    expect(api.previewComplockInstall).not.toHaveBeenCalled();
+    await click(screen.getByRole('checkbox'));
+    await click('Review changes');
+    expect(api.previewComplockInstall).toHaveBeenCalledWith({
+      performance: expect.objectContaining({
+        presetId: 'grimoire-clean', safetyShield: true, optIns: [], allowDisplayOverrides: false, allowedKeys: [],
+        layers: expect.objectContaining({ 'shadows-fog': false, 'textures-memory': false, 'draw-distance': false }),
+      }),
+      selections: [{ componentId: 'soundcap' }],
     });
-
-    it('prefers the reviewed bundled release when upstream is identical to it', async () => {
-      latest = { ...NO_LATEST, presetId: 'sqooky-default', version: 'abc1234', matchesBundled: '2.9' };
-      await render();
-      await click(powerSwitch());
-      expect(api.applyPerformanceConfig).toHaveBeenCalledWith('sqooky-default', CREATOR_DEFAULTS, '2.9', false, null);
-    });
-
-    it('never overrides a deliberate rollback', async () => {
-      latest = { ...NO_LATEST, presetId: 'sqooky-default', version: 'abc1234' };
-      await render({ performanceConfigVersions: { 'sqooky-default': '2.8' } });
-      await click(powerSwitch());
-      expect(api.applyPerformanceConfig).toHaveBeenCalledWith('sqooky-default', CREATOR_DEFAULTS, '2.8', false, null);
-    });
-
-    it('stays on the bundle when tracking is off', async () => {
-      latest = { ...NO_LATEST, presetId: 'sqooky-default', version: 'abc1234' };
-      await render({ performanceTrackLatest: false });
-      await click(powerSwitch());
-      expect(api.applyPerformanceConfig).toHaveBeenCalledWith('sqooky-default', CREATOR_DEFAULTS, '2.9', false, null);
-    });
-
-    it('reviews the upstream release and commits only its plan id after acceptance', async () => {
-      status = applied('sqooky-default');
-      latest = { ...NO_LATEST, presetId: 'sqooky-default', version: 'abc1234' };
-      await render();
-      expect(host.textContent).toContain('performance.notice.update');
-      await click(button('performance.update'));
-      expect(api.getPerformanceUpstreamDiff).toHaveBeenCalledWith('sqooky-default', false);
-      expect(api.applyPerformanceConfig).not.toHaveBeenCalled();
-      expect(api.commitPerformancePlan).not.toHaveBeenCalled();
-      await click(button('performance.review.keep'));
-      expect(api.commitPerformancePlan).not.toHaveBeenCalled();
-      await click(button('performance.update'));
-      await click(button('performance.review.apply'));
-      expect(api.commitPerformancePlan).toHaveBeenCalledWith('reviewed-id');
-    });
-
-    it('identifies a revised release when the author reuses the version label', async () => {
-      status = applied('sqooky-default', '2.9', { appliedRelease: PRESETS[3].versions[0] });
-      latest = { ...NO_LATEST, presetId: 'sqooky-default', version: '2.9', commit: 'revised' };
-      await render();
-      await click(button('performance.update'));
-      expect(host.textContent).toContain('performance.review.revision');
-      expect(host.textContent).not.toContain('performance.review.summary');
-      expect(api.commitPerformancePlan).not.toHaveBeenCalled();
-    });
-
-    it('checks without writing when tracking is switched on', async () => {
-      status = applied('sqooky-default');
-      latest = { ...NO_LATEST, presetId: 'sqooky-default', version: 'abc1234' };
-      await render({ performanceTrackLatest: false });
-      await click(button('performance.advanced'));
-      const trackSwitch = [...host.querySelectorAll('label')]
-        .find((l) => l.textContent?.includes('performance.trackLatest.label'))
-        ?.querySelector('input');
-      await click(trackSwitch);
-      expect(saveSettings).toHaveBeenCalledWith(expect.objectContaining({ performanceTrackLatest: true }));
-      expect(api.checkPerformanceLatest).toHaveBeenCalledWith('sqooky-default', undefined);
-      expect(api.applyPerformanceConfig).not.toHaveBeenCalled();
-      expect(api.commitPerformancePlan).not.toHaveBeenCalled();
-    });
-
-    it('keeps the active tracked version during a gameplay toggle after a newer check', async () => {
-      status = applied('sqooky-default', 'abcdef01', {
-        appliedRelease: { ...PRESETS[3].versions[0], version: 'abcdef01', ref: 'abcdef01' },
-      });
-      latest = { ...NO_LATEST, presetId: 'sqooky-default', version: '23582523', ref: '23582523', date: '2026-12-14' };
-      await render();
-      await click(button('performance.advanced'));
-      expect(host.querySelector('select')?.value).toBe('abcdef01');
-      await click(host.querySelector('input[aria-label="citadel_boss_glow_disabled"]'));
-      expect(api.applyPerformanceConfig).toHaveBeenCalledWith('sqooky-default',
-        ['citadel_trooper_glow_disabled', 'citadel_camera_fov'], 'abcdef01', false, null);
-    });
+    expect(api.commitPerformancePlan).not.toHaveBeenCalled();
+    expect(api.commitComplockPlan).not.toHaveBeenCalled();
   });
 
-  describe('notices', () => {
-    it('shows nothing extra when the newest config is applied', async () => {
-      status = applied('sqooky-default');
-      await render();
-      expect(host.textContent).not.toContain('performance.notice.');
-    });
-
-    it('offers an update when a newer release exists', async () => {
-      status = applied('sqooky-default', '2.8');
-      await render();
-      expect(host.textContent).toContain('performance.notice.update');
-      await click(button('performance.update'));
-      expect(api.getPerformanceUpstreamDiff).toHaveBeenCalledWith('sqooky-default', true);
-      expect(api.applyPerformanceConfig).not.toHaveBeenCalled();
-      expect(api.commitPerformancePlan).not.toHaveBeenCalled();
-    });
-
-    it('does not nag about updates after a deliberate rollback', async () => {
-      status = applied('sqooky-default', '2.8');
-      await render({ performanceConfigVersions: { 'sqooky-default': '2.8' } });
-      expect(host.textContent).not.toContain('performance.notice.update');
-    });
-
-    it('explains unmarked live settings without suggesting a restore', async () => {
-      status = { ...NOT_APPLIED, state: 'unmanaged', unmanagedConvarsMatch: true };
-      await render();
-      expect(host.textContent).toContain('performance.notice.unmanaged');
-      expect(host.textContent).not.toContain('performance.notice.wiped');
-      expect(host.textContent).not.toContain('performance.restore');
-      expect(api.reapplyWipedPerformanceConfig).not.toHaveBeenCalled();
-    });
-
-    it('restores exactly what a game update removed', async () => {
-      status = { ...NOT_APPLIED, state: 'wiped', appliedPresetId: 'sqooky-default' };
-      await render();
-      expect(host.textContent).toContain('performance.notice.wiped');
-      await click(button('performance.restore'));
-      expect(api.reapplyWipedPerformanceConfig).toHaveBeenCalled();
-      expect(api.applyPerformanceConfig).not.toHaveBeenCalled();
-      expect(powerSwitch().checked).toBe(true);
-    });
-
-    it('lets the user forget a config they took out of the file themselves', async () => {
-      const ok: GameinfoStatus = { configured: true, reason: 'ok', message: '', missing: false, candidates: [] };
-      api.getGameinfoStatus = vi.fn(async () => ok);
-      useGameinfoStore.setState({ gameinfo: ok });
-      status = { ...NOT_APPLIED, state: 'wiped', appliedPresetId: 'sqooky-default' };
-      await render();
-      expect(host.textContent).toContain('performance.notice.removed');
-      expect(host.textContent).not.toContain('performance.notice.wiped');
-      expect(button('performance.restore')).toBeTruthy();
-      await click(button('common.actions.dismiss'));
-      expect(api.removePerformanceConfig).toHaveBeenCalled();
-      expect(host.textContent).not.toContain('performance.notice.removed');
-      expect(powerSwitch().checked).toBe(false);
-    });
-
-    it('offers the backup, and blocks switching on, when the game file is damaged', async () => {
-      status = { ...NOT_APPLIED, state: 'wiped', canRestoreBackup: true };
-      await render();
-      expect(host.textContent).toContain('performance.notice.damaged');
-      expect(powerSwitch().disabled).toBe(true);
-      await click(button('performance.restoreBackup'));
-      expect(api.restorePerformanceConfigBackup).toHaveBeenCalled();
-    });
-
-    it('mentions hand edits to the file', async () => {
-      status = applied('sqooky-default', '2.9', { handEdited: true });
-      await render();
-      expect(host.textContent).toContain('performance.notice.handEdited');
-    });
-
-    it('shows the error from the main process', async () => {
-      status = { ...NOT_APPLIED, state: 'error', message: 'gameinfo.gi not found.' };
-      await render();
-      expect(host.textContent).toContain('gameinfo.gi not found.');
-    });
+  it('stages a switch while active and explains changes, precedence, warnings and what stays intact', async () => {
+    api.getPerformanceConfigStatus.mockResolvedValue(applied('sqooky-default'));
+    await mountAt();
+    await preset('optilock-fps');
+    expect(api.commitPerformancePlan).not.toHaveBeenCalled();
+    await click('Review changes');
+    expect(screen.getByText(/Preserves your HUD, resolution/)).toBeTruthy();
+    await click(/^Changes/);
+    await click(/^CPU & engine/);
+    expect(screen.getByText('Engine/Threads')).toBeTruthy();
+    await click(/^Source conflicts/);
+    expect(screen.getByText('no-cloth wins with false.')).toBeTruthy();
+    expect(screen.getByText('Overrides sqooky-default (true).')).toBeTruthy();
+    expect(screen.getByText('Warnings and blockers')).toBeTruthy();
+    await click('Cancel');
+    expect(screen.getByText('Pending changes')).toBeTruthy();
+    expect(api.commitPerformancePlan).not.toHaveBeenCalled();
   });
 
-  describe('advanced', () => {
-    async function openAdvanced() {
-      await click(button('performance.advanced'));
-    }
-
-    it('stays collapsed until asked', async () => {
-      await render();
-      expect(host.textContent).not.toContain('performance.version.label');
-      await openAdvanced();
-      expect(host.textContent).toContain('performance.version.label');
-      expect(host.textContent).toContain('performance.trackLatest.label');
-    });
-
-    it('lists gameplay settings as a table with visibility open and camera closed', async () => {
-      await render();
-      await openAdvanced();
-      expect(host.textContent).toContain('citadel_trooper_glow_disabled');
-      expect(host.textContent).not.toContain('citadel_camera_fov');
-      await click(button('performance.optIn.group.camera'));
-      expect(host.textContent).toContain('citadel_camera_fov');
-    });
-
-    it('shows what the file really holds when it differs from the author', async () => {
-      status = applied('sqooky-default', '2.9', {
-        appliedOptIns: ['citadel_trooper_glow_disabled'],
-        managedConvarValues: { citadel_trooper_glow_disabled: '0', citadel_boss_glow_disabled: '1' },
-      });
-      await render({ performanceConfigOptIns: { 'sqooky-default': ['citadel_trooper_glow_disabled'] } });
-      await openAdvanced();
-      const row = (key: string) =>
-        host.querySelector(`input[aria-label="${key}"]`)?.closest('tr')?.textContent ?? '';
-      expect(row('citadel_trooper_glow_disabled')).toContain('0');
-      expect(row('citadel_trooper_glow_disabled')).toContain('performance.optIn.authorValue');
-      expect(row('citadel_boss_glow_disabled')).toContain('performance.optIn.stray');
-    });
-
-    it('writes a gameplay setting change straight away while on', async () => {
-      status = applied('sqooky-default');
-      await render();
-      await openAdvanced();
-      await click(host.querySelector('input[aria-label="citadel_boss_glow_disabled"]'));
-      const remaining = ['citadel_trooper_glow_disabled', 'citadel_camera_fov'];
-      expect(saveSettings).toHaveBeenCalledWith(
-        expect.objectContaining({ performanceConfigOptIns: { 'sqooky-default': remaining } })
-      );
-      expect(api.applyPerformanceConfig).toHaveBeenLastCalledWith('sqooky-default', remaining, '2.9', false, null);
-    });
-
-    it('writes a version change straight away while on, without following upstream', async () => {
-      status = applied('sqooky-default');
-      latest = { ...NO_LATEST, presetId: 'sqooky-default', version: 'abc1234' };
-      await render();
-      await openAdvanced();
-      const select = host.querySelector('select')!;
-      await act(async () => {
-        select.value = '2.8';
-        select.dispatchEvent(new Event('change', { bubbles: true }));
-      });
-      await flush();
-      expect(saveSettings).toHaveBeenCalledWith(
-        expect.objectContaining({ performanceConfigVersions: { 'sqooky-default': '2.8' } })
-      );
-      expect(api.applyPerformanceConfig).toHaveBeenLastCalledWith('sqooky-default', CREATOR_DEFAULTS, '2.8', false, null);
-    });
-
-    it('offers file tools only while a config is applied', async () => {
-      await render();
-      await openAdvanced();
-      expect(button('performance.editFile')).toBeUndefined();
-      await click(powerSwitch());
-      expect(button('performance.editFile')).toBeTruthy();
-    });
+  it('keeps hard limits locked and waits for the replacement preview when allowing one engine key', async () => {
+    const next = deferred<PerformancePlanPreview>();
+    api.previewPerformancePlan.mockResolvedValueOnce(plan()).mockReturnValueOnce(next.promise);
+    await mountAt();
+    await click(element('[data-goal="higher"]'));
+    await click('Review changes');
+    await click(/^Held back by Safety Shield/);
+    const dialog = within(screen.getByRole('dialog'));
+    expect(dialog.getAllByRole('checkbox')).toHaveLength(1);
+    await click(dialog.getByRole('checkbox', { name: 'Allow ConVars/r_queue' }));
+    expect(api.previewPerformancePlan).toHaveBeenLastCalledWith(expect.objectContaining({ allowedKeys: ['ConVars/r_queue'] }));
+    expect(button('Apply changes').disabled).toBe(true);
+    await act(async () => next.resolve(plan({ planId: 'exception-token', heldBack: plan().heldBack.slice(1) })));
+    await click('Apply changes');
+    expect(api.commitPerformancePlan).toHaveBeenCalledWith('exception-token');
+    expect(screen.queryByText('Pending changes')).toBeNull();
   });
 
-  describe('video.txt variants', () => {
-    const shadowsLabel = 'performance.video.variant.label';
+  it('inspects the shield and stages a per-key exception without writing', async () => {
+    api.getPerformanceConfigStatus.mockResolvedValue(applied('grimoire-clean', '2.9', { policyWithheld: ['ConVars/r_queue'] }));
+    await mountAt();
+    await click('Safety Shield on · 1 held back');
+    expect(screen.getByRole('dialog', { name: 'Safety Shield' })).toBeTruthy();
+    await click(screen.getByLabelText('Allow ConVars/r_queue'));
+    await click('Stage changes');
+    expect(screen.getByText('Pending changes')).toBeTruthy();
+    expect(api.commitPerformancePlan).not.toHaveBeenCalled();
+  });
 
-    it('offers no choice for a config with a single video.txt', async () => {
-      await render();
-      expect(host.textContent).not.toContain(shadowsLabel);
-    });
+  it('reviews a protected repair for existing risky settings and disables apply on coupled blockers', async () => {
+    api.getPerformanceConfigStatus.mockResolvedValue(applied('grimoire-clean', '2.9', {
+      needsSafetyReview: true, heldBackActiveCount: 3, policy: { safetyShield: false, allowedKeys: ['ConVars/r_queue'],
+        allowDisplayOverrides: true, layers: { 'textures-memory': true } },
+    }));
+    api.previewPerformancePlan.mockResolvedValue(plan({ blockers: ['clothConflict'] }));
+    await mountAt();
+    expect(screen.getByText(/3 risky or VRAM-limiting/)).toBeTruthy();
+    await click('Review & repair');
+    expect(api.previewPerformancePlan).toHaveBeenCalledWith(expect.objectContaining({
+      safetyShield: true, allowDisplayOverrides: false, allowedKeys: [], layers: {},
+    }));
+    expect(screen.getByRole('alert')).toBeTruthy();
+    expect(button('Apply changes').disabled).toBe(true);
+  });
 
-    it('offers the choice when the selected release ships both, defaulting to the first', async () => {
-      await render({ performanceConfigPresetId: ULTRA.id });
-      expect(host.textContent).toContain(shadowsLabel);
-      await click(powerSwitch());
-      expect(api.applyPerformanceConfig).toHaveBeenCalledWith(ULTRA.id, CREATOR_DEFAULTS, '2.9', false, 'noShadows');
-    });
+  it('leaves failed commits staged and never saves them as the new preference', async () => {
+    api.commitPerformancePlan.mockResolvedValue({ ...NOT_APPLIED, state: 'error', errorKey: 'stale' });
+    await mountAt();
+    await click(element('[data-goal="maximum"]'));
+    await click('Review changes');
+    await click('Apply changes');
+    expect(screen.getByText('Pending changes')).toBeTruthy();
+    expect(api.saveSettings).not.toHaveBeenCalled();
+  });
+});
 
-    it('hides the choice for a rolled-back release that ships one video.txt', async () => {
-      await render({ performanceConfigPresetId: ULTRA.id, performanceConfigVersions: { [ULTRA.id]: '2.8' } });
-      expect(host.textContent).not.toContain(shadowsLabel);
-    });
+describe('Community versions and Custom layers', () => {
+  it('requires explicit OptiLock display consent and stages the release-specific shadows choice', async () => {
+    await mountAt();
+    await tab('Community');
+    await preset('optilock-ultra-potato');
+    const consent = screen.getByRole<HTMLInputElement>('checkbox', { name: /Allow OptiLock/ });
+    expect(consent.checked).toBe(false);
+    expect(screen.getByText(/preserves resolution, monitor, refresh rate/)).toBeTruthy();
+    await click(consent);
+    await tab('On');
+    await click('Review changes');
+    expect(api.previewPerformancePlan).toHaveBeenLastCalledWith(expect.objectContaining({
+      allowDisplayOverrides: true, videoVariant: 'shadows',
+    }));
+    await click('Cancel');
+    fireEvent.change(screen.getByRole('combobox'), { target: { value: '2.8' } });
+    expect(screen.queryByRole('tab', { name: 'On' })).toBeNull();
+    expect(consent.checked).toBe(false);
+    await click('Review changes');
+    expect(api.previewPerformancePlan).toHaveBeenLastCalledWith(expect.objectContaining({ version: '2.8', allowDisplayOverrides: false }));
+    expect(api.commitPerformancePlan).not.toHaveBeenCalled();
+  });
 
-    it('saves the pick and writes it straight away while on', async () => {
-      status = applied(ULTRA.id);
-      await render();
-      await click(button('performance.video.variant.shadows'));
-      expect(saveSettings).toHaveBeenCalledWith(
-        expect.objectContaining({ performanceVideoVariants: { [ULTRA.id]: 'shadows' } })
-      );
-      expect(api.applyPerformanceConfig).toHaveBeenLastCalledWith(ULTRA.id, CREATOR_DEFAULTS, '2.9', false, 'shadows');
-    });
+  it('previews all eight layers and stages gameplay, pins and layer choices together', async () => {
+    api.getPerformanceConfigStatus.mockResolvedValue(applied('sqooky-default', '2.9', { managedConvarValues: {
+      citadel_trooper_glow_disabled: '0',
+    } }));
+    await mountAt();
+    await tab('Custom');
+    expect(document.querySelectorAll('[data-layer]')).toHaveLength(8);
+    const engine = within(element('[data-layer="cpu-engine"]'));
+    expect(engine.getByText('1 applied · 1 held back · 0 skipped')).toBeTruthy();
+    await click(engine.getByRole('switch'));
+    await click(screen.getByLabelText('citadel_trooper_glow_disabled'));
+    fireEvent.change(screen.getByPlaceholderText('r_shadows'), { target: { value: 'r_shadows' } });
+    fireEvent.change(screen.getByPlaceholderText('0'), { target: { value: '0' } });
+    await click('Pin value');
+    await click('Review changes');
+    expect(api.previewPerformancePlan).toHaveBeenLastCalledWith(expect.objectContaining({
+      version: '2.9', layers: { 'cpu-engine': false }, optIns: ['citadel_boss_glow_disabled', 'citadel_camera_fov'],
+      pinnedUpdates: { r_shadows: { value: '0', enabled: true } },
+    }));
+    expect(api.commitPerformancePlan).not.toHaveBeenCalled();
+    await click('Cancel');
+    await click('Launch without performance changes');
+    expect(api.launchWithoutPerformance).toHaveBeenCalledOnce();
+  });
 
-    it('only saves the pick while off', async () => {
-      await render({ performanceConfigPresetId: ULTRA.id });
-      await click(button('performance.video.variant.shadows'));
-      expect(saveSettings).toHaveBeenCalledWith(
-        expect.objectContaining({ performanceVideoVariants: { [ULTRA.id]: 'shadows' } })
-      );
-      expect(api.applyPerformanceConfig).not.toHaveBeenCalled();
-    });
+  it('distinguishes held pins and file tools while active', async () => {
+    api.getPerformanceConfigStatus.mockResolvedValue(applied('sqooky-default', '2.9', {
+      pinnedConvars: { r_queue: { value: '0', enabled: true } }, handEdited: true,
+    }));
+    await mountAt();
+    expect(screen.getByText(/Includes changes you made/)).toBeTruthy();
+    await tab('Custom');
+    expect(screen.getByText('Saved, held back by safety checks')).toBeTruthy();
+    expect(button('Edit the file by hand')).toBeTruthy();
+  });
+
+  it('checks on request, offers to keep the current release, and commits only the reviewed upstream token', async () => {
+    api.getPerformanceConfigStatus.mockResolvedValue(applied('sqooky-default'));
+    api.checkPerformanceLatest.mockResolvedValue(remote);
+    await mountAt();
+    expect(api.checkPerformanceLatest).not.toHaveBeenCalled();
+    await click('Check for updates');
+    expect(api.checkPerformanceLatest).toHaveBeenCalledWith('sqooky-default', true);
+    await click('Review update');
+    expect(api.getPerformanceUpstreamDiff).toHaveBeenCalledWith('sqooky-default', false, undefined);
+    expect(screen.getByText(/5 added, 2 changed, 1 removed/)).toBeTruthy();
+    expect(screen.getByText('New or changed settings held back')).toBeTruthy();
+    await click('Keep current');
+    expect(api.commitPerformancePlan).not.toHaveBeenCalled();
+    await click('Review update');
+    await click('Apply protected');
+    expect(api.commitPerformancePlan).toHaveBeenCalledWith('reviewed-upstream');
+  });
+
+  it('keeps drafts intact when a player explicitly checks a newly selected community preset', async () => {
+    api.checkPerformanceLatest.mockResolvedValue(remote);
+    await mountAt();
+    await tab('Community');
+    await preset('sqooky-default');
+    await tab('Custom');
+    await click(within(element('[data-layer="audio"]')).getByRole('switch'));
+    await tab('Community');
+    await click('Check for updates');
+    await click('Review update');
+    expect(api.getPerformanceUpstreamDiff).toHaveBeenCalledWith('sqooky-default', false, expect.objectContaining({
+      presetId: 'sqooky-default', layers: { audio: false }, replaceLayers: true,
+    }));
+    await click('Keep current');
+    expect(screen.getByText('Pending changes')).toBeTruthy();
+    expect(api.commitPerformancePlan).not.toHaveBeenCalled();
+    await tab('CompLock');
+    await click(screen.getByRole('checkbox', { name: 'Select No Cloth' }));
+    expect(button('Review update').disabled).toBe(true);
+    expect(screen.getByText(/Apply or discard your module changes/)).toBeTruthy();
+  });
+
+  it('recognizes an author revision under the same label and does not upgrade during a gameplay change', async () => {
+    const release = PRESETS.find(p => p.id === 'sqooky-default')!.versions[0];
+    api.getPerformanceConfigStatus.mockResolvedValue(applied('sqooky-default', '2.9', { appliedRelease: release }));
+    api.getPerformanceLatestInfo.mockResolvedValue({ ...remote, version: '2.9' });
+    await mountAt();
+    expect(button('Review update')).toBeTruthy();
+    await tab('Custom');
+    await click(screen.getByLabelText('citadel_trooper_glow_disabled'));
+    expect(api.previewPerformancePlan).toHaveBeenLastCalledWith(expect.objectContaining({ version: '2.9' }));
+    expect(api.commitPerformancePlan).not.toHaveBeenCalled();
+  });
+
+  it('respects a deliberate rollback and disabled tracking without hiding manual checks', async () => {
+    api = mockPerformance({ performanceConfigVersions: { 'sqooky-default': '2.8' }, performanceTrackLatest: false });
+    api.getPerformanceConfigStatus.mockResolvedValue(applied('sqooky-default', '2.8'));
+    await mountAt();
+    expect(api.getPerformanceLatestInfo).not.toHaveBeenCalled();
+    expect(screen.queryByText('Review update')).toBeNull();
+    expect(button('Check for updates')).toBeTruthy();
+  });
+});
+
+describe('Recovery and history', () => {
+  it('acknowledges only the working approval and keeps one-click undo available', async () => {
+    api.getPerformanceConfigStatus.mockResolvedValue(applied('grimoire-clean', '2.9', { approvedDigest: 'active-digest' }));
+    api.getPerformanceHistory.mockResolvedValue([entry()]);
+    const view = await mountAt();
+    await click('Keep');
+    expect(screen.queryByText('How did your last session feel?')).toBeNull();
+    view.unmount();
+    await mountAt();
+    expect(screen.queryByText('How did your last session feel?')).toBeNull();
+    await click('Undo');
+    expect(api.undoLastPerformanceChange).toHaveBeenCalledOnce();
+  });
+
+  it('offers dated restores, working setup and the CompLock snapshot when retained', async () => {
+    api.getPerformanceHistory.mockResolvedValue([entry(), entry({ id: 'older', createdAt: '2026-10-01T13:00:00Z' })]);
+    api.getComplockSetup.mockResolvedValue(setup({ canRollback: true }));
+    await mountAt('/settings/performance?tab=history');
+    expect(document.querySelectorAll('[data-history-entry]')).toHaveLength(2);
+    expect(element('[data-history-entry="older"] code').textContent).toBe('abc123');
+    await click(/Restore Clean FPS from/);
+    expect(api.restorePerformanceHistoryEntry).toHaveBeenCalledWith('older');
+    await click('Restore last working setup');
+    expect(api.restoreLastWorkingPerformanceSetup).toHaveBeenCalledOnce();
+    await click('Roll back last CompLock update');
+    expect(api.rollbackComplockUpdate).toHaveBeenCalledOnce();
+  });
+
+  it('runs Patch Guard manually, including a deferred check, and changes only the selected policy', async () => {
+    api.runPatchGuard.mockResolvedValue({ policy: 'strict', deferred: 'game-running', build: setup().build, findings: [] });
+    await mountAt();
+    await tab('History');
+    await tab('Strict');
+    expect(api.setPatchGuardPolicy).toHaveBeenCalledWith('strict');
+    expect(api.runPatchGuard).not.toHaveBeenCalled();
+    await click('Run Patch Guard check');
+    expect(api.runPatchGuard).toHaveBeenCalledOnce();
+    expect(screen.getByRole('status').textContent).toMatch(/Deadlock/);
+    expect(useAppStore.getState().loadMods).not.toHaveBeenCalled();
+  });
+
+  it('explains unmarked settings without suggesting a restore', async () => {
+    api.getPerformanceConfigStatus.mockResolvedValue({ ...NOT_APPLIED, state: 'unmanaged', unmanagedConvarsMatch: true });
+    await mountAt();
+    expect(screen.getByText(/Grimoire no longer manages them/)).toBeTruthy();
+    expect(screen.queryByText('Restore')).toBeNull();
+  });
+
+  it('restores the wiped file through recovery without muting the notice', async () => {
+    api.getPerformanceConfigStatus.mockResolvedValue({ ...NOT_APPLIED, state: 'wiped' });
+    await mountAt();
+    expect(element('[data-attention="wiped"]').className).not.toContain('opacity-60');
+    await click('Restore');
+    expect(api.reapplyWipedPerformanceConfig).toHaveBeenCalledOnce();
+  });
+
+  it('offers dismissal if the user removed a config while mod paths still work', async () => {
+    api.getPerformanceConfigStatus.mockResolvedValue({ ...NOT_APPLIED, state: 'wiped' });
+    useGameinfoStore.setState({ gameinfo: { configured: true } as GameinfoStatus });
+    await mountAt();
+    await click('Dismiss');
+    expect(api.removePerformanceConfig).toHaveBeenCalledOnce();
+  });
+
+  it('leaves the backup accessible and blocks enabling over damage', async () => {
+    api.getPerformanceConfigStatus.mockResolvedValue({ ...NOT_APPLIED, state: 'error', canRestoreBackup: true });
+    await mountAt();
+    expect(master().disabled).toBe(true);
+    await click('Restore backup');
+    expect(api.restorePerformanceConfigBackup).toHaveBeenCalledOnce();
   });
 });

@@ -131,6 +131,7 @@ export function resolvePerformancePlan(input: PerformancePlanInput): Performance
     }
 
     const effectiveSectionOps: PerformanceOperation[] = [];
+    const operationLayers: Record<string, PerformanceLayer> = {};
     const effectiveConvars: Array<[string, string]> = [];
     const effectiveVideo: Array<[string, string]> = [];
     if (input.safetyShield === false) warnings.add('shieldOff');
@@ -138,6 +139,7 @@ export function resolvePerformancePlan(input: PerformancePlanInput): Performance
         const id = operationId(op);
         const layer = performanceLayer(op);
         const totals = summary(layer);
+        operationLayers[id] = layer;
         const edit = overrides.get(index);
         const convar = index.startsWith('convars/') && op.path.length === 1;
         const video = index.startsWith('video.txt/') && op.path.length === 1;
@@ -187,7 +189,11 @@ export function resolvePerformancePlan(input: PerformancePlanInput): Performance
         totals.applied++;
     }
     const sourceDigest = performanceDigest(input.sources);
-    const preview = {
+    const preview: Omit<PerformancePlanPreview, 'planId'> = {
+        operationLayers, allowDisplayOverrides: input.allowDisplayOverrides === true,
+        blockers: input.sources.some(s => s.kind === 'complock' && s.id === 'complock-cloth') &&
+            !effectiveConvars.some(([key, value]) => key.toLowerCase() === 'cloth_update' && normalizeConvarValue(value) === '0')
+            ? ['clothConflict'] : [],
         presetId: base.id, version: base.version, revision: base.revision, sourceDigest,
         effectiveSectionOps, effectiveConvars, effectiveVideo, heldBack, skipped, layerSummaries,
         warnings: [...warnings], conflicts, sourceSummary,

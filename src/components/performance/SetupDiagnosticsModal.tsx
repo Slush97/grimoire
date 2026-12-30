@@ -1,0 +1,71 @@
+import { useEffect, useState } from 'react';
+import { useTranslation } from 'react-i18next';
+import { diagnosePerformanceSetup } from '../../lib/api';
+import type { PerformanceDiagnostic } from '../../types/performance';
+import { Button } from '../common/ui';
+import { Disclosure, PerformanceDialog } from './PerformanceUI';
+
+export default function SetupDiagnosticsModal({ onReview, onClose }: {
+  onReview: (item: PerformanceDiagnostic) => void;
+  onClose: () => void;
+}) {
+  const { t } = useTranslation();
+  const [items, setItems] = useState<PerformanceDiagnostic[]>();
+  const [error, setError] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+  useEffect(() => {
+    let stale = false;
+    void diagnosePerformanceSetup().then(result => {
+      if (!stale) setItems(result);
+    }).catch(() => { if (!stale) setError(true); });
+    return () => { stale = true; };
+  }, [attempt]);
+  return (
+    <PerformanceDialog name="diagnostics" title={t('performance.hub.diagnose')} onClose={onClose}>
+      <p className="text-xs">{t('performance.check.description')}</p>
+      {error ? (
+        <div className="flex items-center justify-between gap-3">
+          <p role="alert" className="text-state-danger">{t('performance.check.failed')}</p>
+          <Button size="sm" variant="secondary" onClick={() => { setError(false); setAttempt(attempt + 1); }}>
+            {t('common.actions.retry')}
+          </Button>
+        </div>
+      ) : !items ? <p role="status">{t('performance.check.checking')}</p> :
+        items.length === 0 ? <p role="status" className="text-text-primary">{t('performance.check.clear')}</p> : (
+          <ul className="divide-y divide-border">
+            {items.map((item, i) => (
+              <li key={i} className="flex flex-wrap items-center justify-between gap-3 py-3">
+                <div className="min-w-0 flex-1 basis-72 space-y-2">
+                  <p className="text-text-primary">
+                    {item.severity === 'warning' && <span className="mr-2 text-xs text-state-warning">{t('performance.check.warning')}</span>}
+                    {t(item.reasonKey)}
+                  </p>
+                  {item.componentId && <p className="text-xs">{t('performance.check.component', { id: item.componentId })}</p>}
+                  <ul className="space-y-1 break-all text-xs">
+                    {item.evidence.map(({ source, key, value }, index) => (
+                      <li key={index} className="flex flex-wrap gap-x-2">
+                        {source === 'mods' || source === 'launchOptions'
+                          ? <span>{t(`performance.check.${source}`)}</span> : <code className="font-mono">{source}</code>}
+                        {key && <code className="font-mono">{key}</code>}
+                        {value != null && <span className="tabular-nums">{value}</span>}
+                      </li>
+                    ))}
+                  </ul>
+                  {item.action === 'review-frame-cap' && (
+                    <Disclosure title={t('performance.check.review-frame-cap')}>
+                      {[...new Set(item.evidence.map(e => e.source))].map(source => (
+                        <p key={source}>{t(`performance.check.caps.${source.split('.')[0]}`)}</p>
+                      ))}
+                    </Disclosure>
+                  )}
+                </div>
+                {item.action && item.action !== 'review-frame-cap' && <Button size="sm" variant="ghost" onClick={() => onReview(item)}>
+                  {t(`performance.check.${item.action}`)}
+                </Button>}
+              </li>
+            ))}
+          </ul>
+        )}
+    </PerformanceDialog>
+  );
+}

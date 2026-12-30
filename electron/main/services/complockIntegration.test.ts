@@ -7,7 +7,8 @@ import { crc32 } from 'zlib';
 import { bars, fixtureFeed, layout, model, original, signedFixture, sound, vpk } from './__fixtures__/complock';
 import { byteDigest } from './complockCatalog';
 import {
-    adoptComplockInstall, cancelComplockPlan, commitComplockPlan, importComplockPackZip, pinComplockRevision,
+    adoptComplockInstall, cancelComplockPlan, chooseComplockHud, commitComplockPlan, complockPlanComponents,
+    importComplockPackZip, pinComplockRevision,
     previewComplockInstall, resolveHudOwnership, rollbackComplockUpdate, setComplockEnabled,
 } from './complockInstall';
 import { getComplockSetup } from './complockLibrary';
@@ -118,6 +119,85 @@ afterEach(() => {
 });
 
 describe('CompLock mixed library transactions', () => {
+    it('reviews a guided preset and modules as one transaction, including staged disables', async () => {
+        await install('cloth');
+        const before = read();
+        const request = {
+            selections: select('soundcap'), disable: ['cloth'],
+            performance: { presetId: 'grimoire-clean', layers: { 'draw-distance': false }, replaceLayers: true,
+                safetyShield: true, allowDisplayOverrides: false, optIns: [] },
+        };
+        const preview = await previewComplockInstall(h.root, fixture.client, request);
+        expect(complockPlanComponents(preview.id)).toEqual(['cloth', 'soundcap']);
+        expect(preview.performance?.presetId).toBe('grimoire-clean');
+        expect(preview.performance?.layerSummaries.find(layer => layer.layer === 'draw-distance')?.enabled).toBe(false);
+        expect(await component('cloth')).toMatchObject({ enabled: true });
+        expect(read()).toBe(before);
+        await expect(commitComplockPlan(h.root, preview.id, [], index => {
+            if (index === 2) throw new Error('interrupted');
+        })).rejects.toThrow('interrupted');
+        expect(read()).toBe(before);
+        expect(await component('cloth')).toMatchObject({ enabled: true });
+        expect(await component('soundcap')).toBeUndefined();
+        await commit(await previewComplockInstall(h.root, fixture.client, request));
+        expect(await component('cloth')).toMatchObject({ enabled: false, wantedEnabled: false });
+        expect(await component('soundcap')).toMatchObject({ enabled: true });
+        expect(approvedPerformanceSetup(h.root).presetId).toBe('grimoire-clean');
+        const disableOnly = await previewComplockInstall(h.root, fixture.client, { selections: [], disable: ['soundcap'] });
+        await commit(disableOnly);
+        expect(await component('soundcap')).toMatchObject({ enabled: false });
+        expect(approvedPerformanceSetup(h.root).presetId).toBe('grimoire-clean');
+    });
+
+    it('keeps the engine conflict visible in the preview and refuses an invalid No Cloth commit', async () => {
+        const preview = await previewComplockInstall(h.root, fixture.client, {
+            selections: select('cloth'),
+            performance: { presetId: 'grimoire-clean', pinnedUpdates: { cloth_update: { value: 'true' } } },
+        });
+        expect(preview.performance?.blockers).toEqual(['clothConflict']);
+        await expect(commitComplockPlan(h.root, preview.id)).rejects.toThrow('COMPLOCK_CLOTH_CONFLICT');
+        cancelComplockPlan(preview.id);
+        expect(read()).toBe(stockText);
+        expect(await mods()).toHaveLength(0);
+    });
+
+    it('adopts only standalone matches, retaining the existing file, mount and digest', async () => {
+        const bytes = fixture.state.feed.vpks['soundcap.vpk'];
+        putMod('pak14_dir.vpk', bytes, 'Sound cap');
+        putMod('pak12_dir.vpk', vpk({ 'models/random.vmdl_c': 'unrelated' }), 'Other');
+        const preview = await adoptComplockInstall(h.root, fixture.client);
+        expect(preview.changes).toEqual([{ componentId: 'soundcap', action: 'adopt' }]);
+        expect(await component('soundcap')).toMatchObject({ detected: 'published' });
+        await commit(preview);
+        expect((await component('soundcap')).detected).toBeUndefined();
+        expect(await component('soundcap')).toMatchObject({ enabled: true, priority: 14, installedByteSha256: byteDigest(bytes) });
+        expect(readFileSync(join(addons, 'pak14_dir.vpk'))).toEqual(bytes);
+        expect(getModMetadata('pak12_dir.vpk')?.complock).toBeUndefined();
+        await expect(adoptComplockInstall(h.root, fixture.client)).rejects.toThrow('COMPLOCK_INVALID_EXTERNAL');
+    });
+
+    it('retains pack selections through the HUD decision and invalidates the original review', async () => {
+        putMod('pak02_dir.vpk', vpk({ [layout]: '<root>QOL</root>' }), 'QOL Lock');
+        const archive = new AdmZip();
+        const link = 'https://deadlockconfig.com/?pack=hud:hidden,soundcap#build';
+        archive.addFile('game/citadel/addons/mods.txt', Buffer.from('This pack in the Pack Builder: ' + link));
+        archive.addFile('game/citadel/addons/pak01_dir.vpk', fixture.state.feed.vpks['hud_hidden.vpk']);
+        archive.addFile('game/citadel/addons/pak03_dir.vpk', fixture.state.feed.vpks['soundcap.vpk']);
+        const zip = join(dir, 'choice.zip');
+        archive.writeZip(zip);
+        const first = await importComplockPackZip(h.root, fixture.client, zip);
+        expect(first.blockers).toContain('COMPLOCK_HUD_CHOICE');
+        const next = await chooseComplockHud(h.root, first.id, 'switch-to-complock');
+        expect(next.id).not.toBe(first.id);
+        expect(next.builderLink).toBe(link);
+        expect(next.selections).toEqual(first.selections);
+        await expect(commitComplockPlan(h.root, first.id)).rejects.toThrow('COMPLOCK_STALE');
+        await commit(next);
+        expect(await component('hud')).toMatchObject({ enabled: true, variantId: 'hidden' });
+        expect(await component('soundcap')).toMatchObject({ enabled: true });
+        expect((await setup()).canRestoreHud).toBe(true);
+    });
+
     it('keeps build, client, state flags, directory CRC, size and targeted SHA separate', () => {
         expect(readGameBuild(h.root)).toEqual({ buildId: '100000', lastUpdated: 18000123, stateFlags: 4,
             updating: false, clientVersion: '2222' });

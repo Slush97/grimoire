@@ -62,6 +62,25 @@ afterEach(() => {
 });
 
 describe('CompLock IPC boundary', () => {
+    it('supports joint reviews and cached counts without accepting arbitrary engine operations', async () => {
+        const request = { selections: [{ componentId: 'soundcap' }], performance: {
+            presetId: 'grimoire-clean', layers: { audio: false }, replaceLayers: true, safetyShield: true,
+        } };
+        await expect(invoke('preview-complock-install', { ...request, performance: { additionalSources: [] } })).rejects.toThrow();
+        await expect(invoke('get-performance-upstream-diff', 'sqooky-default', false, { operations: [] })).rejects.toThrow();
+        const preview = await invoke('preview-complock-install', request) as CompLockPreview;
+        expect(preview.performance?.presetId).toBe('grimoire-clean');
+        await invoke('commit-complock-plan', preview.id);
+        expect(h.updates).toHaveBeenCalledWith(['soundcap']);
+        const before = h.feed!.state.requests.length;
+        const setup = await invoke('get-complock-setup') as CompLockSetup;
+        expect(setup.cachedUpdates).toMatchObject([{ componentId: 'soundcap', state: 'current' }]);
+        expect(h.feed!.state.requests.length).toBe(before);
+        const disable = await invoke('preview-complock-install', { selections: [], disable: ['soundcap'] }) as CompLockPreview;
+        expect(disable.changes).toEqual([{ componentId: 'soundcap', action: 'disable' }]);
+        await invoke('cancel-complock-plan', disable.id);
+    });
+
     it('never passes the signed engine template, accepts only choices, and binds approvals to previews', async () => {
         const catalog = await invoke('get-complock-catalog', { url: 'https://example.invalid' });
         expect(catalog).not.toHaveProperty('engineTemplate');

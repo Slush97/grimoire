@@ -1,0 +1,104 @@
+import { useState } from 'react';
+import { useTranslation } from 'react-i18next';
+import { openPerformanceConfigFile } from '../../lib/api';
+import { useAppStore } from '../../stores/appStore';
+import type { PerformanceConfigStatus, PerformanceLayer, PerformancePresetVersion } from '../../types/electron';
+import { Button, Toggle } from '../common/ui';
+import GameplayOptIns from './GameplayOptIns';
+import ConvarOverrides from './ConvarOverrides';
+import EditorPickerModal from './EditorPickerModal';
+import { editedPins, type EngineChoice } from './performanceDraft';
+import { panel, stagedTone } from './performanceStyles';
+import { usePlanPreview } from './usePlanPreview';
+
+interface Props {
+  choice: EngineChoice;
+  status: PerformanceConfigStatus;
+  release: PerformancePresetVersion;
+  disabled: boolean;
+  onChange: (choice: EngineChoice) => void;
+  onLaunch: () => void;
+}
+
+export default function CustomLayers({ choice, status, release, disabled, onChange, onLaunch }: Props) {
+  const { t } = useTranslation();
+  const [picker, setPicker] = useState(false);
+  const [openError, setOpenError] = useState(false);
+  const settings = useAppStore(state => state.settings);
+  const saveSettings = useAppStore(state => state.saveSettings);
+  const { plan, busy, error } = usePlanPreview(choice);
+  const active = status.state === 'applied' && status.appliedPresetId === choice.presetId;
+  const applied = status.state === 'applied' && status.appliedPresetId !== 'complock-only';
+  const controls = `${panel} ${stagedTone(applied)}`;
+  const editLayer = (layer: PerformanceLayer, on: boolean) => {
+    const layers = { ...choice.layers };
+    // Enabling normal texture settings does not opt in to every memory cut.
+    if (on) delete layers[layer];
+    else layers[layer] = false;
+    onChange({ ...choice, layers });
+  };
+  const openFile = async (path?: string | null) => {
+    setPicker(false);
+    setOpenError(false);
+    try {
+      if (path !== undefined && settings) await saveSettings({ ...settings, externalEditorPath: path });
+      await openPerformanceConfigFile();
+    } catch { setOpenError(true); }
+  };
+
+  return (
+    <div className="space-y-4">
+      <div className={`${controls} px-4`} data-state={applied ? 'active' : 'inactive'} aria-busy={busy}>
+        {busy && !plan && <p className="py-3 text-sm text-text-secondary" role="status">{t('performance.plan.loading')}</p>}
+        {error && <p role="alert" className="py-3 text-sm text-state-danger">{t(error)}</p>}
+        <div className="divide-y divide-border">
+          {plan?.layerSummaries.map(item => (
+            <div key={item.layer} className="flex flex-wrap items-center justify-between gap-2 py-3" data-layer={item.layer}>
+              <Toggle checked={choice.layers?.[item.layer] !== false} label={t(`performance.layers.${item.layer}`)}
+                onChange={on => editLayer(item.layer, on)} disabled={disabled} />
+              <span className="text-xs text-text-secondary tabular-nums">
+                {busy ? t('performance.plan.loading') : t('performance.layers.counts', { ...item })}
+              </span>
+            </div>
+          ))}
+        </div>
+      </div>
+      {release.optIn.length > 0 && (
+        <div className={`${controls} p-4`}>
+          <GameplayOptIns controls={release.optIn} selected={choice.optIns} disabled={disabled}
+            fileValues={active ? status.managedConvarValues : undefined}
+            savedValues={active ? status.savedConvarValues : undefined}
+            onChange={optIns => onChange({ ...choice, optIns })} />
+        </div>
+      )}
+      <div className={controls}>
+        <ConvarOverrides overrides={editedPins(status.pinnedConvars, choice)} disabled={disabled}
+          fileValues={active ? status.managedConvarValues : undefined}
+          policyWithheld={plan?.heldBack.map(item => item.id) ?? status.policyWithheld}
+          onChange={(key, change) => onChange({ ...choice,
+            pinnedUpdates: { ...choice.pinnedUpdates, [key]: { ...choice.pinnedUpdates?.[key], ...change } },
+          })} />
+      </div>
+      <div className="flex flex-wrap gap-2">
+        <Button size="sm" variant="secondary" onClick={onLaunch} disabled={disabled}>{t('performance.hub.launch')}</Button>
+        {status.state === 'applied' && <>
+          <Button size="sm" variant="ghost" disabled={disabled}
+            onClick={() => settings?.externalEditorPath === undefined ? setPicker(true) : void openFile()}>
+            {t('performance.editFile')}
+          </Button>
+          {settings?.externalEditorPath !== undefined && (
+            <Button size="sm" variant="ghost" disabled={disabled} onClick={() => setPicker(true)}>
+              {t('performance.changeEditor')}
+            </Button>
+          )}
+          {active && !!status.overrideCount && <Button size="sm" variant="ghost" disabled={disabled || choice.resetOverrides}
+            onClick={() => onChange({ ...choice, resetOverrides: true })}>
+            {t('performance.resetOverrides', { count: status.overrideCount })}
+          </Button>}
+        </>}
+      </div>
+      {openError && <p role="alert" className="text-xs text-state-danger">{t('performance.error.editor')}</p>}
+      {picker && <EditorPickerModal onClose={() => setPicker(false)} onChoose={path => void openFile(path)} />}
+    </div>
+  );
+}

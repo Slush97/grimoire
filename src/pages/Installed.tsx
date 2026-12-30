@@ -48,6 +48,9 @@ import { useNavigate, useLocation, type NavigateFunction } from 'react-router-do
 import { showToast } from '../stores/toastStore';
 import { useAppStore, type BrowseArtistRef } from '../stores/appStore';
 import { useModUpdatesStore } from '../stores/modUpdatesStore';
+import { componentUpdate, useComplockStore } from '../stores/complockStore';
+import ComplockCollection from '../components/installed/ComplockCollection';
+import { collectComplockEntries, isComplockEntry } from '../components/installed/complockEntries';
 import { useModUpdateCheckStore } from '../stores/modUpdateCheckStore';
 import { useCategoryStore } from '../stores/categoryStore';
 import { categoryModelForSection } from '../lib/categoryPaths';
@@ -188,7 +191,7 @@ import type { ImprintModalState } from '../components/installed/imprint/ImprintM
 import { InstalledSkeleton } from '../components/installed/InstalledSkeleton';
 import { type ModEntry, type EntrySwapTarget, isEntryEnabled, isEntryPriority, clampPriorityBandIndex, spliceDraggedGroupOrder, entryName, entryPrimaryMod, entryDetailsAnchor, entryIsLocal, entryRemoval, entryHeroNames, entryTags, flattenEntries, entryRepresentativeId, entryDisabledPreferenceKey } from '../lib/modEntries';
 
-const installedToolbarIconClass = 'inline-flex h-[38px] w-[38px] shrink-0 cursor-pointer items-center justify-center rounded-lg border border-border bg-bg-secondary text-text-primary transition-colors hover:bg-bg-tertiary focus:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-50';
+const installedToolbarIconClass = 'inline-flex h-[38px] w-[38px] shrink-0 cursor-pointer items-center justify-center rounded-sm border border-border bg-bg-secondary text-text-primary transition-colors hover:bg-bg-tertiary focus:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-50';
 
 const UNKNOWN_FIND_QUEUE_CONCURRENCY = 1;
 const UNKNOWN_FIND_QUEUE_PAUSE_MS = 35;
@@ -1037,7 +1040,7 @@ const InstalledPage = memo(function InstalledPage({ viewport, viewportRef, toolb
   }, [mergedContentsMod, visibleMods]);
   // Pending unmerge confirmation. Non-null means the confirm dialog is open.
   const [unmergeTarget, setUnmergeTarget] = useState<Mod | null>(null);
-  // Result of the most recent unmerge — surfaced when sources were missing on
+  // Result of the most recent unmerge, surfaced when sources were missing on
   // disk so the user can recover via the share code.
   const [unmergeResult, setUnmergeResult] = useState<{ mod: Mod; result: UnmergeModResult; copied: boolean } | null>(null);
   // Brief inline confirmation when the share code is copied. Cleared on a
@@ -1227,6 +1230,7 @@ const InstalledPage = memo(function InstalledPage({ viewport, viewportRef, toolb
   const updatableMergeSources = useModUpdateCheckStore(state => state.updatableMergeSources);
   const updatingModIds = useModUpdatesStore(state => state.state.updatingModIds);
   const submittingModIds = useModUpdatesStore(state => state.submittingModIds);
+  const moduleUpdates = useComplockStore(state => state.updates);
   const categoryModelStamp = useMemo(() => [...new Set([
     'ModCategory', ...visibleMods.map(mod => categoryModelForSection(mod.sourceSection)),
   ])].sort().join(','), [visibleMods]);
@@ -1248,8 +1252,9 @@ const InstalledPage = memo(function InstalledPage({ viewport, viewportRef, toolb
     [updatesAvailable, unavailableUpdateIds],
   );
   const updateModCount = useMemo(
-    () => groupModUpdates(visibleMods, menuUpdateIds).length,
-    [visibleMods, menuUpdateIds],
+    () => groupModUpdates(visibleMods.filter(mod => !mod.complock), menuUpdateIds).length +
+      visibleMods.filter(mod => componentUpdate(mod.complock, moduleUpdates)?.state === 'available').length,
+    [visibleMods, menuUpdateIds, moduleUpdates],
   );
 
   const detailsInstalledMods = useMemo(
@@ -2326,7 +2331,7 @@ const InstalledPage = memo(function InstalledPage({ viewport, viewportRef, toolb
   /**
    * Reorder a variant relative to one of its picker-siblings. Used by both
    * the chevron up/down buttons and the picker's drag-and-drop. Returns
-   * early when the neighbor lives in a different section — cross-section
+   * early when the neighbor lives in a different section. Cross-section
    * moves would silently flip a variant's on/off status, which the picker
    * UI explicitly blocks.
    *
@@ -2913,7 +2918,7 @@ const InstalledPage = memo(function InstalledPage({ viewport, viewportRef, toolb
   const sortActive = sortMode !== 'priority';
   const viewIsReorderable = !listsView && !searchNeedle && !filtersActive && !sortActive;
   const disabledAlphabetical = disabledSortMode === 'name';
-  const { visibleEnabled, visibleDisabled } = useMemo(() => {
+  const filteredEntries = useMemo(() => {
     const unfiltered = !searchNeedle && !sourceActive && !removedOnly && !heroActive && tagFilter.length === 0 && excludedTagFilter.length === 0 && listFilter.length === 0;
     if (unfiltered) {
       return getCachedUnfilteredVisibleEntries({
@@ -2942,7 +2947,7 @@ const InstalledPage = memo(function InstalledPage({ viewport, viewportRef, toolb
       const meta = entryFacetMeta.get(entry.key);
       if (searchNeedle) {
         const hay = meta?.searchTextLower ?? entryName(entry).toLowerCase();
-        if (!hay.includes(searchNeedle)) return false;
+        if (!hay.includes(searchNeedle) && !(isComplockEntry(entry) && ('complock ' + hay).includes(searchNeedle))) return false;
       }
       if (sourceFilterActive || (!allowLocal && !allowGb)) {
         if (!matchesInstalledSourceFilter(entry, sourceSel)) return false;
@@ -2988,7 +2993,10 @@ const InstalledPage = memo(function InstalledPage({ viewport, viewportRef, toolb
       : [];
     return { visibleEnabled, visibleDisabled };
   }, [searchNeedle, sourceActive, heroActive, sourceSel, removedOnly, removedMods, heroFilter, tagFilter, excludedTagFilter, listFilter, entryFacetMeta, taxonomyContext, entryListIds, sortMode, sortActive, statusSel, enabledEntries, disabledEntries, disabledAlphabetical, disabledOrder, disabledFavorites]);
-  const totalMatches = visibleEnabled.length + visibleDisabled.length;
+  const { visibleEnabled, visibleDisabled, components } = useMemo(
+    () => collectComplockEntries(filteredEntries, selectMode), [filteredEntries, selectMode],
+  );
+  const totalMatches = visibleEnabled.length + visibleDisabled.length + components.length;
   const listGroups = useMemo(
     () => (listsView ? buildInstalledListGroups([...visibleEnabled, ...visibleDisabled], modLists, listPreferences.unlistedOrder) : EMPTY_LIST_GROUPS),
     [listsView, visibleEnabled, visibleDisabled, modLists, listPreferences.unlistedOrder],
@@ -3507,18 +3515,18 @@ const InstalledPage = memo(function InstalledPage({ viewport, viewportRef, toolb
               <input type="text" value={search}
                 onChange={event => { setSearch(event.target.value); setSearchListState({ query: '', collapsed: [] }); }}
                 placeholder={t('installed.filters.searchPlaceholder')}
-                className={`h-[38px] w-full rounded-lg border border-border bg-bg-secondary pl-8 ${search ? 'pr-8' : 'pr-3'} text-sm text-text-primary placeholder:text-text-primary/55 focus:outline-none focus-visible:ring-2 focus-visible:ring-accent`} />
+                className={`h-[38px] w-full rounded-sm border border-border bg-bg-secondary pl-8 ${search ? 'pr-8' : 'pr-3'} text-sm text-text-primary placeholder:text-text-primary/55 focus:outline-none focus-visible:ring-2 focus-visible:ring-accent`} />
               {search && <button type="button"
                 onClick={() => { setSearch(''); setSearchListState({ query: '', collapsed: [] }); }}
                 aria-label={t('installed.filters.clearSearch')} title={t('installed.filters.clearSearch')}
-                className="absolute right-1.5 top-1/2 -translate-y-1/2 cursor-pointer rounded-md p-1 text-text-secondary hover:bg-bg-tertiary hover:text-text-primary">
+                className="absolute right-1.5 top-1/2 -translate-y-1/2 cursor-pointer rounded-sm p-1 text-text-secondary hover:bg-bg-tertiary hover:text-text-primary">
                 <X className="h-3.5 w-3.5" />
               </button>}
             </div>
-            {conflictCount > 0 && <Button variant="warning" icon={AlertTriangle} className="h-[38px]! rounded-lg!" onClick={() => navigate('/overlap')}>
+            {conflictCount > 0 && <Button variant="warning" icon={AlertTriangle} className="h-[38px]! rounded-sm!" onClick={() => navigate('/overlap')}>
               {t('installed.status.overlapCount', { count: conflictPairCount })}
             </Button>}
-            {updateModCount > 0 && <Button variant="primary" icon={Download} className="h-[38px]! rounded-lg!" aria-live="polite"
+            {updateModCount > 0 && <Button variant="update" icon={Download} className="h-[38px]! rounded-sm!" aria-live="polite"
               title={t('installed.updateAll.hint')} onClick={() => setUpdateAllConfirmOpen(true)}>
               {t('installed.updateAll.updateCount', { count: updateModCount })}
             </Button>}
@@ -3535,7 +3543,7 @@ const InstalledPage = memo(function InstalledPage({ viewport, viewportRef, toolb
             </button>
             <Button type="button" variant={selectMode ? 'primary' : 'toolbar'} icon={CheckSquare}
               disabled={!!bulkProgress || selectionBusy} onClick={() => selectMode ? exitSelectMode() : setSelectMode(true)}
-              aria-pressed={selectMode} className="h-[38px]! w-[38px]! shrink-0 rounded-lg! p-0!"
+              aria-pressed={selectMode} className="h-[38px]! w-[38px]! shrink-0 rounded-sm! p-0!"
               aria-label={selectMode ? t('installed.actions.exitSelectionMode') : t('installed.actions.selectMultiple')}
               title={selectMode ? t('installed.actions.exitSelectionMode') : t('installed.actions.selectMultipleHint')} />
             <InstalledFilterMenu sortMode={sortMode} onSortModeChange={setSortMode}
@@ -3568,7 +3576,7 @@ const InstalledPage = memo(function InstalledPage({ viewport, viewportRef, toolb
       </div>
 
       {soloRestore && (
-        <div className="mb-4 flex items-center gap-3 rounded-lg border border-accent/30 bg-accent/10 px-4 py-2.5">
+        <div className="mb-4 flex items-center gap-3 rounded-sm border border-accent/30 bg-accent/10 px-4 py-2.5">
           <Beaker className="h-4 w-4 flex-shrink-0 text-accent" />
           <span className="flex-1 text-sm text-text-primary">
             {t('installed.solo.banner', { name: soloRestore.label })}
@@ -3582,7 +3590,7 @@ const InstalledPage = memo(function InstalledPage({ viewport, viewportRef, toolb
             onClick={() => clearSoloRestore()}
             title={t('common.actions.dismiss')}
             aria-label={t('common.actions.dismiss')}
-            className="rounded-md p-1 text-text-secondary hover:bg-hl/5 hover:text-text-primary disabled:cursor-not-allowed disabled:opacity-50"
+            className="rounded-sm p-1 text-text-secondary hover:bg-hl/5 hover:text-text-primary disabled:cursor-not-allowed disabled:opacity-50"
           >
             <X className="h-4 w-4" />
           </button>
@@ -3600,6 +3608,9 @@ const InstalledPage = memo(function InstalledPage({ viewport, viewportRef, toolb
           />
         </Suspense>
       )}
+
+      {components.length > 0 && <ComplockCollection mods={components} searching={!!searchNeedle}
+        onUpdates={() => setUpdateAllConfirmOpen(true)} />}
 
       {!listsView && (searchNeedle || filtersActive) && totalMatches === 0 && (
         <div className="flex flex-col items-center justify-center py-16 text-text-secondary">
@@ -3702,7 +3713,7 @@ const InstalledPage = memo(function InstalledPage({ viewport, viewportRef, toolb
                   ? t('installed.sections.sortCustomHint')
                   : t('installed.sections.sortAlphabeticalHint')
               }
-              className={`inline-flex flex-shrink-0 cursor-pointer items-center gap-1.5 rounded-md border px-2 py-1 text-2xs font-semibold uppercase tracking-[0.06em] transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-accent/60 disabled:cursor-not-allowed disabled:opacity-50 ${
+              className={`inline-flex flex-shrink-0 cursor-pointer items-center gap-1.5 rounded-sm border px-2 py-1 text-2xs font-semibold transition-colors motion-reduce:transition-none focus:outline-none focus-visible:ring-2 focus-visible:ring-accent/60 disabled:cursor-not-allowed disabled:opacity-50 ${
                 disabledAlphabetical
                   ? 'border-accent/40 bg-accent/10 text-accent'
                   : 'border-hl/[0.08] bg-bg-tertiary/50 text-text-secondary hover:border-hl/20 hover:text-text-primary'
@@ -3878,13 +3889,13 @@ const InstalledPage = memo(function InstalledPage({ viewport, viewportRef, toolb
       {detailsLoading && createPortal(
         <div
           ref={detailsLoadingBackdropRef}
-          className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 animate-fade-in"
+          className="fixed inset-0 bg-shade/50 flex items-center justify-center z-50 animate-fade-in motion-reduce:animate-none"
         >
           <div
-            className="bg-bg-secondary border border-border rounded-xl p-6 flex items-center gap-3"
+            className="bg-bg-secondary border border-border rounded-sm p-6 flex items-center gap-3"
             onClick={(e) => e.stopPropagation()}
           >
-            <Loader2 className="w-5 h-5 animate-spin text-accent" />
+            <Loader2 className="w-5 h-5 animate-spin text-accent motion-reduce:animate-none" />
             <span className="text-sm text-text-secondary">{t('installed.details.loading')}</span>
           </div>
         </div>,
@@ -3894,13 +3905,13 @@ const InstalledPage = memo(function InstalledPage({ viewport, viewportRef, toolb
       {detailsError && !detailsMod && createPortal(
         <div
           ref={detailsErrorBackdropRef}
-          className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4"
+          className="fixed inset-0 bg-shade/50 flex items-center justify-center z-50 p-4"
         >
           <div
-            className="bg-bg-secondary border border-border rounded-xl p-6 max-w-md"
+            className="bg-bg-secondary border border-border rounded-sm p-6 max-w-md"
             onClick={(e) => e.stopPropagation()}
           >
-            <h3 className="text-lg font-semibold text-state-danger mb-2">{t('installed.details.loadFailed')}</h3>
+            <h3 className="text-base font-semibold text-state-danger mb-2">{t('installed.details.loadFailed')}</h3>
             <p className="text-sm text-text-secondary mb-4">{detailsError}</p>
             <div className="flex justify-end">
               <Button onClick={closeModDetails}>{t('common.actions.close')}</Button>

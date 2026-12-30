@@ -151,6 +151,19 @@ export class PerformanceHistory {
         return this.readIndex().entries;
     }
 
+    summaries(): PerformanceHistoryEntry[] {
+        const { entries, undo } = this.readIndex();
+        return entries.map((entry, i) => ({
+            ...entry,
+            ...(i === 0 && { canUndo: !!undo.length }),
+        }));
+    }
+
+    restoreTarget(id: string): SavedChange | null {
+        const entry = this.list().find(e => e.id === id && e.approvedDigest);
+        return entry ? this.readBlob<SavedChange>(entry.id) : null;
+    }
+
     undoTarget(): SavedChange | null {
         const id = this.readIndex().undo[0];
         return id ? this.readBlob<SavedChange>(id) : null;
@@ -262,6 +275,7 @@ export class PerformanceHistory {
         const change: SavedChange = { ...metadata, createdAt, files };
         const id = this.storeBlob(change);
         const entry: PerformanceHistoryEntry = { ...metadata, id, createdAt, working: false };
+        if (approval) entry.revision = approval.preset.upstream.commit;
         index.entries.unshift(entry);
         // Keep the last launch-confirmed setup even after many edits.
         const retired = index.entries.length > LIMIT

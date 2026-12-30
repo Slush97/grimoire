@@ -2,10 +2,13 @@ import { ipcMain } from 'electron';
 import { z } from 'zod';
 import { getMainWindow } from '../index';
 import { catalogClient, complockRoot, component } from './complockContext';
+import { performanceRequest } from './performanceRequest';
 import { showOpenDialog } from '../services/dialogs';
 import { getComplockSetup } from '../services/complockLibrary';
+import { classifyComplockUpdate } from '../services/complockUpdates';
 import {
-    adoptComplockInstall, cancelComplockPlan, commitComplockPlan, importComplockPackZip, pinComplockRevision,
+    adoptComplockInstall, cancelComplockPlan, chooseComplockHud, commitComplockPlan, complockPlanComponents,
+    importComplockPackZip, pinComplockRevision,
     previewComplockInstall, resolveHudOwnership, rollbackComplockUpdate, setComplockEnabled,
 } from '../services/complockInstall';
 import { runPatchGuard, setPatchGuardPolicy } from '../services/patchGuard';
@@ -17,7 +20,9 @@ const approvals = z.array(z.string().regex(/^[a-f0-9]{64}$/)).max(128).optional(
 const install = z.object({
     selections: z.array(z.object({
         componentId: component, variantId: component.optional(), fov: z.string().max(12).optional(),
-    }).strict()).min(1).max(128),
+    }).strict()).max(128),
+    disable: z.array(component).max(128).optional(),
+    performance: performanceRequest.optional(),
     hudOwnership: ownership.optional(),
 }).strict();
 
@@ -25,7 +30,17 @@ ipcMain.handle('get-complock-catalog', async (_, force?: unknown) => {
     const { engineTemplate: _template, ...catalog } = await catalogClient().load(force === true);
     return catalog;
 });
-ipcMain.handle('get-complock-setup', async () => getComplockSetup(await complockRoot(false), catalogClient().cached()));
+ipcMain.handle('get-complock-setup', async () => {
+    const catalog = catalogClient().cached();
+    const setup = await getComplockSetup(await complockRoot(false), catalog);
+    // A status read must never fetch a feed or offer an older cached revision.
+    setup.cachedUpdates = catalog ? setup.installed.flatMap(info => {
+        if (info.detected || info.catalogRevision > catalog.revision ||
+            (info.catalogRevision === catalog.revision && info.catalogDigest && info.catalogDigest !== catalog.digest)) return [];
+        return [classifyComplockUpdate(catalog, info, setup.build)];
+    }) : [];
+    return setup;
+});
 ipcMain.handle('preview-complock-install', async (_, input: unknown) => {
     const request = install.parse(input);
     return previewComplockInstall(await complockRoot(), catalogClient(), request);
@@ -35,12 +50,14 @@ ipcMain.handle('commit-complock-plan', async (event, token: unknown, approved?: 
     const plan = id.parse(token);
     const fingerprints = approvals.parse(approved);
     const root = await complockRoot();
-    return modUpdates.runComplock(undefined, active => {
+    return modUpdates.runComplock(complockPlanComponents(plan), active => {
         if (active !== root) throw new Error('COMPLOCK_STALE');
         return commitComplockPlan(root, plan, fingerprints);
     });
 });
 ipcMain.handle('cancel-complock-plan', (_, token: unknown) => cancelComplockPlan(id.parse(token)));
+ipcMain.handle('choose-complock-hud', async (_, token: unknown, choice: unknown) =>
+    chooseComplockHud(await complockRoot(), id.parse(token), ownership.parse(choice)));
 ipcMain.handle('adopt-complock-install', async (_, choice?: unknown) =>
     adoptComplockInstall(await complockRoot(), catalogClient(), ownership.optional().parse(choice)));
 ipcMain.handle('import-complock-pack-zip', async (_, choice?: unknown) => {

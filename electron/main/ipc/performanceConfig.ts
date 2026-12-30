@@ -7,7 +7,7 @@ import { getHardwareProfile } from '../services/performanceHardware';
 import { catalogClient, complockRoot } from './complockContext';
 import { diagnosePerformanceSetup } from '../services/performanceDiagnostics';
 import { exportPerformanceSetupCode, previewPerformanceSetupImport } from '../services/performanceShare';
-import { PERFORMANCE_LAYERS } from '../services/performancePolicy';
+import { performanceRequest } from './performanceRequest';
 import { getActiveDeadlockPath, loadSettings } from '../services/settings';
 import { getGameinfoPath } from '../services/deadlock';
 import { listEditorCandidates, openInEditor } from '../services/externalEditor';
@@ -21,6 +21,7 @@ import {
     previewPerformancePlan,
     repairPerformanceWithShield,
     restoreLastWorkingPerformanceSetup,
+    restorePerformanceHistoryEntry,
     undoLastPerformanceChange,
     reapplyWipedPerformanceConfig,
     removePerformanceConfig,
@@ -41,24 +42,6 @@ import type {
 
 configurePerformanceHistory(getUserDataPath);
 
-// Never accept renderer-supplied operations, files, hardware or approvals.
-const requestSchema = z.object({
-    presetId: z.string().max(100).optional(),
-    version: z.string().max(128).nullable().optional(),
-    videoVariant: z.string().max(100).nullable().optional(),
-    optIns: z.array(z.string().max(128)).max(200).optional(),
-    safetyShield: z.boolean().optional(),
-    allowDisplayOverrides: z.boolean().optional(),
-    layers: z.record(z.enum(PERFORMANCE_LAYERS), z.boolean()).optional(),
-    allowedKeys: z.array(z.string().max(256)).max(500).optional(),
-    resetOverrides: z.boolean().optional(),
-    restoreVideo: z.boolean().optional(),
-    pinnedUpdates: z.record(z.string().max(128), z.object({
-        value: z.string().max(1024).nullable().optional(),
-        enabled: z.boolean().optional(),
-    })).optional(),
-}).strict();
-
 async function profiledPath(): Promise<string | null> {
     const path = getActiveDeadlockPath();
     if (path) await getHardwareProfile(path);
@@ -74,14 +57,16 @@ ipcMain.handle('export-performance-setup-code', async () =>
 ipcMain.handle('preview-performance-setup-import', async (_, code: unknown) =>
     previewPerformanceSetupImport(await complockRoot(false), z.string().max(24 * 1024).parse(code), catalogClient().cached()));
 ipcMain.handle('preview-performance-plan', async (_event, request: unknown = {}) =>
-    previewPerformancePlan(await profiledPath(), requestSchema.parse(request)));
+    previewPerformancePlan(await profiledPath(), performanceRequest.parse(request)));
 ipcMain.handle('commit-performance-plan', async (_event, id: string) =>
     commitPerformancePlan(await profiledPath(), String(id)));
-ipcMain.handle('get-performance-upstream-diff', async (_event, id: string, bundledOnly?: boolean) =>
-    getPerformanceUpstreamDiff(await profiledPath(), String(id), bundledOnly === true));
+ipcMain.handle('get-performance-upstream-diff', async (_event, id: string, bundledOnly?: boolean, draft?: unknown) =>
+    getPerformanceUpstreamDiff(await profiledPath(), String(id), bundledOnly === true, performanceRequest.optional().parse(draft)));
 ipcMain.handle('get-performance-history', () => getPerformanceHistory(getActiveDeadlockPath()));
 ipcMain.handle('undo-last-performance-change', async () => undoLastPerformanceChange(await profiledPath()));
 ipcMain.handle('restore-last-working-performance-setup', async () => restoreLastWorkingPerformanceSetup(await profiledPath()));
+ipcMain.handle('restore-performance-history-entry', async (_, id: unknown) =>
+    restorePerformanceHistoryEntry(await profiledPath(), z.string().regex(/^[a-f0-9]{64}$/).parse(id)));
 ipcMain.handle('repair-performance-with-shield', async () => repairPerformanceWithShield(await profiledPath()));
 
 // The preset and opt-in selection the renderer passes in are only a request:

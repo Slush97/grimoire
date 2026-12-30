@@ -1,5 +1,5 @@
 import type { ModSafetyFinding, ModSafetyReport } from './modSafety';
-import type { PerformancePlanPreview } from './performance';
+import type { PerformancePlanPreview, PerformancePlanRequest } from './performance';
 
 export type PatchFragility = 'resilient' | 'moderate' | 'fragile';
 export type PatchPolicy = 'protective' | 'warn-only' | 'strict';
@@ -145,6 +145,8 @@ export interface CompLockInstalled extends CompLockModuleMeta {
     detected?: 'published' | 'embedded' | 'external';
 }
 export interface CompLockSetup {
+    /** Derived from the last verified local catalog, without a network check. */
+    cachedUpdates?: CompLockUpdate[];
     build: GameBuild;
     installed: CompLockInstalled[];
     externallyManaged: boolean;
@@ -181,13 +183,16 @@ export interface CompLockSafetyReview {
 export type HudOwnership = 'keep-existing' | 'switch-to-complock';
 export interface CompLockInstallRequest {
     selections: CompLockSelection[];
+    /** Existing managed components to turn off in this same transaction. */
+    disable?: string[];
+    performance?: PerformancePlanRequest;
     hudOwnership?: HudOwnership;
 }
 export interface CompLockPreview {
     id: string;
     selections: CompLockSelection[];
     builderLink?: string;
-    changes: { componentId: string; action: 'install' | 'enable' | 'update' | 'already-installed' | 'keep-existing' | 'adopt' }[];
+    changes: { componentId: string; action: 'install' | 'enable' | 'disable' | 'update' | 'already-installed' | 'keep-existing' | 'adopt' }[];
     compatibility: ModCompatibilityFinding[];
     safety: CompLockSafetyReview[];
     performance?: PerformancePlanPreview;

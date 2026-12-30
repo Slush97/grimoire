@@ -1121,6 +1121,7 @@ export const previewComplockInstall = (request: CompLockInstallRequest) =>
 export const commitComplockPlan = (id: string, approvedFingerprints?: string[]) =>
   window.electronAPI.commitComplockPlan(id, approvedFingerprints);
 export const cancelComplockPlan = (id: string) => window.electronAPI.cancelComplockPlan(id);
+export const chooseComplockHud = (id: string, ownership: HudOwnership) => window.electronAPI.chooseComplockHud(id, ownership);
 export const adoptComplockInstall = (hudOwnership?: HudOwnership) =>
   window.electronAPI.adoptComplockInstall(hudOwnership);
 export const importComplockPackZip = (hudOwnership?: HudOwnership) =>
@@ -1135,20 +1136,28 @@ export const rollbackComplockUpdate = () => window.electronAPI.rollbackComplockU
 export const checkComplockUpdates = (force?: boolean) => window.electronAPI.checkComplockUpdates(force);
 export const previewComplockUpdates = (componentIds?: string[], restore?: boolean) =>
   window.electronAPI.previewComplockUpdates(componentIds, restore);
-export const updateComplockComponents = (componentIds?: string[]) =>
-  window.electronAPI.updateComplockComponents(componentIds);
-export const updateAndRestorePatchPausedModules = (componentIds?: string[]) =>
-  window.electronAPI.updateAndRestorePatchPausedModules(componentIds);
+// A reviewed update must use its original token. The convenience IPC methods
+// create a fresh plan, so reserve those for callers without an open review.
+type ReviewedUpdate = { planId: string; approvedFingerprints: string[] };
+export const updateComplockComponents = (selection?: string[] | ReviewedUpdate) =>
+  selection && !Array.isArray(selection)
+    ? commitComplockPlan(selection.planId, selection.approvedFingerprints)
+    : window.electronAPI.updateComplockComponents(selection);
+export const updateAndRestorePatchPausedModules = (selection?: string[] | ReviewedUpdate) =>
+  selection && !Array.isArray(selection)
+    ? commitComplockPlan(selection.planId, selection.approvedFingerprints)
+    : window.electronAPI.updateAndRestorePatchPausedModules(selection);
 export const runPatchGuard = () => window.electronAPI.runPatchGuard();
 export const setPatchGuardPolicy = (policy: PatchPolicy) => window.electronAPI.setPatchGuardPolicy(policy);
 export const previewPerformancePlan = (request?: import('../types/performance').PerformancePlanRequest) =>
   window.electronAPI.previewPerformancePlan(request);
 export const commitPerformancePlan = (planId: string) => window.electronAPI.commitPerformancePlan(planId);
-export const getPerformanceUpstreamDiff = (presetId: string, bundledOnly = false) =>
-  window.electronAPI.getPerformanceUpstreamDiff(presetId, bundledOnly);
+export const getPerformanceUpstreamDiff = (presetId: string, bundledOnly = false, draft?: import('../types/performance').PerformancePlanRequest) =>
+  window.electronAPI.getPerformanceUpstreamDiff(presetId, bundledOnly, draft);
 export const getPerformanceHistory = () => window.electronAPI.getPerformanceHistory();
 export const undoLastPerformanceChange = () => window.electronAPI.undoLastPerformanceChange();
 export const restoreLastWorkingPerformanceSetup = () => window.electronAPI.restoreLastWorkingPerformanceSetup();
+export const restorePerformanceHistoryEntry = (id: string) => window.electronAPI.restorePerformanceHistoryEntry(id);
 export const repairPerformanceWithShield = () => window.electronAPI.repairPerformanceWithShield();
 
 export async function listPerformancePresets(): Promise<PerformancePresetSummary[]> {

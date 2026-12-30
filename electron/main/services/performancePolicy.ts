@@ -134,16 +134,16 @@ export function classifyPerformanceOperation(
 
     if (/^ds[dp]_slow_cpu$/.test(key)) {
         if (!allowed && (hardware?.cpu.physicalCores ?? 0) >= 6) return hold('hardware', 'slowCpu');
-        if (shield) return hold('engine', 'slowCpu');
+        if (shield && !allowed) return hold('engine', 'slowCpu');
     }
-    if (shield) {
+    if (shield && !allowed) {
         if (engineKeys.has(key)) return hold('engine', /thread/.test(key) ? 'threading' : 'timing');
         if ((key === 'engine_max_ticks_to_simulate' && (n !== -1 && !(n >= 16))) ||
             (key === 'cl_fasttempentcollision' && !(n <= 5))) return hold('engine', 'simulation');
         if (/^subtick_/.test(key)) return hold('engine', 'timing');
-        if (tracked && isUnreviewedRisk(op.path.join('/'), op.key, CLASSIFICATION, reviewedOperations)) {
-            return hold('engine', 'unreviewed');
-        }
+    }
+    if (shield && tracked && isUnreviewedRisk(op.path.join('/'), op.key, CLASSIFICATION, reviewedOperations)) {
+        return hold('engine', 'unreviewed');
     }
     return null;
 }

@@ -16,6 +16,15 @@ const op = (key: string, value: string, section = 'ConVars') => ({ path: section
 const outsideShield = { safetyShield: false, allowDisplayOverrides: true, layers: { 'textures-memory': true } };
 
 describe('normalized guardrails', () => {
+    it('grants a scoped engine exception without unlocking another key, a different path or a hard block', () => {
+        const policy = { allowedKeys: ['ConVars/thread_pool_option', 'ConVars/r_frame_sync_enable', 'video.txt/fps_max'] };
+        expect(classifyPerformanceOperation(op('THREAD_POOL_OPTION', '1'), intel, policy)).toBeNull();
+        expect(classifyPerformanceOperation(op('thread_pool_option', '1', 'Engine'), intel, policy)?.tier).toBe('engine');
+        expect(classifyPerformanceOperation(op('threadpool_thread_limit', '1'), intel, policy)?.tier).toBe('engine');
+        expect(classifyPerformanceOperation(op('r_frame_sync_enable', '0'), intel, policy)?.tier).toBe('blocked');
+        expect(classifyPerformanceOperation(op('fps_max', '120', 'video.txt'), intel, policy)?.tier).toBe('display');
+    });
+
     it.each([
         ['TRUE', '1'], ['false', '0'], ['1.000000', '1'], ['-0.0', '0'], ['+.5', '0.5'],
         ['1e-2', '0.01'], [' 1 ', '1'], ['00123abc', '00123abc'], ['0x10', '0x10'], ['', ''],

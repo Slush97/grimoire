@@ -1,6 +1,7 @@
 import { existsSync, readFileSync, readdirSync } from 'fs';
 import { basename, dirname, join } from 'path';
 import type { CompLockModuleMeta } from '../../../src/types/complock';
+import type { PerformancePlanRequest } from '../../../src/types/performance';
 import { getCitadelPath, getGameinfoPath, isReservedPriorityVpkPath, metaKeyFor, peekModFolders } from './deadlock';
 import { gameSearchPaths } from './gameinfoSearchPaths';
 import { readGameBuild } from './gameBuild';
@@ -50,7 +51,10 @@ export class CompLockBatch {
     private readonly originalConfig: string;
     private adopt = false;
 
-    constructor(library: CompLockLibrary) {
+    private readonly choices?: PerformancePlanRequest;
+
+    constructor(library: CompLockLibrary, choices?: PerformancePlanRequest) {
+        this.choices = choices;
         this.library = library;
         this.originalMetadata = JSON.stringify(library.metadata);
         this.originalState = JSON.stringify(library.state);
@@ -187,7 +191,7 @@ export class CompLockBatch {
         ]);
         const ordered = Object.keys(state.sources).filter(key => active.has(key))
             .sort((a, b) => Number(b === 'gameinfo') - Number(a === 'gameinfo') || a.localeCompare(b, 'en'));
-        return prepareModulePerformance(root, ordered.map(key => state.sources[key]));
+        return prepareModulePerformance(root, ordered.map(key => state.sources[key]), this.choices);
     }
 
     async commit(keepPrevious: boolean, planId?: string, beforeWrite?: (index: number) => void, preserveConfig = false) {
