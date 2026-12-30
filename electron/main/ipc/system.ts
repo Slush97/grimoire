@@ -10,6 +10,9 @@ import {
     type CleanupResult,
 } from '../services/system';
 import { healLockerVpks } from '../services/lockerVpk';
+import { assertSteamIdle } from '../services/gameBuild';
+import { refreshPatchGuard } from '../services/patchGuard';
+import type { PatchGuardResult } from '../../../src/types/complock';
 import { readFileSync } from 'fs';
 import { fileURLToPath } from 'url';
 import { getAddonsPath, getCitadelPath } from '../services/deadlock';
@@ -119,11 +122,12 @@ ipcMain.handle('cleanup-addons', (): CleanupResult => {
     if (!deadlockPath) {
         throw new Error('No Deadlock path configured');
     }
+    assertSteamIdle(deadlockPath);
     return cleanupAddons(deadlockPath);
 });
 
 // get-gameinfo-status
-ipcMain.handle('get-gameinfo-status', (): GameinfoStatus => {
+ipcMain.handle('get-gameinfo-status', async (): Promise<GameinfoStatus & { patchGuard?: PatchGuardResult }> => {
     const deadlockPath = getActiveDeadlockPath();
     if (!deadlockPath) {
         return {
@@ -134,7 +138,11 @@ ipcMain.handle('get-gameinfo-status', (): GameinfoStatus => {
             candidates: [],
         };
     }
-    return getGameinfoStatus(deadlockPath);
+    const patchGuard = await refreshPatchGuard(deadlockPath).catch(error => {
+        console.warn('[complock] Patch Guard refresh failed:', error);
+        return undefined;
+    });
+    return { ...getGameinfoStatus(deadlockPath), patchGuard };
 });
 
 // open-game-folder (opens the citadel/ directory so the user can inspect
@@ -177,6 +185,7 @@ ipcMain.handle('fix-gameinfo', async (): Promise<GameinfoStatus> => {
             candidates: [],
         };
     }
+    assertSteamIdle(deadlockPath);
     const status = fixGameinfo(deadlockPath);
     // Now that the grimoire search path is in place, migrate any Locker-managed
     // VPKs out of addons into citadel/grimoire immediately, so applied cards /

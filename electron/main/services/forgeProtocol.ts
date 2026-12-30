@@ -1,5 +1,5 @@
 /**
- * Pure protocol/validation layer for the DeadlockForge local install bridge.
+ * Pure protocol and validation for browser builders using the local bridge.
  *
  * Kept free of Electron and Node filesystem imports so every rule here is
  * directly unit-testable. The socket handling lives in `forgeBridge.ts`.
@@ -37,6 +37,13 @@ export const ALLOWED_FORGE_ORIGINS = new Set<string>([
     'https://deadlockforge.net',
     'https://www.deadlockforge.net',
 ]);
+export const COMPLOCK_BUILDER_ORIGIN = 'https://deadlockconfig.com';
+
+export function complockBuilderType(raw?: string): 'hpbars' | 'hitsounds' | undefined {
+    const type = raw?.trim().toLowerCase();
+    if (type === 'hud' || type === 'hpbars' || type === 'hp-bars') return 'hpbars';
+    if (type === 'sound' || type === 'hitsounds' || type === 'hitsound') return 'hitsounds';
+}
 
 /**
  * Extra origins accepted only in unpackaged (development) builds.
@@ -82,6 +89,7 @@ export type ForgeRejectReason =
     | 'BAD_CONTENT_TYPE'
     | 'BAD_PROTOCOL_HEADER'
     | 'BAD_METHOD'
+    | 'BAD_BUILDER_TYPE'
     | 'NOT_FOUND'
     | 'TOO_LARGE'
     | 'TOO_SMALL'
@@ -121,12 +129,12 @@ export interface ForgeOriginAccepted {
  */
 export function validateOrigin(
     origin: string | undefined,
-    { allowDevOrigins = false }: { allowDevOrigins?: boolean } = {}
+    { allowDevOrigins = false, allowComplock = false }: { allowDevOrigins?: boolean; allowComplock?: boolean } = {}
 ): ForgeOriginAccepted | ForgeRejection {
     if (!origin) {
         return { ok: false, reason: 'BAD_ORIGIN', status: 403 };
     }
-    if (ALLOWED_FORGE_ORIGINS.has(origin)) {
+    if (ALLOWED_FORGE_ORIGINS.has(origin) || (allowComplock && origin === COMPLOCK_BUILDER_ORIGIN)) {
         return { ok: true, origin };
     }
     if (allowDevOrigins && DEV_FORGE_ORIGIN_PATTERN.test(origin)) {

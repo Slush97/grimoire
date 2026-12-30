@@ -15,6 +15,7 @@ import {
   Wrench,
 } from 'lucide-react';
 import { useAppStore } from '../stores/appStore';
+import { useModSafetyStore } from '../stores/modSafetyStore';
 import { ContentFilterContext } from '../components/common/contentFilter';
 import { FilterItem } from '../components/common/FilteredContent';
 import { Card } from '../components/common/ui';
@@ -63,17 +64,20 @@ export default function Settings() {
   const loadSettings = useAppStore((s) => s.loadSettings);
   const navigate = useNavigate();
   const [query, setQuery] = useState('');
-  const searching = query.trim().length > 0;
+  const reviewPending = useModSafetyStore((s) => s.prompts.some((p) => p.context !== 'startup'));
   // The section lives in the URL so other pages can link straight to one (/settings/mod-safety).
   const { section: sectionParam } = useParams();
   const activeSection: SectionId = SECTION_IDS.find((id) => id === sectionParam) ?? 'game';
+  // A required builder or HUD review must remain reachable even when the
+  // general scanner is off or a previous search would hide the section.
+  const searching = query.trim().length > 0 && !(reviewPending && activeSection === 'mod-safety');
 
   useEffect(() => {
     loadSettings({ force: true });
   }, [loadSettings]);
 
   const socialEnabled = settings?.experimentalSocial ?? false;
-  const modSafetyEnabled = settings?.experimentalModSafety ?? false;
+  const modSafetyEnabled = reviewPending || !!settings?.experimentalModSafety;
 
   const navGroups = useMemo<SettingsNavGroup[]>(() => [
     {

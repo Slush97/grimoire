@@ -530,6 +530,30 @@ contextBridge.exposeInMainWorld('electronAPI', {
     fixGameinfo: () => ipcRenderer.invoke('fix-gameinfo'),
     getPerformanceConfigStatus: () => ipcRenderer.invoke('get-performance-config-status'),
     getHardwareProfile: () => ipcRenderer.invoke('get-hardware-profile'),
+    diagnosePerformanceSetup: () => ipcRenderer.invoke('diagnose-performance-setup'),
+    exportPerformanceSetupCode: () => ipcRenderer.invoke('export-performance-setup-code'),
+    previewPerformanceSetupImport: (code) => ipcRenderer.invoke('preview-performance-setup-import', code),
+    getComplockCatalog: (force) => ipcRenderer.invoke('get-complock-catalog', force),
+    getComplockSetup: () => ipcRenderer.invoke('get-complock-setup'),
+    previewComplockInstall: (request) => ipcRenderer.invoke('preview-complock-install', request),
+    commitComplockPlan: (id, approvedFingerprints) =>
+        ipcRenderer.invoke('commit-complock-plan', id, approvedFingerprints),
+    cancelComplockPlan: (id) => ipcRenderer.invoke('cancel-complock-plan', id),
+    adoptComplockInstall: (hudOwnership) => ipcRenderer.invoke('adopt-complock-install', hudOwnership),
+    importComplockPackZip: (hudOwnership) => ipcRenderer.invoke('import-complock-pack-zip', hudOwnership),
+    setComplockEnabled: (componentId, enabled) => ipcRenderer.invoke('set-complock-enabled', componentId, enabled),
+    resolveHudOwnership: (ownership, variantId, approvedFingerprints) =>
+        ipcRenderer.invoke('resolve-hud-ownership', ownership, variantId, approvedFingerprints),
+    pinComplockRevision: (componentId, pinned) => ipcRenderer.invoke('pin-complock-revision', componentId, pinned),
+    rollbackComplockUpdate: () => ipcRenderer.invoke('rollback-complock-update'),
+    checkComplockUpdates: (force) => ipcRenderer.invoke('check-complock-updates', force),
+    previewComplockUpdates: (componentIds, restore) =>
+        ipcRenderer.invoke('preview-complock-updates', componentIds, restore),
+    updateComplockComponents: (componentIds) => ipcRenderer.invoke('update-complock-components', componentIds),
+    updateAndRestorePatchPausedModules: (componentIds) =>
+        ipcRenderer.invoke('update-and-restore-patch-paused-modules', componentIds),
+    runPatchGuard: () => ipcRenderer.invoke('run-patch-guard'),
+    setPatchGuardPolicy: (policy) => ipcRenderer.invoke('set-patch-guard-policy', policy),
     previewPerformancePlan: (request) => ipcRenderer.invoke('preview-performance-plan', request),
     commitPerformancePlan: (planId) => ipcRenderer.invoke('commit-performance-plan', planId),
     getPerformanceUpstreamDiff: (presetId, bundledOnly) =>

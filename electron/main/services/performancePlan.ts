@@ -4,7 +4,7 @@ import { createHash } from 'crypto';
 import type { PerformanceConvarPins } from '../../../src/types/electron';
 import type {
     PerformanceHardwareProfile, PerformanceLayer, PerformanceOperation, PerformancePlanPreview,
-    PerformancePlanWarning, PerformancePolicyOptions,
+    PerformancePlanWarning, PerformancePolicyOptions, PerformancePlanConflict, PerformanceSourceSummary,
 } from '../../../src/types/performance';
 import type { PerformancePreset } from './performanceConfigData';
 import type { GenProblem } from './performancePresetGen';
@@ -87,15 +87,24 @@ export function resolvePerformancePlan(input: PerformancePlanInput): Performance
             !summary(required).enabled || missingDependency(source, required, visited)) ?? false;
     };
     const candidates = new Map<string, { op: PerformanceOperation; source: PerformancePlanSource }>();
+    const provenance = new Map<string, PerformancePlanConflict['overridden']>();
+    const conflicts: PerformancePlanConflict[] = [];
+    const sourceSummary: PerformanceSourceSummary[] = input.sources.map(({ id, kind, version, revision }) =>
+        ({ sourceId: id, sourceKind: kind, version, revision, applied: [], overridden: [] }));
+    function record(id: string, sourceId: string, sourceKind: PerformanceSourceSummary['sourceKind'], value?: string) {
+        const history = provenance.get(id) ?? [];
+        history.push({ sourceId, sourceKind, value: value ?? null });
+        provenance.set(id, history);
+        if (!sourceSummary.some((s) => s.sourceKind === sourceKind && s.sourceId === sourceId)) {
+            sourceSummary.push({ sourceId, sourceKind, applied: [], overridden: [] });
+        }
+    }
     const inactive = new Set<string>();
     for (const source of input.sources) {
         for (const key of source.inactiveOptIns ?? []) inactive.add(key.toLowerCase());
         for (const op of sourceOperations(source)) {
             const id = operationId(op).toLowerCase();
-            const previous = candidates.get(id)?.op;
-            if (previous && normalizeConvarValue(previous.value ?? '') !== normalizeConvarValue(op.value ?? '')) {
-                warnings.add('conflict');
-            }
+            record(id, source.id, source.kind, op.value);
             candidates.set(id, { op, source });
         }
         for (const problem of source.withheld ?? []) {
@@ -139,7 +148,8 @@ export function resolvePerformancePlan(input: PerformancePlanInput): Performance
             continue;
         }
         const effective = op.remove ? op : { ...op, value: pin ?? edit?.value ?? op.value };
-        const held = classifyPerformanceOperation(effective, input.hardware, input, source.kind === 'tracked');
+        const held = classifyPerformanceOperation(effective, input.hardware, input,
+            source.kind === 'tracked' || source.kind === 'complock');
         if (held) {
             heldBack.push(held);
             if (held.reason === 'vulkanBlur' || held.reason === 'unknownMemory') warnings.add(held.reason);
@@ -159,13 +169,28 @@ export function resolvePerformancePlan(input: PerformancePlanInput): Performance
         } else {
             effectiveSectionOps.push(effective);
         }
+        if (!op.remove && edit?.value !== undefined && !edit.omit) record(index, 'local-edits', 'override', edit.value);
+        if (!op.remove && pin !== undefined) record(index, 'pinned-convars', 'pin', pin);
+        const history = provenance.get(index)!;
+        const winner = history[history.length - 1];
+        const owner = (entry: typeof winner) => sourceSummary.find((s) =>
+            s.sourceKind === entry.sourceKind && s.sourceId === entry.sourceId)!;
+        owner(winner).applied.push(id);
+        const overridden = history.slice(0, -1).filter((previous) =>
+            normalizeConvarValue(previous.value ?? '') !== normalizeConvarValue(winner.value ?? ''));
+        if (overridden.length) {
+            warnings.add('conflict');
+            conflicts.push({ id, winningSourceId: winner.sourceId, winningSourceKind: winner.sourceKind,
+                winningValue: winner.value, overridden });
+            for (const previous of overridden) owner(previous).overridden.push(id);
+        }
         totals.applied++;
     }
     const sourceDigest = performanceDigest(input.sources);
     const preview = {
         presetId: base.id, version: base.version, revision: base.revision, sourceDigest,
         effectiveSectionOps, effectiveConvars, effectiveVideo, heldBack, skipped, layerSummaries,
-        warnings: [...warnings],
+        warnings: [...warnings], conflicts, sourceSummary,
         counts: {
             sectionOps: effectiveSectionOps.length, convars: effectiveConvars.length, video: effectiveVideo.length,
             heldBack: heldBack.length, skipped: skipped.length,
@@ -197,8 +222,14 @@ export function finalizePerformancePlan(
     };
     const effectiveSectionOps = plan.effectiveSectionOps.filter(keep);
     const effectiveVideo = plan.effectiveVideo.filter(([key, value]) => keep({ path: ['video.txt'], key, value }));
+    const available = (id: string) => !unavailable.has(id);
+    const conflicts = plan.conflicts.filter(({ id }) => available(id));
+    if (!conflicts.length) warnings.delete('conflict');
+    const sourceSummary = plan.sourceSummary.map((s) => ({
+        ...s, applied: s.applied.filter(available), overridden: s.overridden.filter(available),
+    }));
     return {
-        ...plan, effectiveSectionOps, effectiveVideo, skipped, warnings: [...warnings], layerSummaries,
+        ...plan, effectiveSectionOps, effectiveVideo, skipped, warnings: [...warnings], layerSummaries, conflicts, sourceSummary,
         counts: { ...plan.counts, sectionOps: effectiveSectionOps.length, video: effectiveVideo.length, skipped: skipped.length },
         planId: performanceDigest([plan.planId, fileDigest, skipped]),
     };

@@ -7,6 +7,8 @@ import { inspectVpkSafety, isModSafetyTrusted, moveSafetySnapshot } from './modS
 import { moveVdataSnapshot } from './vdataCheck';
 import { assertActiveModsSafety, moveToDisabledLibrary } from './modSafetyAudit';
 import { runExclusiveModMutation } from './mods';
+import { assertSteamIdle } from './gameBuild';
+import { runPatchGuard } from './patchGuard';
 import { migrateModMetadata } from './metadata';
 import { beginVanillaWindow, endVanillaWindow } from './vanillaWindow';
 import { getUserDataPath } from '../utils/paths';
@@ -661,7 +663,8 @@ function followSession(deadlockPath: string, suspended: boolean, digest?: string
         console.error('[launch] Performance recovery pending:', error));
 }
 
-async function startPerformanceSession(deadlockPath: string, without: boolean): Promise<void> {
+async function startPerformanceSession(deadlockPath: string, without: boolean, keepCoupled = true): Promise<void> {
+    assertSteamIdle(deadlockPath);
     const history = new PerformanceHistory(deadlockPath);
     history.recover();
     if (existsSync(history.suspended)) throw new Error('PERFORMANCE_SUSPENDED');
@@ -669,7 +672,7 @@ async function startPerformanceSession(deadlockPath: string, without: boolean): 
     const active = without ? undefined : getPerformanceConfigStatus(deadlockPath);
     const digest = active?.state === 'applied' && !active.handEdited && !active.needsSafetyReview
         ? active.approvedDigest : undefined;
-    const suspended = without && suspendPerformanceConfig(deadlockPath);
+    const suspended = without && suspendPerformanceConfig(deadlockPath, keepCoupled);
     try {
         await triggerSteamLaunch(deadlockPath);
     } catch (error) {
@@ -695,6 +698,7 @@ export async function launchModded({
     }
     launchInFlight = true;
     try {
+        assertSteamIdle(deadlockPath);
         const stash = await readStash();
         if (stash) {
             const result = await restoreFromStash(deadlockPath, stash);
@@ -705,6 +709,8 @@ export async function launchModded({
                 );
             }
         }
+        const guard = await runPatchGuard(deadlockPath);
+        if (guard.deferred) throw new Error(guard.deferred === 'steam-updating' ? 'STEAM_UPDATING' : 'COMPLOCK_SESSION_LOCKED');
         await assertActiveModsSafety(deadlockPath);
         await beforeLaunch?.();
         await syncLaunchOptionsToSteam();
@@ -729,6 +735,7 @@ export async function launchVanilla({
     onRestoreComplete,
     beforeLaunch,
 }: LaunchOptions): Promise<void> {
+    assertSteamIdle(deadlockPath);
     if (launchInFlight) {
         throw new Error('Another launch is already in progress');
     }
@@ -773,7 +780,7 @@ export async function launchVanilla({
         await assertActiveModsSafety(deadlockPath);
         await beforeLaunch?.();
         await syncLaunchOptionsToSteam();
-        await startPerformanceSession(deadlockPath, launchWithoutPerformance);
+        await startPerformanceSession(deadlockPath, launchWithoutPerformance, false);
     } catch (err) {
         // Steam URL failed — immediately restore so the user isn't left with
         // no mods AND no game.

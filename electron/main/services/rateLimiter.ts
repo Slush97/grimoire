@@ -93,6 +93,9 @@ export const githubRateLimiter = new RateLimiter({
     burstSize: 5,
 });
 
+// User-requested signed catalog and pack artifacts share a single budget.
+export const complockRateLimiter = new RateLimiter({ maxRequestsPerSecond: 1, burstSize: 2 });
+
 // Grimoire Social API rate limiter: 5 requests per second.
 // Defensive client-side throttle. The worker enforces strict per-action
 // limits (publish 1/10min via DO, like 30/min via RL API, etc.) on its

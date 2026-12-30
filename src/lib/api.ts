@@ -1,4 +1,5 @@
 import type { Mod, AppSettings, DeleteModEntry, ModSwapPlacement, DeleteModsProgress, DeleteModsResult, GlobalModType, UnknownModFilterGuess, UnknownModDetectionProgress, ApplyUnknownModMatchArgs, ApplyUnknownCustomModArgs, AssociateUnknownModArgs, UnknownModFileList, EditLocalModArgs, MergeModsArgs, UnmergeModResult, ExtractMergeSourceResult, AddMergeSourcesResult, MergeSourceReplacement, ReplaceMergeSourcesResult, ImprintAllInstalledResult, ImprintInstalledProgress, ImprintPreflightResult, ImprintDetails, PeekImprintResult, ApplyHeroCardResult, HeroAbilitySlot, AbilitySlot, AbilitySoundParams, ActiveHeroSound, ApplyHeroSoundResult, ActiveHeroColor, ApplyHeroColorResult, ApplyHeroPrismResult, ActiveTrippySkin, ApplyTrippySkinResult, ApplyTrippyVfxResult, TrippySpriteOptions, TrippySpriteResult, TrippyVfxChoice, LockerOverview, LockerCardThumbnail, LockerClearScope, AppearanceSurface, AppearanceImageKey } from '../types/mod';
+import type { CompLockInstallRequest, HudOwnership, PatchPolicy } from '../types/complock';
 import type {
   InterchangeDocument,
   InterchangeExportReport,
@@ -1110,6 +1111,36 @@ export async function getPerformanceConfigStatus(): Promise<PerformanceConfigSta
 }
 
 export const getHardwareProfile = () => window.electronAPI.getHardwareProfile();
+export const diagnosePerformanceSetup = () => window.electronAPI.diagnosePerformanceSetup();
+export const exportPerformanceSetupCode = () => window.electronAPI.exportPerformanceSetupCode();
+export const previewPerformanceSetupImport = (code: string) => window.electronAPI.previewPerformanceSetupImport(code);
+export const getComplockCatalog = (force?: boolean) => window.electronAPI.getComplockCatalog(force);
+export const getComplockSetup = () => window.electronAPI.getComplockSetup();
+export const previewComplockInstall = (request: CompLockInstallRequest) =>
+  window.electronAPI.previewComplockInstall(request);
+export const commitComplockPlan = (id: string, approvedFingerprints?: string[]) =>
+  window.electronAPI.commitComplockPlan(id, approvedFingerprints);
+export const cancelComplockPlan = (id: string) => window.electronAPI.cancelComplockPlan(id);
+export const adoptComplockInstall = (hudOwnership?: HudOwnership) =>
+  window.electronAPI.adoptComplockInstall(hudOwnership);
+export const importComplockPackZip = (hudOwnership?: HudOwnership) =>
+  window.electronAPI.importComplockPackZip(hudOwnership);
+export const setComplockEnabled = (componentId: string, enabled: boolean) =>
+  window.electronAPI.setComplockEnabled(componentId, enabled);
+export const resolveHudOwnership = (ownership: HudOwnership, variantId?: string, approvedFingerprints?: string[]) =>
+  window.electronAPI.resolveHudOwnership(ownership, variantId, approvedFingerprints);
+export const pinComplockRevision = (componentId: string, pinned: boolean) =>
+  window.electronAPI.pinComplockRevision(componentId, pinned);
+export const rollbackComplockUpdate = () => window.electronAPI.rollbackComplockUpdate();
+export const checkComplockUpdates = (force?: boolean) => window.electronAPI.checkComplockUpdates(force);
+export const previewComplockUpdates = (componentIds?: string[], restore?: boolean) =>
+  window.electronAPI.previewComplockUpdates(componentIds, restore);
+export const updateComplockComponents = (componentIds?: string[]) =>
+  window.electronAPI.updateComplockComponents(componentIds);
+export const updateAndRestorePatchPausedModules = (componentIds?: string[]) =>
+  window.electronAPI.updateAndRestorePatchPausedModules(componentIds);
+export const runPatchGuard = () => window.electronAPI.runPatchGuard();
+export const setPatchGuardPolicy = (policy: PatchPolicy) => window.electronAPI.setPatchGuardPolicy(policy);
 export const previewPerformancePlan = (request?: import('../types/performance').PerformancePlanRequest) =>
   window.electronAPI.previewPerformancePlan(request);
 export const commitPerformancePlan = (planId: string) => window.electronAPI.commitPerformancePlan(planId);

@@ -3882,6 +3882,16 @@
   },
   "performance": {
     "title": "Performance",
+    "diagnostics": {
+      "frameCaps": "Your frame limits disagree. Choose one place to set the cap so another setting cannot lower it.",
+      "textureStarvation": "This texture setting can blur details even though your graphics card has at least 8 GB of memory.",
+      "rendererMismatch": "This setting targets a different renderer or may cause a problem with your current renderer.",
+      "vendorMismatch": "This graphics setting targets a different GPU vendor.",
+      "riskyEngine": "This override changes engine scheduling or simulation and may cause stutter or timing problems.",
+      "shadowedModule": "A higher-priority mod or game resource is overriding part of this CompLock module.",
+      "sinnersLights": "A texture mip bias above 4 can make Sinner's lights hard to read. Lower the bias or check whether Sinner's Light Fix is active.",
+      "unreadable": "Grimoire could not read this part of your setup. Other checks still ran."
+    },
     "statusReadError": "Could not read gameinfo.gi status. Check your Deadlock path in Settings.",
     "restoreBackup": "Restore backup",
     "editFile": "Edit the file by hand",
@@ -4110,10 +4120,13 @@
       "confirm": "Install",
       "openSettings": "Open Settings",
       "disclaimer": "This mod was built on DeadlockForge and sent straight to Grimoire. It installs disabled, so you can review it before turning it on.",
+      "complockDisclaimer": "Grimoire will save this CompLock design as a custom variant. It starts disabled and stays out of automatic updates.",
       "needsPathBody": "Grimoire needs to know where Deadlock is installed before it can add mods. Set the game folder in Settings, then forge your mod again."
     },
     "settings": {
-      "description": "Let deadlockforge.net send freshly forged mods straight to Grimoire, so you do not have to download and move the file yourself. Grimoire listens only on your own machine, accepts requests only from deadlockforge.net, and always asks before installing anything.",
+      "description": "Let deadlockforge.net send mods directly to Grimoire on this computer. Grimoire asks you to confirm each install.",
+      "complockLabel": "Allow CompLock builder installs",
+      "complockDescription": "Let deadlockconfig.com send custom health bars and hit sounds to Grimoire on this computer. You confirm each install before Grimoire saves it as a disabled mod.",
       "toggleLabel": "Allow DeadlockForge 1-click installs",
       "listening": "Listening on 127.0.0.1:{{port}}",
       "notListening": "Not listening"
@@ -4123,7 +4136,7 @@
       "confirm": "Allow",
       "decline": "Not now",
       "body": "DeadlockForge builds mods in your browser and can hand them straight to Grimoire, so you do not have to download the file and move it into your game folder yourself.",
-      "note": "Grimoire will listen only on your own machine, accept mods only from deadlockforge.net, and ask you to confirm every single install. You can turn this off any time in Settings."
+      "note": "Grimoire will listen only on this computer and ask you to confirm every install from deadlockforge.net. You can turn this off any time in Settings."
     }
   },
   "interchange": {

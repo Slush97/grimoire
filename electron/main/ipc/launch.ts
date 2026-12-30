@@ -1,6 +1,8 @@
 import { ipcMain } from 'electron';
 import type { GameRunningStatus } from '../../../src/types/electron';
 import { getActiveDeadlockPath, loadSettings } from '../services/settings';
+import { readGameBuild } from '../services/gameBuild';
+import { refreshPatchGuard } from '../services/patchGuard';
 import {
     launchModded,
     launchVanilla,
@@ -165,7 +167,14 @@ export async function runStartupRecovery(): Promise<void> {
     await pruneModQuarantine().catch(err => console.warn('[mod-safety] Could not prune quarantine:', err));
     void pruneModSafetyPathCache();
     const deadlockPath = getActiveDeadlockPath();
-    if (!deadlockPath) return;
+    if (!deadlockPath || readGameBuild(deadlockPath).updating) return;
+    try {
+        const result = await refreshPatchGuard(deadlockPath);
+        if (result.deferred === 'steam-updating') return;
+    } catch (error) {
+        console.error('[complock] Startup recovery deferred:', error);
+        return;
+    }
     if (loadSettings().experimentalModSafety) {
         try {
             await auditInstalledSafety(deadlockPath);
@@ -177,6 +186,7 @@ export async function runStartupRecovery(): Promise<void> {
     try {
         const result = await recoverFromStashOnStartup(deadlockPath);
         if (result) {
+            await refreshPatchGuard(deadlockPath);
             console.log('[launch] Startup recovery:', result);
             // Notify the renderer once it's ready.
             const win = getMainWindow();

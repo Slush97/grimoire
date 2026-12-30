@@ -9,21 +9,21 @@ import { extractArchive, isArchive, checkOneClickOptOut, scanSuspiciousFiles, ty
 import { getCursorPacks, installCursorArchive, setActiveCursorPack, type CursorPackSource } from './cursorPacks';
 import { buildVpkIndexBySize } from './vpkVariantIndex';
 import { randomUUID } from 'crypto';
-import { setModMetadataWithHash, getModMetadata, loadMetadata, type ModMetadata } from './metadata';
+import { setModMetadataWithHash, getModMetadata, loadMetadata, hashFileSha256, type ModMetadata } from './metadata';
 import { detectModHeroes, isModHeroDetectionEligible } from './modHeroDetection';
 import { fetchModDetails, readCachedCategoryPaths, type GameBananaModDetails } from './gamebanana';
 import type { CategoryPaths } from '../../../src/lib/categoryPaths';
 import { makeDisabledFileName, scanMods, disableMod, enableMod, generateModId, runExclusiveModMutation } from './mods';
 import { imprintFreshlyInstalled, imprintOneMod } from './imprintMods';
 import { validateDownloadUrl, validateFileSize } from './security';
-import { forgeFileNameStem } from './forgeProtocol';
+import { complockBuilderType, COMPLOCK_BUILDER_ORIGIN, forgeFileNameStem } from './forgeProtocol';
 import { gameBananaFileServerSelector } from './gamebananaFileServers';
 import { downloadTransfer, DownloadSuspendedError, isDownloadSuspended, type DownloadTransferCheckpoint, type DownloadServerStatus } from './downloadTransfer';
 import { getActiveDeadlockPath, loadSettings } from './settings';
 import { isCopyingModsToDev } from './devMods';
 import { getGameBananaDownloadProxyAgent } from './gamebananaDownloadProxy';
 import { isSystemDownloadProxyAgent } from './downloadProxyTransport';
-import { getVpkLabels } from './vpk';
+import { getVpkLabels, validateImportVpk } from './vpk';
 /** Preserve user grouping when another original file of a submission is downloaded. */
 function inheritDownloadedGroup(metadata: ModMetadata): ModMetadata {
     const owner = Object.values(loadMetadata()).find(member => member.localImport === false
@@ -1673,6 +1673,9 @@ export async function installForgeVpk(
     mainWindow: BrowserWindow | null
 ): Promise<DownloadInstallResult> {
     assertDownloadAllowed();
+    const builder = forge.origin === COMPLOCK_BUILDER_ORIGIN;
+    const componentId = builder ? complockBuilderType(forge.type) : undefined;
+    if (builder && (!componentId || !loadSettings().complockBuilderEnabled)) throw new Error('COMPLOCK_BUILDER_DISABLED');
     const devMode = loadSettings().devMode;
     const assertContext = () => {
         if (getActiveDeadlockPath() !== deadlockPath || loadSettings().devMode !== devMode) {
@@ -1694,23 +1697,30 @@ export async function installForgeVpk(
         const stem = forgeFileNameStem(forge.name);
         const stagedPath = join(workDir, `${stem}.vpk`);
         await fs.copyFile(forge.sourcePath, stagedPath);
+        if (builder) validateImportVpk(stagedPath);
+        const hash = builder ? await hashFileSha256(stagedPath) : undefined;
         // A safety review can wait for the user without holding the mutation queue.
-        await assertVpkSafety(stagedPath, { allowUntrusted: true, context: 'installation', name: forge.name });
+        await assertVpkSafety(stagedPath, { allowUntrusted: !builder, requireReview: builder, context: 'installation', name: forge.name });
 
         // SoundForge output is hero voice/ability audio, so classify it as a
         // Sound mod: that is what makes stampVpkHeroDetection run its VPK-tree
         // hero inference below and file the mod under the right hero in the
         // Locker. Other forge types have no equivalent signal.
-        const section = forge.type === 'sound' ? 'Sound' : 'Mod';
+        const section = forge.type === 'sound' || componentId === 'hitsounds' ? 'Sound' : 'Mod';
 
-        const metadata = {
+        const metadata: ModMetadata = {
             modName: forge.name,
             author: forge.author,
             // No thumbnailUrl: forge mods use the bundled DeadlockForge badge,
             // keyed off the forgeInstall block below. Grimoire never fetches a
             // remote image on the strength of an install request.
             sourceSection: section,
-            forgeInstall: {
+            complock: componentId && hash ? {
+                componentId, variantId: 'custom-' + hash.slice(0, 16), customVariant: true, catalogRevision: 0,
+                installedByteSha256: hash, configDigest: '', patchFragility: 'moderate',
+                wantedEnabled: false, pauseState: 'disabled',
+            } : undefined,
+            forgeInstall: builder ? undefined : {
                 name: forge.name,
                 author: forge.author,
                 type: forge.type,
@@ -1722,6 +1732,9 @@ export async function installForgeVpk(
         const installedVpks = await runExclusiveModMutation(async () => {
             assertDownloadAllowed();
             assertContext();
+            if (builder && (!loadSettings().complockBuilderEnabled || await hashFileSha256(stagedPath) !== hash)) {
+                throw new Error('COMPLOCK_STALE');
+            }
             const renamed = await renameVpksToAvoidConflicts(
                 deadlockPath,
                 targetPath,

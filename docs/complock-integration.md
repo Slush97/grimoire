@@ -1,0 +1,71 @@
+# CompLock integration and Performance Hub API
+
+CompLock is by HoppCX, jcStani and contributors. Show the catalog credit list and each module's byline, including contributors such as BreadRollius. Keep comparison images, clips, warnings, benchmark context and methodology links with their own component or variant. A missing measurement is `null`. Never add, multiply or project a combined FPS gain.
+
+## Renderer contract
+
+Import these functions from `src/lib/api.ts`. The result column gives the resolved value of each promise. The shared definitions live in `src/types/complock.ts`, `src/types/performance.ts` and `src/types/electron.ts`.
+
+| Function | Result | IPC channel |
+| --- | --- | --- |
+| `diagnosePerformanceSetup()` | `PerformanceDiagnostic[]` | `diagnose-performance-setup` |
+| `exportPerformanceSetupCode()` | `string` | `export-performance-setup-code` |
+| `previewPerformanceSetupImport(code: string)` | `PerformanceSetupImport` | `preview-performance-setup-import` |
+| `getComplockCatalog(force?: boolean)` | `CompLockCatalog` | `get-complock-catalog` |
+| `getComplockSetup()` | `CompLockSetup` | `get-complock-setup` |
+| `previewComplockInstall(request: CompLockInstallRequest)` | `CompLockPreview` | `preview-complock-install` |
+| `commitComplockPlan(id: string, approvedFingerprints?: string[])` | `CompLockSetup` | `commit-complock-plan` |
+| `cancelComplockPlan(id: string)` | `void` | `cancel-complock-plan` |
+| `adoptComplockInstall(hudOwnership?: HudOwnership)` | `CompLockPreview` | `adopt-complock-install` |
+| `importComplockPackZip(hudOwnership?: HudOwnership)` | `CompLockPreview \| null` | `import-complock-pack-zip` |
+| `setComplockEnabled(componentId: string, enabled: boolean)` | `CompLockSetup` | `set-complock-enabled` |
+| `resolveHudOwnership(ownership: HudOwnership, variantId?: string, approvedFingerprints?: string[])` | `CompLockSetup` | `resolve-hud-ownership` |
+| `pinComplockRevision(componentId: string, pinned: boolean)` | `CompLockSetup` | `pin-complock-revision` |
+| `rollbackComplockUpdate()` | `CompLockSetup` | `rollback-complock-update` |
+| `checkComplockUpdates(force?: boolean)` | `CompLockUpdate[]` | `check-complock-updates` |
+| `previewComplockUpdates(componentIds?: string[], restore?: boolean)` | `CompLockPreview \| null` | `preview-complock-updates` |
+| `updateComplockComponents(componentIds?: string[])` | `CompLockSetup` | `update-complock-components` |
+| `updateAndRestorePatchPausedModules(componentIds?: string[])` | `CompLockSetup` | `update-and-restore-patch-paused-modules` |
+| `runPatchGuard()` | `PatchGuardResult` | `run-patch-guard` |
+| `setPatchGuardPolicy(policy: PatchPolicy)` | `PatchPolicy` | `set-patch-guard-policy` |
+
+The existing `getGameinfoStatus()` result also carries optional `patchGuard`. `ModUpdateState.updatingComplockIds` is present during a CompLock job, with an empty array for a batch without an explicit selection. Installed rows carry `mod.complock` for managed components. Refresh setup after a change.
+
+## Install and review
+
+1. Read `getComplockSetup()` locally. Fetch the catalog on a player action. Read setup again after that first fetch to recognize standalone files against the signed artifact list. Show `offline` and `checkedAt` when using cached results.
+2. Pass `{ selections: [{ componentId, variantId?, fov? }], hudOwnership? }` to preview an install. Selections describe only the components to add or change. Use the catalog's default variant when omitted. FOV is a string on `gameinfo`, with `"0"` for the stock position. The Pack Builder's link can also select the base modules. The picker accepts a ZIP or a standalone `mods.txt`. Cancel returns `null`. A ZIP must contain the exact signed artifacts it names.
+3. An installer ledger reserves the external files until the player explicitly previews and commits adoption. Adoption verifies the selected VPKs, retains their locations and archives the ledger locally. The general install path refuses to take over an external installation. Custom or changed files stay local.
+4. Render `changes`, `compatibility`, `safety`, optional `performance` and `blockers`. A blocker prevents the whole commit. Offer a new preview with `keep-existing` or `switch-to-complock` for competing HUDs. Only an explicit switch displaces HUDs. `resolveHudOwnership('keep-existing')` disables the managed HUD and restores the saved mod combination at its original locations. Occupied slots, changed backups and Locker-owned HUDs require manual resolution. Base performance VPKs start at the lowest available mounted priority. If a skin would lose at the bottom of the last folder, preflight stops.
+5. For a plan's safety review, show the publisher digest, installed digest, AST findings and the added and removed risks. `unchangedProfile` compares against an approved profile. A new fingerprint still needs consent. Pass only explicitly accepted `requires-trust` fingerprints to `commitComplockPlan`. Approval is bound to the main window. Without inline consent the normal safety prompt handles untrusted bytes. A blocked or incomplete HUD review cannot be approved.
+6. Cancel discarded previews. Tokens are single-use, expire after 20 minutes and are limited to the three most recent plans. Re-preview on `COMPLOCK_STALE`. The main process checks the active game path, catalog, library, game build, file contents and performance plan again before publishing.
+
+## Presets, diagnostics and sharing
+
+CompLock's engine template is diffed against the stock fixture in main. Local search paths and display preferences remain under Grimoire's existing controls. No Cloth and its required `cloth_update=false` are one transaction. A conflicting pin blocks the transaction. Installing modules without a preset uses the internal empty base `complock-only`. Keep it out of the preset picker.
+
+Use `PerformancePlanPreview.conflicts` to explain the winning source and value and each overridden source and value for an operation. A null value denotes removal. `sourceSummary` lists the applied and overridden operation IDs per source. Local pins win. M1's held-back and skipped rows remain separate.
+
+Pass each diagnostic's `reasonKey` to i18n. Its evidence names the affected settings and sources. The optional action opens a focused review. No diagnostic edits files. `GRIM-PERF-1:` codes carry portable choices and gameplay pins only. Review the recipient's `hardwareMismatches`, `existingHud`, `localPinsKept`, revision changes and module states. Share import is read-only and grants no commit token. Re-preview accepted choices through the local preset and module APIs.
+
+## Updates and Patch Guard
+
+Use `previewComplockUpdates(ids, restore)` for a review, then commit the returned plan. Omit IDs to select all compatible changes. The convenience update methods follow the same checks. A catalog revision by itself never triggers a download. Published SHA-256, installed SHA-256 and canonical VPK identity are separate. An embedded identity by itself can identify a possible duplicate but cannot authorize replacement. Pins and local custom variants are excluded from automatic updates.
+
+A per-install journal stages files, metadata and performance history together. It recovers an interruption before another mod mutation. The previous update has one persistent rollback snapshot (up to 512 MiB) independent of 24-hour mod backups. Rollback refuses to overwrite later edits. It never uses a slot number as mod identity.
+
+Guard runs locally at startup, on gameinfo refresh and before a modded launch. A present Steam manifest must report `StateFlags = 4` for writes. Steam build ID, Steam last-update time, client version and the catalog's game label are independent. Protective mode pauses only changed sensitive resources. Warn-only reports findings. Strict mode additionally pauses HUD++ on an unvalidated build. A pause preserves intent, settings, variant and prior mount, and uses managed disabled storage. Disabling a paused mod cancels automatic restoration.
+
+Restore requires a matching signed per-component `validatedBuildId` or `validatedClientVersion`. Every supplied field must match. The sampled public revision 325000001 has neither field. Its `game` label alone never permits an automatic restore. Keep the module paused until a compatible declaration is available.
+
+## Feed, builders and QA
+
+The [catalog](https://deadlockconfig.com/docs/pack/pack-data.json) and [detached signature](https://deadlockconfig.com/docs/pack/pack-data.json.sig) use the [published Ed25519 public key](https://github.com/jcStanii/Complock-App/blob/7e02cbc21446ecb44ba08a62a11ca078e2111dd3/assets/manifest-public-key.txt). Main verifies exact bytes, rechecks the cached signature, rejects older or conflicting revisions and validates every downloaded VPK. The six-hour cache uses ETags. Explicit refresh and offline retries have a five-minute minimum interval. Requests share a rate limit of one per second with a burst of two. There is no background poll.
+
+For isolated QA, use `createComplockCatalog({ cacheDir, publicKey, loader, baseUrl, now })` in main with a dedicated cache. The deterministic fixture in `electron/main/services/__fixtures__/complock.ts` signs synthetic packs and serves the compressed artifacts in memory. No renderer input can change the verification key or origin.
+
+The independent `complockBuilderEnabled` toggle defaults off. With permission, `https://deadlockconfig.com` can use Forge v1 over loopback ports 43110 through 43114. Probe `GET /forge/v1/ping`, then send raw VPK bytes to `POST /forge/v1/install` with `Content-Type: application/octet-stream`, `X-Forge-Protocol: 1` and `X-Forge-Type: hpbars` or `hitsounds`. A 202 means confirmation is pending. Each accepted design starts disabled as a custom variant and stays outside automatic updates.
+
+## Privacy guide text for publication
+
+When you open or refresh CompLock's catalog, import a pack or request an install or update, Grimoire can contact deadlockconfig.com for the signed catalog, its signature and selected pack files. The site receives ordinary web request details such as your IP address and which files were requested. Hardware checks, launch options, installed mod lists, setup codes and Patch Guard stay on your computer. If you enable CompLock builder installs, deadlockconfig.com can check whether Grimoire is listening locally and offer a custom health bar or hit sound. Each install asks for confirmation. You can turn off the bridge for CompLock in Settings under Preferences.

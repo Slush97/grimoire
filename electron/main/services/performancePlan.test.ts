@@ -70,6 +70,15 @@ describe('pure performance planner', () => {
         ]));
         expect(result.skipped).toEqual([{ id: 'ConVars/cl_ragdoll_limit', reason: 'omitted' }]);
         expect(result.warnings).toContain('conflict');
+        expect(result.conflicts).toContainEqual({
+            id: 'ConVars/R_SSAO', winningSourceId: 'pinned-convars', winningSourceKind: 'pin', winningValue: '2',
+            overridden: [
+                { sourceId: 'base', sourceKind: 'bundled', value: '0' },
+                { sourceId: 'overlay', sourceKind: 'complock', value: '1' },
+                { sourceId: 'local-edits', sourceKind: 'override', value: '0' },
+            ],
+        });
+        expect(result.sourceSummary.find((s) => s.sourceId === 'overlay')?.overridden).toEqual(['ConVars/R_SSAO']);
         expect(result.layerSummaries.map(({ layer }) => layer)).toEqual(PERFORMANCE_LAYERS);
         expect(result.counts).toEqual({ sectionOps: 1, convars: 4, video: 1, heldBack: 4, skipped: 1 });
         expect(result.layerSummaries.reduce((a, s) => a + s.applied, 0)).toBe(6);
@@ -98,6 +107,7 @@ describe('pure performance planner', () => {
             kind: 'custom', id: 'boolean', version: '1', revision: 'bbbbbb', convars: [['r_ssao', 'false']],
         }] });
         expect(plan.warnings).toEqual([]);
+        expect(plan.conflicts).toEqual([]);
         expect(plan.effectiveConvars).toContainEqual(['r_ssao', 'false']);
     });
 

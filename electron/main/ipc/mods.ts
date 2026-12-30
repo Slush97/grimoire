@@ -194,6 +194,7 @@ function enrichMod(mod: Mod, categoryPaths = new Map<string, CategoryPaths | und
         bodyModelHeroes: bodyModels?.heroes,
         merged: metadata.merged,
         forgeInstall: metadata.forgeInstall,
+        complock: metadata.complock,
         lockerCosmetics: metadata.lockerCosmetics,
         lockerSounds: metadata.lockerSounds,
         abilitySounds: abilitySounds ?? undefined,

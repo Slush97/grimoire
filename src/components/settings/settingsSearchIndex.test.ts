@@ -73,6 +73,9 @@ describe('Settings search', () => {
     const backups = settingsContentFilter(searchSettings(entries, 'backups'));
     expect(backups.visible.has('settings-preferences-settings-sections-preferences-card')).toBe(true);
     expect(backups.visible.has('settings-preferences-settings-sections-integrations-card')).toBe(false);
+    const builder = settingsContentFilter(searchSettings(entries, 'CompLock'));
+    expect(builder.visible.has('settings-preferences-settings-sections-integrations-card')).toBe(true);
+    expect(builder.matches.has('settings-preferences-complock-builder-toggle')).toBe(true);
     const art = settingsContentFilter(searchSettings(entries, 'transparent'));
     expect(art.visible.has('settings-art-controls')).toBe(true);
     expect(art.visible.has('settings-appearance-settings-sections-appearance-card')).toBe(true);

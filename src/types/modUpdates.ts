@@ -20,6 +20,7 @@ export interface ModUpdateState {
   preparing: boolean;
   /** Local installed file IDs already claimed by update work. */
   updatingModIds: string[];
+  updatingComplockIds?: string[];
   manualRequests: ModUpdateManualRequest[];
   errors: ModUpdateError[];
   revision: number;

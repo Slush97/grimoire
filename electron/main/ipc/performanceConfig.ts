@@ -4,6 +4,9 @@ import { z } from 'zod';
 import { getUserDataPath } from '../utils/paths';
 import { configurePerformanceHistory } from '../services/performanceHistory';
 import { getHardwareProfile } from '../services/performanceHardware';
+import { catalogClient, complockRoot } from './complockContext';
+import { diagnosePerformanceSetup } from '../services/performanceDiagnostics';
+import { exportPerformanceSetupCode, previewPerformanceSetupImport } from '../services/performanceShare';
 import { PERFORMANCE_LAYERS } from '../services/performancePolicy';
 import { getActiveDeadlockPath, loadSettings } from '../services/settings';
 import { getGameinfoPath } from '../services/deadlock';
@@ -64,6 +67,12 @@ async function profiledPath(): Promise<string | null> {
 }
 
 ipcMain.handle('get-hardware-profile', () => getHardwareProfile(getActiveDeadlockPath()));
+ipcMain.handle('diagnose-performance-setup', async () =>
+    diagnosePerformanceSetup(await complockRoot(false), { catalog: catalogClient().cached() }));
+ipcMain.handle('export-performance-setup-code', async () =>
+    exportPerformanceSetupCode(await complockRoot(false), catalogClient().cached()));
+ipcMain.handle('preview-performance-setup-import', async (_, code: unknown) =>
+    previewPerformanceSetupImport(await complockRoot(false), z.string().max(24 * 1024).parse(code), catalogClient().cached()));
 ipcMain.handle('preview-performance-plan', async (_event, request: unknown = {}) =>
     previewPerformancePlan(await profiledPath(), requestSchema.parse(request)));
 ipcMain.handle('commit-performance-plan', async (_event, id: string) =>

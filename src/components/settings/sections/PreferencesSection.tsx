@@ -26,6 +26,7 @@ export default function PreferencesSection() {
   // time from a small range, so showing it is the only way a user can tell
   // which one to expect, and it confirms the toggle really took effect.
   const forgeEnabled = settings?.forgeLocalInstallEnabled ?? false;
+  const builderEnabled = settings?.complockBuilderEnabled ?? false;
   useEffect(() => {
     let cancelled = false;
     void window.electronAPI.getForgeBridgeStatus().then((status) => {
@@ -34,7 +35,7 @@ export default function PreferencesSection() {
     return () => {
       cancelled = true;
     };
-  }, [forgeEnabled]);
+  }, [forgeEnabled, builderEnabled]);
 
   return (
     <>
@@ -160,7 +161,7 @@ export default function PreferencesSection() {
               <span>
                 <Tx
                   k="forge.settings.description"
-                  fallback="Let deadlockforge.net send freshly forged mods straight to Grimoire, so you do not have to download and move the file yourself. Grimoire listens only on your own machine, accepts requests only from deadlockforge.net, and always asks before installing anything."
+                  fallback="Let deadlockforge.net send mods directly to Grimoire on this computer. Grimoire asks you to confirm each install."
                 />
                 {forgeEnabled && forgeStatus && (
                   <span className="mt-1 block font-mono text-xs opacity-70">
@@ -168,6 +169,22 @@ export default function PreferencesSection() {
                       ? t('forge.settings.listening', { port: forgeStatus.port })
                       : t('forge.settings.notListening')}
                   </span>
+                )}
+              </span>
+            }
+          />
+
+          <FilterDivider className="h-px bg-hl/5" />
+
+          <Toggle id="settings-preferences-complock-builder-toggle"
+            checked={builderEnabled}
+            onChange={(checked) => update({ complockBuilderEnabled: checked })}
+            label={t('forge.settings.complockLabel')}
+            description={
+              <span>
+                {t('forge.settings.complockDescription')}
+                {builderEnabled && forgeStatus && !forgeStatus.listening && (
+                  <span className="mt-1 block text-xs opacity-70">{t('forge.settings.notListening')}</span>
                 )}
               </span>
             }

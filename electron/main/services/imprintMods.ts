@@ -1,9 +1,10 @@
 import { promises as fs } from 'fs';
+import { assertUserOwnedVpk } from './complockOwnership';
 import { dirname } from 'path';
 import { randomUUID } from 'crypto';
 import { app } from 'electron';
 import { scanMods, healModFolders, runExclusiveModMutation, type Mod } from './mods';
-import { getModMetadata, setModMetadata, type ModMetadata } from './metadata';
+import { getModMetadata, hashFileSha256, setModMetadata, type ModMetadata } from './metadata';
 import { getActiveDeadlockPath, loadSettings } from './settings';
 import {
     readEmbeddedAddonInfo,
@@ -448,6 +449,10 @@ async function checkImprintAnomaly(
  */
 async function imprintModCore(mod: Mod): Promise<void> {
     const meta = getModMetadata(mod.metaKey);
+    assertUserOwnedVpk(mod.path);
+    if (meta?.complock && await hashFileSha256(mod.path) !== meta.complock.installedByteSha256) {
+        throw new Error('COMPLOCK_LOCALLY_MODIFIED');
+    }
     const existingModinfo = readEmbeddedModinfo(mod.path);
     const existingEmbed = readEmbeddedAddonInfo(mod.path) ?? undefined;
     const original =
@@ -465,6 +470,7 @@ async function imprintModCore(mod: Mod): Promise<void> {
     setModMetadata(mod.metaKey, {
         imprinted: true,
         imprintStale: false,
+        ...(meta?.complock ? { complock: { ...meta.complock, installedByteSha256: await hashFileSha256(mod.path) } } : {}),
         ...(hasValidStoredHash ? {} : { sha256: original.sha256 }),
     });
 }

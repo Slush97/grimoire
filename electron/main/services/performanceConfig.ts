@@ -27,6 +27,7 @@ import { createHash } from 'crypto';
 import { existsSync, readFileSync, writeFileSync } from 'fs';
 import { dirname, join } from 'path';
 import { getGameinfoPath } from './deadlock';
+import { assertSteamIdle } from './gameBuild';
 import { applyVideo, getVideoPath, isVideoPath, revertVideo, videoApplied, type VideoState } from './performanceVideo';
 import type {
     PerformanceConfigStatus,
@@ -85,6 +86,17 @@ function resolvePreset(
     version?: string | null
 ): PerformancePreset {
     const id = presetId ?? DEFAULT_PRESET_ID;
+    // Installing a coupled module alone must not opt the player into a
+    // performance preset. This empty base is never offered in the picker.
+    if (id === 'complock-only') {
+        const base = getPreset(DEFAULT_PRESET_ID);
+        return {
+            ...base, id, name: 'CompLock', author: 'HoppCX & jcStani', version: '1',
+            upstream: { ...base.upstream, credit: 'HoppCX & jcStani', url: 'https://deadlockconfig.com/',
+                commit: performanceDigest('complock-only'), license: 'CompLock' },
+            sectionOps: [], convars: [], convarLayout: [], optIn: [], video: [],
+        };
+    }
     if (version && !hasVersion(id, version)) {
         const extra = extraPresetResolver?.(id, version);
         if (extra && extra.id === id) return extra;
@@ -754,11 +766,14 @@ function prepareApply(
     deadlockPath: string,
     opts: ApplyOptions,
     reviewLatest: boolean,
-    replay?: AppliedState
+    replay?: AppliedState,
+    readOnly = false
 ): PreparedApply | PerformanceConfigStatus {
     const gameinfoPath = getGameinfoPath(deadlockPath);
     const history = new PerformanceHistory(deadlockPath);
-    history.recover();
+    if (readOnly) {
+        if (existsSync(history.pending)) throw new Error('PERFORMANCE_RECOVERY_REQUIRED');
+    } else history.recover();
     if (!replay && existsSync(history.suspended)) throw new Error('PERFORMANCE_SUSPENDED');
     if (!existsSync(gameinfoPath)) {
         return status('error', 'gameinfo.gi not found. Configure your Deadlock path first.');
@@ -790,7 +805,13 @@ function prepareApply(
     if (!/^[\w-]+$/.test(preset.id) || !/^[\w.+/-]+$/.test(preset.version) ||
         !/^[a-f0-9]{6,64}$/i.test(preset.upstream.commit)) throw new Error('PERFORMANCE_INVALID_SOURCE');
     const policy = policyFrom(opts, approved?.policy);
-    const additionalSources = opts.additionalSources ?? approved?.additionalSources ?? [];
+    const activeApproval = priorApproval ?? (sidecar && !sidecar.removed
+        ? approvedFor(deadlockPath, sidecar, sidecar.presetId)
+        : replay && existsSync(history.suspended) ? approved : null);
+    const activeModules = activeApproval?.additionalSources.filter(source => source.kind === 'complock') ?? [];
+    const additionalSources = opts.additionalSources ?? (replay
+        ? [...(approved?.additionalSources.filter(source => source.kind !== 'complock') ?? []), ...activeModules]
+        : approved?.additionalSources ?? activeModules);
     const optIns = (opts.optIns ?? (same && sidecar ? sidecar.optIns ?? [] : creatorDefaultOptIns(preset)))
         .filter((key) => preset.optIn.some((control) => control.key === key));
     const videoVariant = pickVideoVariant(preset, opts.videoVariant === undefined && reviewLatest && same
@@ -891,7 +912,7 @@ function prepareApply(
         ...policy, sources, hardware, overrides: perPresetOverrides, pinnedConvars: pins,
     });
     const unavailable = new Map<string, PerformancePlanWarning>();
-    if (applied) content = removeMarkers(content);
+    if (applied || (replay && existsSync(history.suspended))) content = removeMarkers(content);
     for (const op of plan.effectiveSectionOps) {
         const next = applyOp(content, op);
         if (next === null || (op.remove && next === content)) unavailable.set(operationId(op), 'missingSection');
@@ -1029,6 +1050,8 @@ function writePrepared(
     action: 'apply' | 'repair' | 'restore' = 'apply'
 ): PerformanceConfigStatus {
     const { files, approval, result } = prepared;
+    assertSteamIdle(deadlockPath);
+    assertCoupledSettings(approval.additionalSources, prepared.plan);
     const gameinfo = files[0];
     if (gameinfo.before && hasConVars(gameinfo.before)) {
         try {
@@ -1039,6 +1062,64 @@ function writePrepared(
         action, presetId: approval.preset.id, version: approval.preset.version, approvedDigest: performanceDigest(approval),
     }, approval);
     return result;
+}
+
+function assertCoupledSettings(sources: PerformancePlanSource[], plan: PerformancePlanPreview) {
+    if (sources.some(source => source.kind === 'complock' && source.id === 'complock-cloth') &&
+        !plan.effectiveConvars.some(([key, value]) => key.toLowerCase() === 'cloth_update' && normalizeConvarValue(value) === '0')) {
+        throw new Error('COMPLOCK_CLOTH_CONFLICT');
+    }
+}
+
+export function approvedPerformanceSetup(deadlockPath: string) {
+    const state = readAppliedState(getGameinfoPath(deadlockPath));
+    const approval = state && !state.removed ? approvedFor(deadlockPath, state, state.presetId) : null;
+    return {
+        presetId: state && !state.removed ? state.presetId : undefined, version: state?.version,
+        revision: approval?.preset.upstream.commit, optIns: state?.optIns ?? [],
+        policy: approval?.policy, pins: state?.pinnedConvars ?? {}, videoVariant: state?.videoVariant,
+        additionalSources: approval?.additionalSources ?? [],
+    };
+}
+
+/** Do not register a commit token for a third-party setup. The recipient
+ * reviews individual choices and can then ask for a normal local plan. */
+export function reviewSharedPerformanceSetup(deadlockPath: string, opts: ApplyOptions) {
+    const result = prepareApply(deadlockPath, {
+        ...opts, resetPolicy: true, safetyShield: true, allowDisplayOverrides: false, allowedKeys: [],
+    }, false, undefined, true);
+    if (!('plan' in result)) throw new Error('PERFORMANCE_IMPORT_UNAVAILABLE');
+    return result.plan;
+}
+
+/** Return a dry run. The caller must bind its ID and publish the record
+ * together with the reviewed artifacts under the mod mutation lock. */
+export function prepareModulePerformance(deadlockPath: string, modules: PerformancePlanSource[]) {
+    const current = approvedPerformanceSetup(deadlockPath);
+    const additionalSources = [...current.additionalSources.filter(s => s.kind !== 'complock'), ...modules];
+    if (performanceDigest(additionalSources) === performanceDigest(current.additionalSources)) return;
+    const presetId = current.presetId ?? BEGIN_RE.exec(readFileSync(getGameinfoPath(deadlockPath), 'utf8'))?.[1] ?? 'complock-only';
+    const last = presetId === 'complock-only' && !additionalSources.length;
+    const prepared = prepareApply(deadlockPath, { presetId, additionalSources, videoVariant: current.videoVariant }, false, undefined, true);
+    if (!('plan' in prepared)) throw new Error('COMPLOCK_CONFIG_INVALID');
+    assertCoupledSettings(additionalSources, prepared.plan);
+    const history = new PerformanceHistory(deadlockPath);
+    const backup = backupPathFor(getGameinfoPath(deadlockPath));
+    const before = prepared.files[0].before;
+    return {
+        preview: prepared.plan,
+        backup: before && !existsSync(backup) && !last
+            ? { path: backup, before: null, after: withoutManagedEdits(before) }
+            : undefined,
+        record: () => last
+            ? history.prepareRecord(removalFiles(deadlockPath), {
+                action: 'remove', presetId: null, version: null, approvedDigest: null,
+            })
+            : history.prepareRecord(prepared.files, {
+                action: 'apply', presetId, version: prepared.approval.preset.version,
+                approvedDigest: performanceDigest(prepared.approval),
+            }, prepared.approval),
+    };
 }
 
 const pendingPlans = new Map<string, { deadlockPath: string; opts: ApplyOptions }>();
@@ -1291,6 +1372,8 @@ export function removePerformanceConfig(deadlockPath: string | null): Performanc
     try {
         const history = new PerformanceHistory(deadlockPath);
         history.recover();
+        const modules = approvedPerformanceSetup(deadlockPath).additionalSources.filter(s => s.kind === 'complock');
+        if (modules.length) return applyPerformanceConfig(deadlockPath, { presetId: 'complock-only', additionalSources: modules });
         history.record(removalFiles(deadlockPath), {
             action: 'remove', presetId: null, version: null, approvedDigest: null,
         });
@@ -1535,6 +1618,11 @@ export function undoLastPerformanceChange(deadlockPath: string | null): Performa
             return status('error', 'PERFORMANCE_INVALID_BACKUP');
         }
         const active = state?.removed ? null : state;
+        const oldModules = active ? approvedFor(deadlockPath, active, active.presetId)?.additionalSources ?? [] : [];
+        const modules = (sources: PerformancePlanSource[]) => performanceDigest(sources.filter(s => s.kind === 'complock'));
+        if (modules(oldModules) !== modules(approvedPerformanceSetup(deadlockPath).additionalSources)) {
+            return status('error', 'COMPLOCK_ROLLBACK_REQUIRED');
+        }
         history.record(files, {
             action: 'undo', presetId: active?.presetId ?? null, version: active?.version ?? null,
             approvedDigest: active?.approvedDigest ?? null,
@@ -1583,12 +1671,21 @@ export function markPerformanceSetupWorking(deadlockPath: string, digest: string
 
 /** A temporary launch does not advance history. Its restore record is
  *  committed in the same transaction as the temporary removal. */
-export function suspendPerformanceConfig(deadlockPath: string): boolean {
+export function suspendPerformanceConfig(deadlockPath: string, keepCoupled = true): boolean {
     const history = new PerformanceHistory(deadlockPath);
     history.recover();
     if (existsSync(history.suspended)) throw new Error('PERFORMANCE_SUSPENDED');
     if (!existsSync(getGameinfoPath(deadlockPath))) return false;
     const files = removalFiles(deadlockPath);
+    // A temporary modded launch keeps VPKs mounted. Keep only the engine
+    // switch required by the mounted No Cloth artifact for that session.
+    if (keepCoupled && approvedPerformanceSetup(deadlockPath).additionalSources.some(s =>
+        s.kind === 'complock' && s.id === 'complock-cloth')) {
+        const text = files[0].after!;
+        const coupled = applyOp(text.replace(/\r\n/g, '\n'), { path: ['ConVars'], key: 'cloth_update', value: 'false' });
+        if (!coupled) throw new Error('COMPLOCK_CLOTH_CONFLICT');
+        files[0].after = text.includes('\r\n') ? coupled.replace(/\n/g, '\r\n') : coupled;
+    }
     if (files.every((file) => file.before === file.after)) return false;
     history.transaction([...files, { path: history.suspended, before: null, after: JSON.stringify(files) }]);
     return true;
@@ -1614,6 +1711,7 @@ export function resumePerformanceConfig(deadlockPath: string): void {
         // on those bytes so other in-game changes aren't rolled back.
         const prepared = prepareApply(deadlockPath, replayOptions(state), false, state);
         if (!('plan' in prepared)) throw new Error('PERFORMANCE_RECOVERY_CONFLICT');
+        assertCoupledSettings(prepared.approval.additionalSources, prepared.plan);
         history.saveApproval(prepared.approval);
         files = prepared.files;
     }

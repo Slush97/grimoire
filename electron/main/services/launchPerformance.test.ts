@@ -11,7 +11,7 @@ import {
 const h = vi.hoisted(() => ({ root: '', open: vi.fn(), inspectFailed: false }));
 vi.mock('electron', () => ({ app: { getPath: () => h.root }, shell: { openExternal: h.open } }));
 vi.mock('./steamRoots', () => ({ getSteamRoots: () => [], findBottleForPath: () => null }));
-vi.mock('./settings', () => ({ getActiveDeadlockPath: () => h.root, loadSettings: () => ({}) }));
+vi.mock('./settings', () => ({ getActiveDeadlockPath: () => h.root, loadSettings: () => ({}), isDevModeEnabled: () => false }));
 vi.mock('./modSafetyAudit', () => ({ assertActiveModsSafety: async () => {} }));
 vi.mock('./mods', () => ({ runExclusiveModMutation: (run: () => unknown) => run() }));
 vi.mock('./launchOptions', () => ({ isSteamRunning: async () => true }));
@@ -45,6 +45,19 @@ afterEach(() => {
 });
 
 describe('launching without managed performance settings', () => {
+    it('refuses the launch before touching the game or Steam while Steam is updating', async () => {
+        const root = join(h.root, 'steamapps', 'common', 'Deadlock');
+        mkdirSync(dirname(getGameinfoPath(root)), { recursive: true });
+        writeFileSync(getGameinfoPath(root), installed);
+        writeFileSync(join(h.root, 'steamapps', 'appmanifest_1422450.acf'), '"AppState" { "StateFlags" "1028" }');
+        const beforeLaunch = vi.fn();
+        await expect(launchModded({ deadlockPath: root, launchWithoutPerformance: true, beforeLaunch }))
+            .rejects.toThrow('STEAM_UPDATING');
+        expect(h.open).not.toHaveBeenCalled();
+        expect(beforeLaunch).not.toHaveBeenCalled();
+        expect(readFileSync(getGameinfoPath(root), 'utf8')).toBe(installed);
+    });
+
     it('keeps settings out until a confirmed exit, even when a process query fails', async () => {
         expect(suspendPerformanceConfig(h.root)).toBe(true);
         const probe = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true)

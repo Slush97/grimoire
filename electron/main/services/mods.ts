@@ -3,6 +3,10 @@ import { join, dirname, basename, resolve } from 'path';
 import { createHash, randomBytes } from 'crypto';
 import { getAddonsPath, getDisabledPath, getAddonFolderPaths, peekModFolders, isValidDeadlockPath, getGrimoirePath, createNextOverflowFolder, overflowAddonsPath, MAX_ADDON_FOLDERS, metaKeyFor, isPriorityFolderPath, isReservedPriorityVpkPath, PRIORITY_FIRST_SLOT } from './deadlock';
 import { fixGameinfo, getGameinfoStatus } from './system';
+import { assertSteamIdle } from './gameBuild';
+import { assertUserOwnedVpk } from './complockOwnership';
+import { deleteComplockModUnlocked, setComplockEnabledUnlocked } from './complockInstall';
+import { CompLockTransaction } from './complockTransaction';
 import { getMetadataPath, getModMetadata, setModMetadata, removeModMetadata, migrateModMetadata, applyModMetadataBatch, pruneOrphanMetadata, type ModMetadata } from './metadata';
 import { compareFileContents } from './fileMatch';
 import { resolveVpkIdentity, readEmbeddedAddonInfo, carryForwardOriginalIdentity } from './vpkIdentity';
@@ -152,6 +156,8 @@ function assertUnambiguousSourceStem(dirVpkPath: string, folderEntries: string[]
  * moves with the bytes, so every rename of a managed VPK goes through here.
  */
 async function renameVpkSet(from: string, to: string, chunkNames?: string[], toChunkNames?: string[]): Promise<void> {
+    assertUserOwnedVpk(from);
+    assertUserOwnedVpk(to);
     if (isReservedPriorityVpkPath(to)) {
         throw new Error(`Cannot move user mod into reserved Locker slot: ${basename(to)}`);
     }
@@ -536,6 +542,8 @@ async function renameVpkSetsViaTemp(
     // instead of listing a directory on every individual set rename.
     const steps: Array<{ from: string; to: string; tmp: string; chunks: string[]; tmpChunks: string[]; toChunks: string[] }> = [];
     for (const [i, { from, to }] of moves.entries()) {
+        assertUserOwnedVpk(from);
+        assertUserOwnedVpk(to);
         if (isReservedPriorityVpkPath(to)) {
             throw new Error(`Cannot move user mod into reserved Locker slot: ${basename(to)}`);
         }
@@ -769,6 +777,7 @@ async function deleteVpkSet(path: string): Promise<void> {
  *  layer's enrichMod builds from this plus the metadata sidecar (globalType,
  *  lockerCosmetics, abilitySounds, ...). Keep new wire-only fields there. */
 export interface Mod {
+    complock?: import('../../../src/types/complock').CompLockModuleMeta;
     id: string;
     name: string;
     fileName: string;
@@ -831,7 +840,7 @@ export interface Mod {
  * Parse VPK filename to extract priority (pak##_dir.vpk / pak##_000.vpk format,
  * case-insensitive so mixed-case PAK05_DIR.VPK still reserves its slot).
  */
-function parseVpkPriority(filename: string): number | null {
+export function parseVpkPriority(filename: string): number | null {
     const lower = filename.toLowerCase();
     if (
         !lower.startsWith('pak') ||
@@ -2094,9 +2103,16 @@ function withModMutationLock<T>(fn: (healedMods?: Mod[]) => Promise<T>, opts: Mo
         if (!opts.exemptFromVanillaWindow && isVanillaWindowActive()) {
             throw new Error(VANILLA_WINDOW_LOCK_MESSAGE);
         }
+        const root = opts.healPath ?? activePath;
+        if (root) assertSteamIdle(root);
         await beginModMutationRunningScope();
         try {
             const recoveryPath = opts.healPath || activePath;
+            if (recoveryPath) {
+                // Never heal or renumber a VPK that still belongs to a
+                // partially published multi-file transaction.
+                await new CompLockTransaction(recoveryPath).recover();
+            }
             const recoveryStatus = recoveryPath
                 ? flushPendingMetadataRecoveries(recoveryPath)
                 : 'clean';
@@ -2266,6 +2282,11 @@ async function enableModImpl(deadlockPath: string, modId: string): Promise<Mod> 
 
     if (!targetMod) {
         throw new Error(`Mod not found: ${modId}`);
+    }
+
+    const component = getModMetadata(targetMod.metaKey)?.complock;
+    if (component && !targetMod.enabled) {
+        return (await setComplockEnabledUnlocked(deadlockPath, component.componentId, true, targetMod))!;
     }
 
     if (targetMod.enabled) {
@@ -2450,6 +2471,11 @@ async function disableModImpl(deadlockPath: string, modId: string): Promise<Mod>
         throw new Error(`Mod not found: ${modId}`);
     }
 
+    const component = getModMetadata(targetMod.metaKey)?.complock;
+    if (component && (targetMod.enabled || component.wantedEnabled)) {
+        return (await setComplockEnabledUnlocked(deadlockPath, component.componentId, false, targetMod))!;
+    }
+
     if (!targetMod.enabled) {
         return targetMod;
     }
@@ -2530,6 +2556,7 @@ export async function deleteModsUnlocked(
         return mod && mod.size === entry.size && mod.installedAt === entry.installedAt ? mod : undefined;
     });
     assertCanMoveLoadedGameMods(resolved.filter((m) => m !== undefined));
+    for (const mod of resolved) if (mod) assertUserOwnedVpk(mod.path);
 
     const skipped: string[] = [];
     for (const [i, target] of resolved.entries()) {
@@ -2538,11 +2565,13 @@ export async function deleteModsUnlocked(
             await captureModBackup(target.path, isPriorityFolderPath(target.path)
                 ? { ...metadata, priorityMod: true }
                 : metadata, target.name);
-            await deleteVpkSet(target.path);
-            // Metadata is keyed by metaKey. Left behind, the next mod
-            // assigned the same slot would inherit the deleted mod's
-            // gameBananaId, thumbnail, category, etc. via setModMetadata's merge.
-            removeModMetadata(target.metaKey);
+            if (metadata?.complock) {
+                await deleteComplockModUnlocked(deadlockPath, target, metadata.complock.componentId);
+            } else {
+                await deleteVpkSet(target.path);
+                // A later mod assigned the same slot must not inherit this identity.
+                removeModMetadata(target.metaKey);
+            }
         } else {
             skipped.push(entries[i].id);
         }

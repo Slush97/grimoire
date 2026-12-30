@@ -1,5 +1,5 @@
 /**
- * Loopback HTTP bridge for DeadlockForge 1-click installs.
+ * Loopback HTTP bridge for DeadlockForge and CompLock builder installs.
  *
  * DeadlockForge forges VPKs client-side, so there is no hosted URL to pass
  * through the `grimoire://` protocol. This listener lets the site hand us the
@@ -15,8 +15,8 @@
  *  - Host header pinned to loopback (anti-DNS-rebinding)
  *  - Content-Type + custom header force a CORS preflight on every install
  *  - write-only surface: ping leaks no user data, there are no read endpoints
- *  - off by default, behind a settings toggle
- *  - user confirmation dialog before anything touches disk
+ *  - separate settings for each integration, both off by default
+ *  - user confirmation before installing a staged temporary file
  *  - one outstanding confirmation, plus a per-origin cooldown
  *  - size envelope enforced on real bytes received, not the declared length
  *  - VPK magic verified before install
@@ -45,6 +45,8 @@ import {
     FORGE_PROTOCOL_HEADER,
     FORGE_PROTOCOL_VERSION,
     FORGE_TYPE_HEADER,
+    COMPLOCK_BUILDER_ORIGIN,
+    complockBuilderType,
     decodeHeaderValue,
     hasVpkMagic,
     normalizeForgeType,
@@ -246,9 +248,8 @@ function awaitConfirmation(request: ForgeInstallRequest): Promise<boolean> {
  * verifiable origin: any page can fire it, so the prompt must not claim a
  * specific site asked. Second, saying yes only opens the listener. It does not
  * install anything: the origin allowlist still gates who may talk to it, and
- * every install still goes through its own confirmation. So the worst outcome
- * of a mistaken yes is an open loopback port that only deadlockforge.net can
- * use.
+ * every install still goes through its own confirmation. This prompt only
+ * enables DeadlockForge. CompLock has a separate opt-in in Settings.
  */
 export function requestForgeEnable(): void {
     if (loadSettings().forgeLocalInstallEnabled) return;
@@ -416,13 +417,19 @@ async function handleInstall(
             sanitizeForgeString(
                 decodeHeaderValue(req.headers[FORGE_NAME_HEADER] as string | undefined),
                 FORGE_MAX_NAME_LENGTH
-            ) || 'DeadlockForge mod';
+            ) || (origin === COMPLOCK_BUILDER_ORIGIN ? 'CompLock' : 'DeadlockForge mod');
         const author =
             sanitizeForgeString(
                 decodeHeaderValue(req.headers[FORGE_AUTHOR_HEADER] as string | undefined),
                 FORGE_MAX_AUTHOR_LENGTH
             ) || undefined;
-        const type = normalizeForgeType(req.headers[FORGE_TYPE_HEADER] as string | undefined);
+        const rawType = req.headers[FORGE_TYPE_HEADER] as string | undefined;
+        const builder = origin === COMPLOCK_BUILDER_ORIGIN;
+        const type = builder ? complockBuilderType(rawType) : normalizeForgeType(rawType);
+        if (builder && !type) {
+            sendRejection(res, { ok: false, reason: 'BAD_BUILDER_TYPE', status: 400 });
+            return;
+        }
 
         const request: ForgeInstallRequest = {
             requestId,
@@ -440,7 +447,7 @@ async function handleInstall(
         sendJson(res, 202, { status: 'pending-confirm' });
 
         const accepted = await awaitConfirmation(request);
-        if (!accepted) return;
+        if (!accepted || !originEnabled(origin)) return;
 
         try {
             await installHandler?.(request);
@@ -458,10 +465,20 @@ async function handleInstall(
     }
 }
 
+function originEnabled(origin?: string) {
+    const settings = loadSettings();
+    return origin === COMPLOCK_BUILDER_ORIGIN ? settings.complockBuilderEnabled : settings.forgeLocalInstallEnabled;
+}
+
+function bridgeEnabled() {
+    const settings = loadSettings();
+    return settings.forgeLocalInstallEnabled || settings.complockBuilderEnabled;
+}
+
 function handleRequest(req: IncomingMessage, res: ServerResponse): void {
     // Re-read settings per request so toggling the kill switch takes effect
     // immediately, without needing a restart.
-    if (!loadSettings().forgeLocalInstallEnabled) {
+    if (!originEnabled(req.headers.origin)) {
         sendRejection(res, { ok: false, reason: 'BRIDGE_DISABLED', status: 403 }, req);
         return;
     }
@@ -471,6 +488,7 @@ function handleRequest(req: IncomingMessage, res: ServerResponse): void {
     // regardless of any user setting.
     const originCheck = validateOrigin(req.headers.origin, {
         allowDevOrigins: !app.isPackaged,
+        allowComplock: true,
     });
     if (!originCheck.ok) {
         // Note: no CORS headers on a rejection, so a disallowed page cannot
@@ -568,11 +586,7 @@ export function configureForgeBridge(
 }
 
 /**
- * Start the bridge if the user has enabled it.
- *
- * The listener does not exist at all while the toggle is off, so the attack
- * surface for the large majority of users who never touch DeadlockForge is
- * exactly zero.
+ * Start the bridge if the user has enabled at least one integration.
  */
 export async function startForgeBridge(): Promise<void> {
     // Serialize on the in-flight start rather than on `server`, which is only
@@ -586,7 +600,7 @@ export async function startForgeBridge(): Promise<void> {
     if (server) return;
 
     startInFlight = (async () => {
-        if (!loadSettings().forgeLocalInstallEnabled) return;
+        if (!bridgeEnabled()) return;
         if (!installHandler) {
             console.warn('[forgeBridge] configureForgeBridge() not called, refusing to start');
             return;
@@ -645,7 +659,7 @@ export async function stopForgeBridge(): Promise<void> {
  * requests on it.
  */
 export async function syncForgeBridgeWithSettings(): Promise<void> {
-    const enabled = loadSettings().forgeLocalInstallEnabled;
+    const enabled = bridgeEnabled();
     if (enabled && !server) {
         await startForgeBridge();
     } else if (!enabled && server) {

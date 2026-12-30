@@ -1,9 +1,14 @@
 import type { ProfileShuffle } from '../lib/profileShuffle';
 import type {
     PerformanceHardwareProfile, PerformanceHistoryEntry, PerformancePlanPreview,
-    PerformancePlanRequest, PerformanceUpstreamDiff,
+    PerformancePlanRequest, PerformanceUpstreamDiff, PerformanceDiagnostic, PerformanceSetupImport,
 } from './performance';
 export type * from './performance';
+import type {
+    CompLockCatalog, CompLockInstallRequest, CompLockPreview, CompLockSetup, CompLockUpdate, HudOwnership,
+    PatchGuardResult, PatchPolicy,
+} from './complock';
+export type * from './complock';
 import type { AppTheme } from '../lib/theme';
 import type { ModSafetyPrompt, InstalledModSafety } from './modSafety';
 import type { ChooseModUpdateReplacementArgs, ModUpdateState, StartModUpdatesArgs } from './modUpdates';
@@ -146,6 +151,7 @@ export interface CleanupResult {
 
 export interface GameinfoStatus {
     configured: boolean;
+    patchGuard?: PatchGuardResult;
     /** Why, as a code the renderer can word for users; `message` stays the
      *  technical detail. 'language-paths-missing' and 'boot-paths-missing'
      *  still load mods. */
@@ -687,8 +693,8 @@ export interface OneClickSuspiciousFilesData {
 }
 
 /**
- * An install offered by deadlockforge.net over the local bridge, awaiting the
- * user's confirmation.
+ * An install offered by an enabled builder over the local bridge, awaiting
+ * the user's confirmation.
  *
  * Every field here has already been validated or sanitized in the main process.
  * `sizeBytes` is what the bridge actually received, never a caller-supplied
@@ -1337,6 +1343,26 @@ export interface ElectronAPI {
     fixGameinfo: () => Promise<GameinfoStatus>;
     getPerformanceConfigStatus: () => Promise<PerformanceConfigStatus>;
     getHardwareProfile: () => Promise<PerformanceHardwareProfile>;
+    diagnosePerformanceSetup: () => Promise<PerformanceDiagnostic[]>;
+    exportPerformanceSetupCode: () => Promise<string>;
+    previewPerformanceSetupImport: (code: string) => Promise<PerformanceSetupImport>;
+    getComplockCatalog: (force?: boolean) => Promise<CompLockCatalog>;
+    getComplockSetup: () => Promise<CompLockSetup>;
+    previewComplockInstall: (request: CompLockInstallRequest) => Promise<CompLockPreview>;
+    commitComplockPlan: (id: string, approvedFingerprints?: string[]) => Promise<CompLockSetup>;
+    cancelComplockPlan: (id: string) => Promise<void>;
+    adoptComplockInstall: (hudOwnership?: HudOwnership) => Promise<CompLockPreview>;
+    importComplockPackZip: (hudOwnership?: HudOwnership) => Promise<CompLockPreview | null>;
+    setComplockEnabled: (componentId: string, enabled: boolean) => Promise<CompLockSetup>;
+    resolveHudOwnership: (ownership: HudOwnership, variantId?: string, approvedFingerprints?: string[]) => Promise<CompLockSetup>;
+    pinComplockRevision: (componentId: string, pinned: boolean) => Promise<CompLockSetup>;
+    rollbackComplockUpdate: () => Promise<CompLockSetup>;
+    checkComplockUpdates: (force?: boolean) => Promise<CompLockUpdate[]>;
+    previewComplockUpdates: (componentIds?: string[], restore?: boolean) => Promise<CompLockPreview | null>;
+    updateComplockComponents: (componentIds?: string[]) => Promise<CompLockSetup>;
+    updateAndRestorePatchPausedModules: (componentIds?: string[]) => Promise<CompLockSetup>;
+    runPatchGuard: () => Promise<PatchGuardResult>;
+    setPatchGuardPolicy: (policy: PatchPolicy) => Promise<PatchPolicy>;
     previewPerformancePlan: (request?: PerformancePlanRequest) => Promise<PerformancePlanPreview>;
     commitPerformancePlan: (planId: string) => Promise<PerformanceConfigStatus>;
     getPerformanceUpstreamDiff: (presetId: string, bundledOnly?: boolean) => Promise<PerformanceUpstreamDiff>;
@@ -1419,7 +1445,7 @@ export interface ElectronAPI {
         selected: string[] | null
     ) => Promise<void>;
 
-    // DeadlockForge local install bridge
+    // DeadlockForge and CompLock local install bridge
     onForgeInstallRequest: (
         callback: (data: ForgeInstallRequestData) => void
     ) => () => void;

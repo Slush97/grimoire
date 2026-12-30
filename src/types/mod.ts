@@ -662,6 +662,7 @@ export interface ModTagOverrides {
 }
 
 export interface Mod {
+  complock?: import('./complock').CompLockModuleMeta;
   safety?: import('./modSafety').ModSafetySnapshot;
   outdatedVdata?: OutdatedVdata[];
   staleModels?: StaleModel[];
@@ -1203,6 +1204,8 @@ export interface AppSettings {
    *  Off by default, so no listener exists at all unless the user asks for it.
    *  Every install still goes through a confirmation dialog. */
   forgeLocalInstallEnabled: boolean;
+  /** Independent permission for HP Bar and Hitsound Builder handoffs. */
+  complockBuilderEnabled: boolean;
   /** How mods marked NSFW are shown app-wide. `hide` also drops them from
    *  Browse; surfaces that can't drop a mod (Installed, Locker) blur instead. */
   nsfwContentMode: NsfwContentMode;

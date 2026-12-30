@@ -4,6 +4,7 @@ import { dirname, join, resolve } from 'path';
 import type { PerformanceHistoryEntry, PerformancePlanPreview, PerformancePolicyOptions } from '../../../src/types/performance';
 import type { PerformancePreset } from './performanceConfigData';
 import { getGameinfoPath } from './deadlock';
+import { assertSteamIdle } from './gameBuild';
 import { isVideoPath } from './performanceVideo';
 import { performanceDigest, type PerformancePlanSource } from './performancePlan';
 
@@ -185,12 +186,14 @@ export class PerformanceHistory {
     recover(): void {
         const raw = readPerformanceFile(this.pending);
         if (raw === null) return;
+        assertSteamIdle(this.deadlockPath);
         const { id, files } = JSON.parse(raw) as Journal;
         if (!/^[a-f0-9-]{36}$/.test(id)) throw new Error('PERFORMANCE_INVALID_JOURNAL');
         this.validate(files);
         let failure: unknown;
         for (const file of [...files].reverse()) {
             try {
+                assertSteamIdle(this.deadlockPath);
                 const live = readPerformanceFile(file.path);
                 if (live !== file.before && live !== file.after) throw new Error('PERFORMANCE_RECOVERY_CONFLICT');
                 if (live !== file.before) replace(file.path, file.before);
@@ -206,6 +209,7 @@ export class PerformanceHistory {
     }
 
     transaction(changes: PerformanceFileChange[]): void {
+        assertSteamIdle(this.deadlockPath);
         this.recover();
         this.validate(changes);
         const files = changes.filter((file) => file.before !== file.after);
@@ -223,6 +227,7 @@ export class PerformanceHistory {
                 if (file.after !== null) stage(file.path, file.after, id);
             }
             for (const file of files) {
+                assertSteamIdle(this.deadlockPath);
                 ensureCurrent(file);
                 if (file.after === null) drop(file.path);
                 else renameSync(file.path + '.grimoire-' + id + '.tmp', file.path);
@@ -235,7 +240,18 @@ export class PerformanceHistory {
     }
 
     record(files: PerformanceFileChange[], metadata: Metadata, approval?: ApprovedPerformancePlan): void {
+        const record = this.prepareRecord(files, metadata, approval);
+        if (!record) return;
+        this.transaction(record.files);
+        record.finish();
+    }
+
+    /** A coupled module publishes this same index and these same files in
+     * its VPK journal. Immutable blobs are harmless until the index commits. */
+    prepareRecord(files: PerformanceFileChange[], metadata: Metadata, approval?: ApprovedPerformancePlan) {
+        assertSteamIdle(this.deadlockPath);
         this.recover();
+        this.validate(files);
         if (existsSync(this.suspended)) throw new Error('PERFORMANCE_SUSPENDED');
         if (files.every((f) => f.before === f.after)) return;
         mkdirSync(this.dir, { recursive: true });
@@ -253,7 +269,13 @@ export class PerformanceHistory {
         if (metadata.action === 'undo') index.undo.shift();
         else index.undo.unshift(id);
         index.undo = index.undo.filter((key) => index.entries.some((e) => e.id === key));
-        this.transaction([...files, { path: this.index, before, after: JSON.stringify(index) }]);
+        return {
+            files: [...files, { path: this.index, before, after: JSON.stringify(index) }],
+            finish: () => this.prune(index, retired),
+        };
+    }
+
+    private prune(index: Index, retired: PerformanceHistoryEntry[]) {
         // Cleanup is outside the transaction. A retained before-image can
         // still reference the previous approval, so keep those digests too.
         for (const old of retired) {

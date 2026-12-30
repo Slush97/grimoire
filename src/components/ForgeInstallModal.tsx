@@ -9,7 +9,7 @@ import { getForgeBadgePath } from '../lib/assetPath';
 import type { ForgeInstallRequestData } from '../types/electron';
 
 /**
- * Confirmation dialog for a mod handed over by deadlockforge.net.
+ * Confirmation dialog for a mod handed over by an allowed builder site.
  *
  * This dialog is the security boundary for the whole local-install feature.
  * Any page that gets past the origin allowlist can ask to install something,
@@ -56,6 +56,7 @@ export default function ForgeInstallModal({
     // meaning, and showing it plainly is what lets a user notice a prompt they
     // did not expect.
     const displayOrigin = data.origin.replace(/^https?:\/\//, '');
+    const isComplock = data.origin === 'https://deadlockconfig.com';
 
     const goToSettings = () => {
         onRespond(false);
@@ -66,12 +67,12 @@ export default function ForgeInstallModal({
         <Modal open onClose={() => onRespond(false)} labelledBy={titleId} size="sm">
             <ModalBody className="pt-5">
             <div className="flex items-start gap-4">
-                <img
+                {!isComplock && <img
                     src={getForgeBadgePath()}
                     alt=""
                     aria-hidden
                     className="h-12 w-12 flex-shrink-0 rounded-sm border border-border object-cover"
-                />
+                />}
                 <div className="min-w-0">
                     <h2 id={titleId} className="font-reaver text-base font-semibold text-text-primary">
                         {needsGamePath
@@ -120,7 +121,7 @@ export default function ForgeInstallModal({
                     </dl>
 
                     <p className="mt-3 text-xs text-text-secondary">
-                        {t('forge.install.disclaimer')}
+                        {isComplock ? t('forge.install.complockDisclaimer') : t('forge.install.disclaimer')}
                     </p>
                 </>
             )}

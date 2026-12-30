@@ -87,7 +87,7 @@ interface ConflictFileIndex {
 // so ignores and metadata edits never require invalidating this index.
 let lastFileIndex: ConflictFileIndex | undefined;
 
-function conflictFileIndex(sources: string[][]): ConflictFileIndex {
+export function conflictFileIndex(sources: string[][]): ConflictFileIndex {
     const previous = lastFileIndex;
     if (previous && previous.sources.length === sources.length &&
         sources.every((files, i) => files === previous.sources[i])) {

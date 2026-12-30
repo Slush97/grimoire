@@ -11,7 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 // origins the DeadlockForge dev server needs.
 vi.mock('electron', () => ({ BrowserWindow: class { }, app: { isPackaged: false } }));
 
-const settings = { forgeLocalInstallEnabled: true, devMode: false };
+const settings = { forgeLocalInstallEnabled: true, complockBuilderEnabled: false, devMode: false };
 const saved: Record<string, unknown>[] = [];
 vi.mock('./settings', () => ({
     loadSettings: () => settings,
@@ -161,6 +161,7 @@ beforeEach(async () => {
     autoAccept = true;
     enablePrompts = 0;
     settings.forgeLocalInstallEnabled = true;
+    settings.complockBuilderEnabled = false;
     settings.devMode = false;
 
     configureForgeBridge(
@@ -207,6 +208,42 @@ describe('bind', () => {
         settings.forgeLocalInstallEnabled = false;
         await startForgeBridge();
         expect(getForgeBridgePort()).toBeNull();
+    });
+});
+
+describe('CompLock builders', () => {
+    const headers = { Origin: 'https://deadlockconfig.com', 'X-Forge-Type': 'hpbars' };
+    it('requires its own opt-in and exact origin, with a separate DeadlockForge kill switch', async () => {
+        expect((await install(makeVpk(), headers)).status).toBe(403);
+        settings.complockBuilderEnabled = true;
+        settings.forgeLocalInstallEnabled = false;
+        expect((await install(makeVpk())).status).toBe(403);
+        expect((await install(makeVpk(), { ...headers, Origin: headers.Origin + '.example.com' })).status).toBe(403);
+        expect((await install(makeVpk(), headers)).status).toBe(202);
+        await settle();
+        expect(prompted).toHaveLength(1);
+        expect(installed).toMatchObject([{ origin: headers.Origin, type: 'hpbars' }]);
+    });
+
+    it('retains VPK magic checks', async () => {
+        settings.complockBuilderEnabled = true;
+        expect((await install(Buffer.alloc(4096), headers)).status).toBe(400);
+        expect(prompted).toHaveLength(0);
+    });
+
+    it('rejects an unrecognized builder type', async () => {
+        settings.complockBuilderEnabled = true;
+        expect((await install(makeVpk(), { ...headers, 'X-Forge-Type': 'other' })).status).toBe(400);
+        expect(prompted).toHaveLength(0);
+    });
+
+    it('requires explicit consent for hitsounds', async () => {
+        settings.complockBuilderEnabled = true;
+        autoAccept = false;
+        expect((await install(makeVpk(), { ...headers, 'X-Forge-Type': 'hitsounds' })).status).toBe(202);
+        await settle();
+        expect(prompted).toMatchObject([{ origin: headers.Origin, type: 'hitsounds' }]);
+        expect(installed).toHaveLength(0);
     });
 });
 

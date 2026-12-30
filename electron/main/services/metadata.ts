@@ -9,6 +9,7 @@ import { isDevModeEnabled } from './settings';
 import { normalizeCategoryLabel } from '../../../src/lib/categoryPaths';
 
 export interface ModMetadata {
+    complock?: import('../../../src/types/complock').CompLockModuleMeta;
     movementFx?: import('../../../src/lib/movementFx').MovementFxChoice;
     modName?: string;      // The human-readable mod name from GameBanana
     /** GameBanana submitter name, captured at download time. Absent for local
@@ -25,7 +26,7 @@ export interface ModMetadata {
     sourceSection?: string;
     nsfw?: boolean;
     isArchived?: boolean;   // True when the downloaded GameBanana file is from the archived files list
-    sha256?: string;       // SHA-256 hash of the installed VPK file contents
+    sha256?: string;       // Canonical VPK identity, including an embedded original hash
     variantLabel?: string;  // User-provided label to disambiguate variants of the same mod
     fileDescription?: string;  // GameBanana file "header" (_sDescription) — author's per-file label, used as fallback when the user hasn't named the variant
     sourceFileName?: string;   // Original GameBanana filename stem (e.g. "galaxy_rem_gold") — used as a label fallback when the author didn't set a file header
@@ -206,6 +207,7 @@ export function hasModIdentity(meta: ModMetadata): boolean {
         meta.tagOverrides !== undefined ||
         meta.merged !== undefined ||
         meta.forgeInstall !== undefined ||
+        meta.complock !== undefined ||
         meta.lockerCosmetics !== undefined ||
         meta.lockerSounds !== undefined ||
         meta.lockerColors !== undefined ||
@@ -338,6 +340,11 @@ export function saveMetadata(metadata: ModMetadataMap): void {
 export function getModMetadata(fileName: string): ModMetadata | undefined {
     const metadata = loadMetadata();
     return metadata[fileName];
+}
+
+/** Called after a journal has replaced the sidecar outside saveMetadata. */
+export function invalidateMetadataCache(): void {
+    metadataCache = null;
 }
 
 /**
@@ -710,7 +717,7 @@ export function pruneOrphanMetadata(validKeys: Set<string>, deadlockPath: string
  * sidecar cannot be read or parsed, preventing a transient read error from
  * overwriting existing mod identities with an empty map.
  */
-function loadMetadataStrict(): ModMetadataMap {
+export function loadMetadataStrict(): ModMetadataMap {
     const path = getMetadataPath();
     if (!existsSync(path)) {
         metadataCache = null;

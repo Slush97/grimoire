@@ -92,12 +92,34 @@ export type PerformancePlanWarning =
     | 'missingSection' | 'videoMissing' | 'videoInvalid' | 'videoEdited'
     | 'dependency' | 'conflict' | 'vulkanBlur' | 'unknownMemory' | 'shieldOff';
 
+export type PerformanceSourceKind = 'bundled' | 'tracked' | 'complock' | 'custom' | 'override' | 'pin';
+
+export interface PerformancePlanConflict {
+    id: string;
+    winningSourceId: string;
+    winningSourceKind: PerformanceSourceKind;
+    /** Null is a section removal. */
+    winningValue: string | null;
+    overridden: Array<{ sourceId: string; sourceKind: PerformanceSourceKind; value: string | null }>;
+}
+
+export interface PerformanceSourceSummary {
+    sourceId: string;
+    sourceKind: PerformanceSourceKind;
+    version?: string;
+    revision?: string;
+    applied: string[];
+    overridden: string[];
+}
+
 export interface PerformancePlanPreview {
     planId: string;
     presetId: string;
     version: string;
     revision: string;
     sourceDigest: string;
+    conflicts: PerformancePlanConflict[];
+    sourceSummary: PerformanceSourceSummary[];
     effectiveSectionOps: PerformanceOperation[];
     effectiveConvars: Array<[string, string]>;
     effectiveVideo: Array<[string, string]>;
@@ -128,4 +150,43 @@ export interface PerformanceHistoryEntry {
     version: string | null;
     approvedDigest: string | null;
     working: boolean;
+}
+
+export type PerformanceDiagnosticSource = 'gameinfo.gi' | 'video.txt' | 'autoexec.cfg' | 'launchOptions' | 'mods';
+export type PerformanceDiagnosticKey =
+    | 'frameCaps' | 'textureStarvation' | 'rendererMismatch' | 'vendorMismatch'
+    | 'riskyEngine' | 'shadowedModule' | 'sinnersLights' | 'unreadable';
+
+export interface PerformanceDiagnostic {
+    reasonKey: `performance.diagnostics.${PerformanceDiagnosticKey}`;
+    severity: 'warning' | 'info';
+    evidence: Array<{ source: PerformanceDiagnosticSource; key?: string; value?: string }>;
+    componentId?: string;
+    modId?: string;
+    action?: 'review-frame-cap' | 'review-setting' | 'review-companion' | 'inspect-overlap';
+}
+
+export interface PerformanceSharedSetup {
+    presetId: string;
+    revision: string | null;
+    layers: Partial<Record<PerformanceLayer, boolean>>;
+    optIns: string[];
+    pins: Record<string, { value: string; enabled: boolean }>;
+    modules: Array<{ componentId: string; variantId: string; catalogRevision: number; fov?: string }>;
+}
+
+export interface PerformanceSetupImport {
+    setup: PerformanceSharedSetup;
+    revisionChanged: boolean;
+    localPinsKept: string[];
+    existingHud: Array<{ modId: string; name: string }>;
+    modules: Array<{
+        componentId: string;
+        state: 'already-installed' | 'disabled' | 'available' | 'different-variant' | 'unavailable' | 'incompatible'
+            | 'custom' | 'external' | 'modified' | 'paused' | 'pinned';
+        revisionChanged: boolean;
+    }>;
+    /** Read-only. Re-preview a selected setup before committing it. */
+    performance: PerformancePlanPreview;
+    hardwareMismatches: HeldBackEntry[];
 }
