@@ -1,10 +1,11 @@
-import { useEffect, useId, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { AppWindow, FolderOpen, MonitorCog } from 'lucide-react';
 import { listEditorCandidates, showOpenDialog } from '../../lib/api';
 import type { EditorCandidate } from '../../types/electron';
-import { Modal, ModalBody } from '../common/Modal';
-import { ModalHeader } from '../common/ui';
+import { Button } from '../common/ui';
+import { PerformanceDialog } from './PerformanceUI';
+import { modalDescription, modalHeading, modalWell, quietFocus } from './performanceStyles';
 
 interface Props {
   onClose: () => void;
@@ -19,7 +20,6 @@ interface Props {
 export default function EditorPickerModal({ onClose, onChoose }: Props) {
   const { t } = useTranslation();
   const [candidates, setCandidates] = useState<EditorCandidate[]>([]);
-  const titleId = useId();
 
   useEffect(() => {
     let cancelled = false;
@@ -43,24 +43,17 @@ export default function EditorPickerModal({ onClose, onChoose }: Props) {
     if (path) onChoose(path);
   };
 
-  const rowClass =
-    'w-full flex items-center gap-3 text-left px-3 py-2 rounded-lg border border-hl/10 bg-bg-tertiary hover:border-accent transition-colors cursor-pointer';
+  const rowClass = `${quietFocus} flex w-full cursor-pointer items-center gap-3 px-4 py-3 text-left hover:bg-hl/5 focus-visible:ring-inset`;
 
   return (
-    <Modal onClose={onClose} size="sm" labelledBy={titleId}>
-      <ModalHeader
-        title={t('performance.editor.title')}
-        titleId={titleId}
-        onClose={onClose}
-        closeLabel={t('common.actions.close')}
-      />
-      <ModalBody className="space-y-2">
-        <p className="mb-3 text-xs text-text-secondary">{t('performance.editor.description')}</p>
+    <PerformanceDialog name="editor" title={t('performance.editor.title')} subtitle={t('performance.editor.description')}
+      onClose={onClose} footer={<Button variant="ghost" onClick={onClose}>{t('common.actions.cancel')}</Button>}>
+      <div className={`${modalWell} divide-y divide-border/60`}>
         <button type="button" className={rowClass} onClick={() => onChoose(null)}>
           <MonitorCog className="w-4 h-4 text-text-secondary shrink-0" aria-hidden="true" />
           <span className="min-w-0">
-            <span className="block text-sm text-text-primary">{t('settings.language.systemDefault')}</span>
-            <span className="block text-xs text-text-secondary">
+            <span className={`block ${modalHeading}`}>{t('settings.language.systemDefault')}</span>
+            <span className={`block ${modalDescription}`}>
               {t('performance.editor.systemDefaultHint')}
             </span>
           </span>
@@ -74,16 +67,16 @@ export default function EditorPickerModal({ onClose, onChoose }: Props) {
           >
             <AppWindow className="w-4 h-4 text-text-secondary shrink-0" aria-hidden="true" />
             <span className="min-w-0">
-              <span className="block text-sm text-text-primary">{candidate.name}</span>
-              <span className="block text-xs text-text-secondary truncate">{candidate.path}</span>
+              <span className={`block wrap-anywhere ${modalHeading}`}>{candidate.name}</span>
+              <span className="block truncate font-mono text-2xs text-text-secondary" title={candidate.path}>{candidate.path}</span>
             </span>
           </button>
         ))}
         <button type="button" className={rowClass} onClick={() => void browse()}>
           <FolderOpen className="w-4 h-4 text-text-secondary shrink-0" aria-hidden="true" />
-          <span className="block text-sm text-text-primary">{t('performance.editor.browse')}</span>
+          <span className={modalHeading}>{t('performance.editor.browse')}</span>
         </button>
-      </ModalBody>
-    </Modal>
+      </div>
+    </PerformanceDialog>
   );
 }

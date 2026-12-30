@@ -1,45 +1,48 @@
 import { useTranslation } from 'react-i18next';
 import type { HeldBackEntry, PerformanceLayer, PerformancePlanPreview } from '../../types/performance';
-import { Disclosure } from './PerformanceUI';
-import { checkbox, quietFocus } from './performanceStyles';
+import { ChevronDown } from 'lucide-react';
+import { Disclosure, ValueRow } from './PerformanceUI';
+import { checkbox, modalDescription, modalDisclosures, modalHeading, modalWell, quietFocus, valueBadge, valueTable } from './performanceStyles';
 import { canAllow } from '../../lib/performanceSelection';
 
 type Exceptions = { allowed: string[]; onChange: (allowed: string[]) => void; busy?: boolean };
 
-export function HeldBackList({ entries, exceptions, released = [] }: {
-  entries: HeldBackEntry[]; exceptions?: Exceptions; released?: string[];
+export function HeldBackList({ entries, exceptions, released = [], compact = true }: {
+  entries: HeldBackEntry[]; exceptions?: Exceptions; released?: string[]; compact?: boolean;
 }) {
   const { t } = useTranslation();
-  const allowed = exceptions?.allowed ?? [];
+  const choice = (id: string) => {
+    if (!exceptions) return null;
+    const { allowed, busy, onChange } = exceptions;
+    const checked = allowed.includes(id);
+    return (
+      <label className="flex shrink-0 cursor-pointer items-center gap-2 rounded-sm px-2 py-1.5 text-text-primary hover:bg-hl/5">
+        <input type="checkbox" className={checkbox} disabled={busy} checked={checked}
+          aria-label={t('performance.plan.allowKey', { key: id })}
+          onChange={event => onChange(event.target.checked ? [...allowed, id] : allowed.filter(key => key !== id))} />
+        {t(checked ? 'performance.plan.allowed' : 'performance.plan.allow')}
+      </label>
+    );
+  };
+  const row = `flex items-center justify-between gap-4 px-4 ${compact ? 'py-2' : 'py-3'}`;
+  const setting = `${valueBadge} mt-1 block w-fit max-w-full font-mono break-all`;
   return (
-    <ul className="divide-y divide-border text-xs">
+    <ul className="divide-y divide-border/60 text-xs">
       {entries.map((item, index) => (
-        <li key={item.id + index} className="flex flex-wrap items-center gap-3 py-2">
-          <div className="min-w-0 flex-1 basis-60">
-            <p className="text-sm font-semibold text-text-primary">{t(`performance.guardrail.${item.reason}`)}</p>
-            <code className="mt-1 block break-all font-mono text-xs text-text-secondary">
+        <li key={item.id + index} className={row}>
+          <div className="min-w-0">
+            <p className={modalHeading}>{t(`performance.guardrail.${item.reason}`)}</p>
+            <code className={setting}>
               {item.id} {item.remove ? t('performance.plan.remove') : t('performance.plan.value', { value: item.value })}
             </code>
           </div>
-          {exceptions && canAllow(item) && (
-            <label className="flex items-center gap-2 text-text-primary">
-              <input type="checkbox" className={checkbox} disabled={exceptions.busy}
-                aria-label={t('performance.plan.allowKey', { key: item.id })} checked={allowed.includes(item.id)}
-                onChange={event => exceptions.onChange(event.target.checked
-                  ? [...allowed, item.id] : allowed.filter(key => key !== item.id))} />
-              {t('performance.plan.allow')}
-            </label>
-          )}
+          {canAllow(item) && choice(item.id)}
         </li>
       ))}
-      {exceptions && released.map(id => (
-        <li key={id} className="flex flex-wrap items-center justify-between gap-2 py-2">
-          <code className="min-w-0 break-all font-mono text-text-primary">{id}</code>
-          <label className="flex items-center gap-2">
-            <input type="checkbox" className={checkbox} checked aria-label={t('performance.plan.allowKey', { key: id })}
-              disabled={exceptions.busy} onChange={() => exceptions.onChange(allowed.filter(key => key !== id))} />
-            {t('performance.plan.allowed')}
-          </label>
+      {released.map(id => (
+        <li key={id} className={row}>
+          <code className={`${valueBadge} min-w-0 font-mono break-all`}>{id}</code>
+          {choice(id)}
         </li>
       ))}
     </ul>
@@ -61,25 +64,27 @@ export function TuningList({ entries, exceptions, review = false }: {
   // A previous exception can become inapplicable after a GPU or renderer change.
   const skipped = new Set(entries.map(item => item.id.toLowerCase()));
   const released = exceptions?.allowed.filter(id => !skipped.has(id.toLowerCase())) ?? [];
-  const choices = <HeldBackList entries={actionable} exceptions={exceptions} released={released} />;
+  const choices = <HeldBackList entries={actionable} exceptions={exceptions} released={released} compact={review} />;
   const disclosure = (items: HeldBackEntry[], name: 'other' | 'unchanged') => items.length > 0 && (
-    <details data-tuning-group={name} className="border-t border-border">
-      <summary className={`${quietFocus} cursor-pointer py-3 text-xs text-text-secondary tabular-nums hover:text-text-primary`}>
+    <details data-tuning-group={name} className={review ? 'group' : `group ${modalWell}`}>
+      <summary className={`${quietFocus} flex cursor-pointer list-none items-center gap-2 py-3 text-xs text-text-secondary hover:text-text-primary focus-visible:ring-inset ${review ? '' : 'px-4'}`}>
+        <ChevronDown aria-hidden className="size-4 shrink-0 -rotate-90 group-open:rotate-0" />
         {t(`performance.shield.${name}`, { count: items.length })}
       </summary>
-      <HeldBackList entries={items} />
+      <div className="border-t border-border/60 bg-bg-sunken/50">
+        <HeldBackList entries={items} />
+      </div>
     </details>
   );
   return (
     <>
       {(actionable.length > 0 || released.length > 0) && (review ? (
-        <Disclosure title={t(actionable.length ? 'performance.plan.held' : 'performance.shield.title')}
-          meta={actionable.length || undefined}>
-          {choices}
+        <Disclosure title={actionable.length ? t('performance.plan.held', { count: actionable.length }) : t('performance.shield.title')}>
+          <div className="rounded-sm bg-bg-sunken/50">{choices}</div>
         </Disclosure>
       ) : (
-        <div>
-          {actionable.length > 0 && <h3 className="mb-2 font-medium text-text-primary tabular-nums">
+        <div className={`${modalWell} divide-y divide-border/60`}>
+          {actionable.length > 0 && <h3 className="px-4 py-3 text-xs text-text-secondary">
             {t('performance.shield.count', { count: actionable.length })}
           </h3>}
           {choices}
@@ -104,15 +109,14 @@ function ChangeGroups({ plan }: { plan: PerformancePlanPreview }) {
   for (const [key, value] of plan.effectiveConvars) append('ConVars/' + key, value);
   for (const [key, value] of plan.effectiveVideo) append('video.txt/' + key, value);
   return (
-    <div className="divide-y divide-border rounded-sm bg-bg-sunken px-3">
+    <div className="divide-y divide-border/60 rounded-sm bg-bg-sunken/50 px-3">
       {[...groups].map(([layer, rows]) => (
         <Disclosure key={layer} title={t(`performance.layers.${layer}`)} meta={rows.length}>
-          <dl className="space-y-1 font-mono">
+          <dl className={valueTable}>
             {rows.map(({ id, value }) => (
-              <div key={id} className="flex items-baseline justify-between gap-4 break-all">
-                <dt>{id}</dt>
-                <dd className="text-right text-text-primary">{value ?? t('performance.plan.remove')}</dd>
-              </div>
+              <ValueRow key={id} label={<code className="font-mono">{id}</code>} code={value != null}>
+                {value ?? t('performance.plan.remove')}
+              </ValueRow>
             ))}
           </dl>
         </Disclosure>
@@ -124,45 +128,55 @@ function ChangeGroups({ plan }: { plan: PerformancePlanPreview }) {
 function SourceConflicts({ plan }: { plan: PerformancePlanPreview }) {
   const { t } = useTranslation();
   return (
-    <ul className="space-y-3">
+    <ul className="space-y-2">
       {plan.conflicts.map(conflict => (
         <li key={conflict.id} className="space-y-1">
           <code className="break-all font-mono text-text-primary">{conflict.id}</code>
-          <p>{t('performance.plan.winner', { source: conflict.winningSourceId,
-            value: conflict.winningValue ?? t('performance.plan.remove') })}</p>
-          {conflict.overridden.map((source, i) => (
-            <p key={i}>{t('performance.plan.overridden', {
-              source: source.sourceId, value: source.value ?? t('performance.plan.remove'),
-            })}</p>
-          ))}
+          <dl className={valueTable}>
+            <ValueRow label={t('performance.plan.winner', { source: conflict.winningSourceId })} code={conflict.winningValue != null}>
+              {conflict.winningValue ?? t('performance.plan.remove')}
+            </ValueRow>
+            {conflict.overridden.map((source, i) => (
+              <ValueRow key={i} label={t('performance.plan.overridden', { source: source.sourceId })} code={source.value != null}>
+                {source.value ?? t('performance.plan.remove')}
+              </ValueRow>
+            ))}
+          </dl>
         </li>
       ))}
     </ul>
   );
 }
 
-export default function PerformancePlanDetails({ plan, exceptions, showPreserved = true }: {
+export default function PerformancePlanDetails({ plan, exceptions, engine = false, riskHighlights }: {
   plan: PerformancePlanPreview;
   exceptions?: Exceptions;
-  showPreserved?: boolean;
+  engine?: boolean;
+  riskHighlights?: HeldBackEntry[];
 }) {
   const { t } = useTranslation();
   const { counts, conflicts, warnings, heldBack, skipped } = plan;
   const settings = counts.sectionOps + counts.convars;
   const applied = settings + counts.video;
   return (
-    <div className="space-y-3" data-plan-preview="">
-      <div className="space-y-1">
-        <p className="text-sm text-text-primary tabular-nums">{[
+    <div className="flex flex-col gap-3.5" data-plan-preview="">
+      <div className={`${modalWell} space-y-0.5 px-4 py-3`}>
+        {engine && <h3 className={modalHeading}>{t('performance.install.engine')}</h3>}
+        <p className={engine ? 'text-xs text-text-primary' : modalHeading}>{[
           (settings > 0 || !counts.video) && t('performance.plan.settings', { count: settings }),
           counts.video > 0 && t('performance.plan.video', { count: counts.video }),
         ].filter(Boolean).join(t('performance.hub.separator'))}</p>
-        {showPreserved && <p className="text-xs">{t(plan.allowDisplayOverrides
-          ? 'performance.plan.displayAllowed' : 'performance.plan.preserved')}</p>}
+        <p className={modalDescription}>{t(plan.allowDisplayOverrides ? 'performance.plan.displayAllowed'
+          : engine ? 'performance.install.display' : 'performance.plan.preserved')}</p>
       </div>
-      <div className="divide-y divide-border border-y border-border">
+      <div className={`${modalDisclosures} empty:hidden`}>
+        {!!riskHighlights?.length && (
+          <Disclosure title={t('performance.plan.risky')} meta={riskHighlights.length} initial>
+            <HeldBackList entries={riskHighlights} />
+          </Disclosure>
+        )}
         {applied > 0 && (
-          <Disclosure title={t('performance.plan.changes')} meta={applied}>
+          <Disclosure title={t('performance.plan.changes', { count: applied })}>
             <p className="tabular-nums">{[
               t('performance.plan.variables', { count: counts.convars }),
               t('performance.plan.sections', { count: counts.sectionOps }),
@@ -179,18 +193,16 @@ export default function PerformancePlanDetails({ plan, exceptions, showPreserved
         )}
         {skipped.length > 0 && (
           <Disclosure title={t('performance.plan.skipped')} meta={skipped.length}>
-            <ul className="space-y-1">
+            <dl className={valueTable}>
               {skipped.map((item, i) => (
-                <li key={i} className="break-words">
-                  <code className="break-all font-mono">{item.id}</code> {t(`performance.warning.${item.reason}`)}
-                </li>
+                <ValueRow key={i} label={t(`performance.warning.${item.reason}`)} code>{item.id}</ValueRow>
               ))}
-            </ul>
+            </dl>
           </Disclosure>
         )}
         {(warnings.length > 0 || !!plan.blockers?.length) && (
           <Disclosure title={t('performance.plan.warnings')} initial>
-            {warnings.map(key => <p key={key} className="text-text-primary">{t(`performance.warning.${key}`)}</p>)}
+            {warnings.map(key => <p key={key} className={modalDescription}>{t(`performance.warning.${key}`)}</p>)}
             {plan.blockers?.map(key => <p key={key} role="alert" className="text-state-danger">{t(`performance.warning.${key}`)}</p>)}
           </Disclosure>
         )}

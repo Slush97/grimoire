@@ -1,10 +1,11 @@
 import { useTranslation } from 'react-i18next';
 import type { PerformancePlanPreview, PerformanceUpstreamDiff } from '../../types/performance';
 import { Button } from '../common/ui';
-import PerformancePlanDetails, { HeldBackList, TuningList } from './PerformancePlanDetails';
+import PerformancePlanDetails, { TuningList } from './PerformancePlanDetails';
 import { canAllow } from '../../lib/performanceSelection';
 import type { EngineChoice } from './performanceDraft';
-import { Disclosure, ExactConfigToggle, PerformanceDialog } from './PerformanceUI';
+import { ExactConfigToggle, PerformanceDialog } from './PerformanceUI';
+import { modalWell } from './performanceStyles';
 import type { EngineReview, usePlanPreview } from './usePlanPreview';
 
 interface ReviewProps {
@@ -24,7 +25,8 @@ export default function PerformancePlanReviewModal({ preview, label, loading, bu
   const blocked = disabled || !plan || !!plan.blockers?.length;
   const offerExact = request.safetyShield !== false && plan?.heldBack.some(canAllow);
   return (
-    <PerformanceDialog title={t('performance.plan.title')} name="plan" busy={busy} onClose={onClose}
+    <PerformanceDialog title={t('performance.plan.title')} name="plan" size="lg" busy={busy} onClose={onClose}
+      subtitle={t('performance.plan.release', { name: label, version: request.version })}
       footer={<>
         <Button variant="ghost" disabled={busy} onClick={onClose}>{t('common.actions.cancel')}</Button>
         {offerExact && plan && (
@@ -34,9 +36,8 @@ export default function PerformancePlanReviewModal({ preview, label, loading, bu
         <Button isLoading={busy} disabled={blocked}
           onClick={() => plan && onCommit(plan, request)}>{t(offerExact ? 'performance.plan.applyTuned' : 'performance.plan.apply')}</Button>
       </>}>
-      <p className="font-medium text-text-primary">{t('performance.plan.release', { name: label, version: request.version })}</p>
-      {loading && <p role="status">{t('performance.plan.loading')}</p>}
-      {preview.error && <p role="alert" className="text-state-danger">{t(preview.error)}</p>}
+      {loading && <p role="status" className={`${modalWell} px-4 py-3 text-xs`}>{t('performance.plan.loading')}</p>}
+      {preview.error && <p role="alert" className={`${modalWell} px-4 py-3 text-xs text-state-danger`}>{t(preview.error)}</p>}
       {plan && <PerformancePlanDetails plan={plan} exceptions={{
         busy: disabled, allowed: request.allowedKeys ?? [],
         onChange: allowedKeys => onPreview({ ...request, allowedKeys }),
@@ -52,12 +53,13 @@ export function TuningFilterModal({ choice, preview, onClose, onStage, onExactCh
   const { t } = useTranslation();
   const { busy, error, current: plan } = preview;
   return (
-    <PerformanceDialog name="shield" title={t('performance.shield.title')} onClose={onClose}
+    <PerformanceDialog name="shield" size="lg" title={t('performance.shield.title')} subtitle={t('performance.shield.scope')} onClose={onClose}
       footer={<Button variant="secondary" onClick={onClose}>{t('common.actions.done')}</Button>}>
-      <ExactConfigToggle checked={choice.safetyShield === false} onChange={onExactChange} disabled={busy} />
-      <p className="text-xs">{t('performance.shield.scope')}</p>
-      {busy && <p role="status">{t('performance.plan.loading')}</p>}
-      {error && <p role="alert" className="text-state-danger">{t(error)}</p>}
+      <div className={`${modalWell} px-4 py-3`}>
+        <ExactConfigToggle checked={choice.safetyShield === false} onChange={onExactChange} disabled={busy} />
+      </div>
+      {busy && <p role="status" className={`${modalWell} px-4 py-3 text-xs`}>{t('performance.plan.loading')}</p>}
+      {error && <p role="alert" className={`${modalWell} px-4 py-3 text-xs text-state-danger`}>{t(error)}</p>}
       {plan && <TuningList entries={plan.heldBack} exceptions={{ busy, allowed: choice.allowedKeys ?? [],
         onChange: allowedKeys => onStage({ ...choice, allowedKeys }) }} />}
     </PerformanceDialog>
@@ -72,7 +74,11 @@ export function UpstreamDiffModal({ diff, busy, onClose, onCommit, onExact }: Om
   const plan = diff.preview;
   if (!plan) return null;
   return (
-    <PerformanceDialog name="upstream" title={t('performance.review.title')} onClose={onClose} busy={busy}
+    <PerformanceDialog name="upstream" size="lg" title={t('performance.review.title')} onClose={onClose} busy={busy}
+      subtitle={t(diff.currentVersion === diff.latestVersion ? 'performance.review.revision' : 'performance.review.summary', {
+        from: diff.currentVersion, to: diff.latestVersion, added: diff.addedCount,
+        changed: diff.changedCount, removed: diff.removedCount,
+      })}
       footer={<>
         <Button variant="ghost" disabled={busy} onClick={onClose}>{t('performance.review.keep')}</Button>
         {plan.heldBack.some(canAllow) && (
@@ -83,20 +89,7 @@ export function UpstreamDiffModal({ diff, busy, onClose, onCommit, onExact }: Om
           {t('performance.review.apply')}
         </Button>
       </>}>
-      <p className="font-medium text-text-primary tabular-nums">
-        {t(diff.currentVersion === diff.latestVersion ? 'performance.review.revision' : 'performance.review.summary', {
-          from: diff.currentVersion, to: diff.latestVersion, added: diff.addedCount,
-          changed: diff.changedCount, removed: diff.removedCount,
-        })}
-      </p>
-      {diff.riskHighlights.length > 0 && (
-        <div className="rounded-sm border border-border px-3">
-          <Disclosure title={t('performance.plan.risky')} meta={diff.riskHighlights.length} initial>
-            <HeldBackList entries={diff.riskHighlights} />
-          </Disclosure>
-        </div>
-      )}
-      <PerformancePlanDetails plan={plan} />
+      <PerformancePlanDetails plan={plan} riskHighlights={diff.riskHighlights} />
     </PerformanceDialog>
   );
 }

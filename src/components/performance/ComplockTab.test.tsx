@@ -364,7 +364,9 @@ describe('CompLock review and ownership', () => {
     await mountAt(route);
     await importPack();
     expect(screen.getByRole('dialog', { name: 'Choose your HUD' })).toBeTruthy();
-    expect(screen.getByText(/HUD\+\+ and QOL Lock/)).toBeTruthy();
+    expect(screen.getByText('Current HUD').nextElementSibling?.textContent).toBe('QOL Lock');
+    expect(screen.getByText('Replacing with').nextElementSibling?.textContent).toBe('HUD++');
+    expect(button('View affected files').getAttribute('aria-expanded')).toBe('false');
     await click('View affected files');
     expect(screen.getByText('panorama/layout/hud.xml_c')).toBeTruthy();
     await click(label);
@@ -401,8 +403,9 @@ describe('CompLock review and ownership', () => {
     const dialog = within(screen.getByRole('dialog'));
     expect(dialog.getByText('Compatibility')).toBeTruthy();
     expect(dialog.getByText('Engine changes')).toBeTruthy();
-    expect(dialog.getByText('HUD++ runs UI scripts inside Deadlock (verified CompLock release).')).toBeTruthy();
-    expect(dialog.getByText('Particle Pruning runs UI scripts inside Deadlock (local copy).')).toBeTruthy();
+    expect(dialog.getByRole('heading', { name: 'HUD++ runs UI scripts' }).nextElementSibling?.textContent).toBe('Verified CompLock release');
+    expect(dialog.getByRole('heading', { name: 'Particle Pruning runs UI scripts' }).nextElementSibling?.textContent).toMatch(/Local copy/);
+    expect(dialog.getByText('Review modules and script permissions before applying.')).toBeTruthy();
     expect(dialog.getByText('Confirm script approval above to apply.')).toBeTruthy();
     expect(dialog.queryByText(safety.publishedArtifactSha256)).toBeNull();
     expect(dialog.queryByText('Panorama script details')).toBeNull();
@@ -417,6 +420,11 @@ describe('CompLock review and ownership', () => {
     expect(dialog.getByText('panorama/scripts/hud.js_c')).toBeTruthy();
     expect(dialog.getByText('added.js_c')).toBeTruthy();
     expect(dialog.getByText('removed.js_c')).toBeTruthy();
+    expect(button('Mod files and scripts').getAttribute('aria-expanded')).toBe('false');
+    await click('Mod files and scripts');
+    expect(dialog.getByText('Allowed')).toBeTruthy();
+    await click(within(element('[data-script-review="cloth"]')).getByRole('button', { name: 'File hashes and script details' }));
+    expect(dialog.getByText('trusted')).toBeTruthy();
     expect(dialog.getAllByRole('checkbox')).toHaveLength(2);
     expect(reviewApply().disabled).toBe(true);
     await click(dialog.getByRole('checkbox', { name: 'Allow HUD++ scripts to run' }));

@@ -6,7 +6,8 @@ import type { PerformanceSetupImport } from '../../types/performance';
 import { useComplockStore } from '../../stores/complockStore';
 import { Button } from '../common/ui';
 import { FormField, Textarea } from '../common/forms';
-import { Disclosure, PerformanceDialog } from './PerformanceUI';
+import { Disclosure, PerformanceDialog, ValueRow } from './PerformanceUI';
+import { modalDescription, modalHeading, modalWell, valueTable } from './performanceStyles';
 import { HeldBackList } from './PerformancePlanDetails';
 import { importedDraft } from './performanceDraft';
 import { componentName, selectedVariantName } from './complockMessages';
@@ -17,38 +18,46 @@ function ImportSummary({ result, title }: { result: PerformanceSetupImport; titl
   const { existingHud, hardwareMismatches, modules, localPinsKept, setup } = result;
   const downloads = modules.filter(m => m.state === 'available' || m.state === 'different-variant').length;
   return (
-    <div className="space-y-3 border-t border-border pt-3">
-      <p className="text-text-primary tabular-nums">{[
-        title,
-        t('performance.share.matching', { count: modules.filter(m => m.state === 'already-installed').length }),
-        t('performance.share.downloads', { count: downloads }),
-      ].join(t('performance.hub.separator'))}</p>
-      {setup.presetId === 'complock-only' && <p className="text-xs">{t('performance.share.keepEngine')}</p>}
-      {result.revisionChanged && <p className="text-state-warning">{t('performance.share.revision')}</p>}
-      {modules.length > 0 && <ul className="space-y-1 text-xs">
+    <div className={`${modalWell} divide-y divide-border/60`}>
+      <div className="space-y-0.5 px-4 py-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className={modalHeading}>{title}</h3>
+          {result.revisionChanged && <span className="text-xs text-state-warning">{t('performance.share.revision')}</span>}
+        </div>
+        <p className={modalDescription}>{[
+          t('performance.share.matching', { count: modules.filter(m => m.state === 'already-installed').length }),
+          t('performance.share.downloads', { count: downloads }),
+        ].join(t('performance.hub.separator'))}</p>
+        {setup.presetId === 'complock-only' && <p className={modalDescription}>{t('performance.share.keepEngine')}</p>}
+        {result.revisionChanged && <p className={modalDescription}>{t('performance.share.reviewRevision')}</p>}
+      </div>
+      {modules.length > 0 && <dl className={valueTable}>
         {modules.map(module => {
           const choice = setup.modules.find(m => m.componentId === module.componentId);
           const name = componentName(t, module.componentId, catalog, installed);
           const variant = choice && choice.variantId !== 'default' &&
             selectedVariantName(t, module.componentId, choice.variantId, catalog, installed);
           return (
-            <li key={module.componentId} className="flex flex-wrap justify-between gap-x-3">
-              <span>{variant ? t('performance.share.variant', { name, variant }) : name}</span>
-              <span>{t(`performance.share.state.${module.state}`)}
-                {module.revisionChanged && t('performance.share.changed')}</span>
-            </li>
+            <ValueRow key={module.componentId} label={variant ? t('performance.share.variant', { name, variant }) : name}>
+              {t(`performance.share.state.${module.state}`)}
+              {module.revisionChanged && t('performance.share.changed')}
+            </ValueRow>
           );
         })}
-      </ul>}
-      {localPinsKept.length > 0 && <p className="text-xs">{t('performance.share.pins')}
-        {' '}<code className="break-all font-mono">{localPinsKept.join(', ')}</code></p>}
-      {existingHud.length > 0 && <p>{t('performance.share.huds', { names: existingHud.map(h => h.name).join(', ') })}</p>}
+      </dl>}
       {hardwareMismatches.length > 0 && (
-        <Disclosure title={t('performance.share.hardware')} meta={hardwareMismatches.length} initial>
-          <HeldBackList entries={hardwareMismatches} />
-        </Disclosure>
+        <div className="px-4">
+          <Disclosure title={t('performance.share.hardware')} meta={hardwareMismatches.length} initial>
+            <HeldBackList entries={hardwareMismatches} />
+          </Disclosure>
+        </div>
       )}
-      <p className="text-xs">{t('performance.share.localReview')}</p>
+      <div className={`${modalDescription} space-y-1 px-4 py-3`}>
+        {localPinsKept.length > 0 && <p>{t('performance.share.pins')}
+          {' '}<code className="break-all font-mono">{localPinsKept.join(', ')}</code></p>}
+        {existingHud.length > 0 && <p className="wrap-anywhere">{t('performance.share.huds', { names: existingHud.map(h => h.name).join(', ') })}</p>}
+        <p>{t('performance.share.localReview')}</p>
+      </div>
     </div>
   );
 }
@@ -88,7 +97,7 @@ export default function PerformanceShareModal({ onClose, onLoad, label, pending 
   const draft = result && importedDraft(result);
   const canLoad = draft && (draft.engine || Object.keys(draft.edits).length > 0);
   return (
-    <PerformanceDialog name="share" title={t('performance.share.title')} onClose={onClose}
+    <PerformanceDialog name="share" title={t('performance.share.title')} subtitle={t('performance.share.privacy')} onClose={onClose}
       footer={<>
         <Button variant="ghost" onClick={onClose}>{t('common.actions.close')}</Button>
         {!result ? (
@@ -99,21 +108,24 @@ export default function PerformanceShareModal({ onClose, onLoad, label, pending 
           <Button data-performance-load-setup="" disabled={!canLoad || !!busy} onClick={() => onLoad(result)}>{t('performance.share.load')}</Button>
         )}
       </>}>
-      <div className="flex flex-wrap items-center gap-3">
-        <p className="min-w-0 flex-1 basis-60 text-xs">{t('performance.share.privacy')}</p>
+      <div className={`${modalWell} flex flex-wrap items-center justify-between gap-3 px-4 py-3`}>
+        <div className="min-w-0 flex-1 basis-52 space-y-0.5">
+          <h3 className={modalHeading}>{t('performance.share.current')}</h3>
+          <p className={modalDescription}>{t('performance.share.export')}</p>
+        </div>
         <Button size="sm" variant="secondary" icon={Copy} onClick={() => void copy()} isLoading={busy === 'copy'} disabled={!!busy}>
           {t(copied ? 'performance.share.copied' : 'performance.share.copy')}
         </Button>
       </div>
       <FormField label={t('performance.share.input')}>
         <Textarea value={code} spellCheck={false} disabled={!!busy} maxLength={24576}
-          className="min-h-20 break-all" placeholder={t('performance.share.placeholder')}
+          className="block min-h-20 bg-bg-sunken! font-mono text-xs! break-all" placeholder={t('performance.share.placeholder')}
           onChange={e => { setCode(e.target.value); setResult(undefined); setError(undefined); }} />
       </FormField>
-      {error && <p role="alert" className="text-state-danger">{t(error)}</p>}
+      {error && <p role="alert" className={`${modalWell} px-4 py-3 text-xs text-state-danger`}>{t(error)}</p>}
       {result && <ImportSummary result={result} title={label(result.setup.presetId)} />}
-      {canLoad && pending && <p className="text-xs text-state-warning">{t('performance.share.replaceDraft')}</p>}
-      {result && !canLoad && <p role="status">{t('performance.share.nothing')}</p>}
+      {canLoad && pending && <p className={`${modalWell} px-4 py-3 text-xs text-state-warning`}>{t('performance.share.replaceDraft')}</p>}
+      {result && !canLoad && <p role="status" className={`${modalWell} px-4 py-3 text-xs`}>{t('performance.share.nothing')}</p>}
     </PerformanceDialog>
   );
 }

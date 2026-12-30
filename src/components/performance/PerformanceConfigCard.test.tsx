@@ -287,8 +287,8 @@ describe('Performance Hub', () => {
     await click(/^CPU & engine/);
     expect(screen.getByText('Engine/Threads')).toBeTruthy();
     await click(/^Source conflicts/);
-    expect(screen.getByText('no-cloth wins with false.')).toBeTruthy();
-    expect(screen.getByText('Overrides sqooky-default (true).')).toBeTruthy();
+    expect(screen.getByText('no-cloth wins').nextElementSibling?.textContent).toBe('false');
+    expect(screen.getByText('Overrides sqooky-default').nextElementSibling?.textContent).toBe('true');
     expect(screen.getByText('Setup notes')).toBeTruthy();
     await click('Cancel');
     expect(screen.getByText('Pending changes')).toBeTruthy();
@@ -426,7 +426,7 @@ describe('Community versions and Custom layers', () => {
     await click('Review');
     expect(reviewApply().textContent).toBe('Apply auto-tuned');
     expect(button('Apply exact config')).toBeTruthy();
-    const disclosure = button(/^Skipped for your PC 7$/);
+    const disclosure = button('Skipped for your PC (7)');
     expect(disclosure.getAttribute('aria-expanded')).toBe('false');
     const platform = element('[data-tuning-group="other"]') as HTMLDetailsElement;
     expect(platform.open).toBe(false);

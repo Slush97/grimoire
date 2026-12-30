@@ -1,12 +1,72 @@
 import { useEffect, useState } from 'react';
-import { AlertTriangle } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, Info } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { diagnosePerformanceSetup } from '../../lib/api';
 import { useComplockStore } from '../../stores/complockStore';
 import type { PerformanceDiagnostic } from '../../types/performance';
 import { Button } from '../common/ui';
 import { componentName } from './complockMessages';
-import { Disclosure, PerformanceDialog } from './PerformanceUI';
+import { Disclosure, PerformanceDialog, ValueRow } from './PerformanceUI';
+import { modalDescription, modalHeading, modalWell, valueTable } from './performanceStyles';
+
+function Finding({ item, moduleName, expanded, onReview }: {
+  item: PerformanceDiagnostic;
+  moduleName?: string;
+  expanded: boolean;
+  onReview: (item: PerformanceDiagnostic) => void;
+}) {
+  const { t } = useTranslation();
+  const { reasonKey, action, evidence } = item;
+  const warning = item.severity === 'warning';
+  const Icon = warning ? AlertTriangle : Info;
+  const steps = reasonKey === 'performance.diagnostics.frameCaps'
+    ? [...new Set(evidence.map(e => e.source))].map(source => t(`performance.check.caps.${source.split('.')[0]}`))
+    : [t(`${reasonKey}.fix`), t(`${reasonKey}.verify`)];
+  return (
+    <li className={modalWell}>
+      <div className="flex items-start gap-3 px-4 py-3">
+        <span className={`grid size-7 shrink-0 place-items-center rounded-sm border ${warning
+          ? 'border-state-warning/25 bg-state-warning/10 text-state-warning'
+          : 'border-border bg-hl/5 text-text-secondary'}`}>
+          <Icon aria-hidden className="size-4" />
+        </span>
+        <div className="min-w-0 flex-1 space-y-0.5">
+          <h3 className={modalHeading}>{t(`${reasonKey}.title`)}</h3>
+          <p className={modalDescription}>{t(`${reasonKey}.description`)}</p>
+        </div>
+        {action && action !== 'review-frame-cap' && (
+          <Button size="sm" variant="secondary" onClick={() => onReview(item)}>{t(`performance.check.${action}`)}</Button>
+        )}
+      </div>
+      {(moduleName || evidence.length > 0) && (
+        <dl className={`${valueTable} border-t border-border/60`}>
+          {moduleName && <ValueRow label={t('performance.check.component')}>{moduleName}</ValueRow>}
+          {evidence.map(({ source, key, value }, index) => {
+            if (source === 'mods' && moduleName && !key && !value) return null;
+            const label = source === 'autoexec.cfg' ? <code className="font-mono">{source}</code>
+              : t(`performance.check.${source.split('.')[0]}`);
+            const setting = [key, value].filter(Boolean).join(' ');
+            return <ValueRow key={index} label={label} code={!!key}>{setting || t('performance.check.unavailable')}</ValueRow>;
+          })}
+        </dl>
+      )}
+      {steps.length > 0 && <div className="border-t border-border/60 px-4">
+        <Disclosure title={t('performance.check.howToFix')} initial={expanded}>
+          <ol className="space-y-2">
+            {steps.map((step, index) => (
+              <li key={index} className="flex items-start gap-2.5 leading-5">
+                <span aria-hidden className="grid size-5 shrink-0 place-items-center rounded-sm bg-hl/5 text-2xs font-medium text-text-secondary tabular-nums">
+                  {index + 1}
+                </span>
+                {step}
+              </li>
+            ))}
+          </ol>
+        </Disclosure>
+      </div>}
+    </li>
+  );
+}
 
 export default function SetupDiagnosticsModal({ onReview, onClose }: {
   onReview: (item: PerformanceDiagnostic) => void;
@@ -26,54 +86,30 @@ export default function SetupDiagnosticsModal({ onReview, onClose }: {
     return () => { stale = true; };
   }, [attempt]);
   return (
-    <PerformanceDialog name="diagnostics" title={t('performance.hub.diagnose')} onClose={onClose}
-      footer={<Button variant="secondary" onClick={onClose}>{t('common.actions.done')}</Button>}>
-      <p className="text-xs">{t('performance.check.description')}</p>
+    <PerformanceDialog name="diagnostics" title={t('performance.hub.diagnose')} subtitle={t('performance.check.description')}
+      onClose={onClose} footer={<Button variant="secondary" onClick={onClose}>{t('common.actions.done')}</Button>}>
       {error ? (
-        <div className="flex items-center justify-between gap-3">
-          <p role="alert" className="text-state-danger">{t('performance.check.failed')}</p>
+        <div className={`${modalWell} flex items-center justify-between gap-3 px-4 py-3`}>
+          <p role="alert" className="text-xs text-state-danger">{t('performance.check.failed')}</p>
           <Button size="sm" variant="secondary" onClick={() => { setError(false); setAttempt(attempt + 1); }}>
             {t('common.actions.retry')}
           </Button>
         </div>
-      ) : !items ? <p role="status">{t('performance.check.checking')}</p> :
-        items.length === 0 ? <p role="status" className="text-text-primary">{t('performance.check.clear')}</p> : (
-          <ul className="divide-y divide-border">
-            {items.map((item, i) => (
-              <li key={i} className="flex flex-wrap items-center justify-between gap-3 py-3">
-                <div className="min-w-0 flex-1 basis-72 space-y-2">
-                  <p className="flex items-start gap-2 text-text-primary">
-                    {item.severity === 'warning' && <AlertTriangle aria-hidden className="mt-0.5 size-4 shrink-0 text-state-warning" />}
-                    {t(item.reasonKey)}
-                  </p>
-                  {item.componentId && <p className="text-xs">{t('performance.check.component', {
-                    id: componentName(t, item.componentId, catalog, setup),
-                  })}</p>}
-                  <ul className="space-y-1 break-all text-xs">
-                    {item.evidence.map(({ source, key, value }, index) => (
-                      <li key={index} className="flex flex-wrap gap-x-2">
-                        {source === 'autoexec.cfg' ? <code className="font-mono">{source}</code>
-                          : <span>{t(`performance.check.${source.split('.')[0]}`)}</span>}
-                        {key && <code className="font-mono">{key}</code>}
-                        {value != null && <span className="tabular-nums">{value}</span>}
-                      </li>
-                    ))}
-                  </ul>
-                  {item.action === 'review-frame-cap' && (
-                    <Disclosure title={t('performance.check.review-frame-cap')} initial={items.length <= 2}>
-                      {[...new Set(item.evidence.map(e => e.source))].map(source => (
-                        <p key={source}>{t(`performance.check.caps.${source.split('.')[0]}`)}</p>
-                      ))}
-                    </Disclosure>
-                  )}
-                </div>
-                {item.action && item.action !== 'review-frame-cap' && <Button size="sm" variant="ghost" onClick={() => onReview(item)}>
-                  {t(`performance.check.${item.action}`)}
-                </Button>}
-              </li>
-            ))}
-          </ul>
-        )}
+      ) : !items ? (
+        <p role="status" className={`${modalWell} p-4 text-xs`}>{t('performance.check.checking')}</p>
+      ) : items.length === 0 ? (
+        <p role="status" className="flex items-center gap-3 rounded-sm border border-border bg-bg-primary/50 p-4 text-text-primary">
+          <CheckCircle2 aria-hidden className="size-5 shrink-0 text-state-success" />
+          {t('performance.check.clear')}
+        </p>
+      ) : (
+        <ul className="space-y-3.5">
+          {items.map((item, i) => (
+            <Finding key={i} item={item} expanded={items.length <= 2} onReview={onReview}
+              moduleName={item.componentId && componentName(t, item.componentId, catalog, setup)} />
+          ))}
+        </ul>
+      )}
     </PerformanceDialog>
   );
 }

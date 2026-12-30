@@ -11,6 +11,7 @@ import { useGameinfoStore } from '../../stores/gameinfoStore';
 import { useModUpdatesStore } from '../../stores/modUpdatesStore';
 import { useToastStore } from '../../stores/toastStore';
 import GameinfoBanner from '../GameinfoBanner';
+import ForgeInstallModal from '../ForgeInstallModal';
 import { batch, installed, safety, setup, update } from '../performance/performanceFixtures';
 import { button, click, deferred, element, mockPerformance, mountAt } from '../performance/performanceTestUtils';
 import ComplockCollection from './ComplockCollection';
@@ -266,6 +267,40 @@ describe('Installed CompLock collection', () => {
   });
 });
 
+describe('CompLock builder confirmation', () => {
+  const data = { name: 'Custom HP bars', requestId: 'fixture', author: 'Designer', sizeBytes: 2048, origin: 'https://deadlockconfig.com' };
+
+  it('shows the sender and measured size before the install button arms', async () => {
+    const respond = vi.fn();
+    vi.useFakeTimers();
+    try {
+      await mountAt('/', <ForgeInstallModal data={data} needsGamePath={false} onRespond={respond} />);
+      const dialog = within(screen.getByRole('dialog', { name: 'Install this mod?' }));
+      expect(dialog.getByText('Sent from deadlockconfig.com')).toBeTruthy();
+      expect(dialog.getByText('Mod').nextElementSibling?.textContent).toBe(data.name);
+      expect(dialog.getByText('Author').nextElementSibling?.textContent).toBe(data.author);
+      expect(dialog.getByText('Size').nextElementSibling?.textContent).toBe('2 KB');
+      expect(dialog.getByText(/starts disabled/)).toBeTruthy();
+      expect(button('Install').disabled).toBe(true);
+      await click('Install');
+      expect(respond).not.toHaveBeenCalled();
+      await act(async () => { vi.advanceTimersByTime(600); });
+      await click('Install');
+      expect(respond).toHaveBeenCalledExactlyOnceWith(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps a missing game folder on the setup path', async () => {
+    const respond = vi.fn();
+    await mountAt('/', <ForgeInstallModal data={data} needsGamePath onRespond={respond} />);
+    expect(screen.queryByRole('button', { name: 'Install' })).toBeNull();
+    await click('Open Settings');
+    expect(respond).toHaveBeenCalledExactlyOnceWith(false);
+  });
+});
+
 describe('ModUpdatesModal with CompLock', () => {
   async function openUpdates(mods: Mod[]) {
     const props = { mods, updateIds: new Set(mods.map(mod => mod.id)), onUpdate: vi.fn(), onIgnore: vi.fn(),
@@ -278,6 +313,7 @@ describe('ModUpdatesModal with CompLock', () => {
     api.checkComplockUpdates.mockResolvedValue([update]);
     api.previewComplockUpdates.mockResolvedValue(batch({ safety: [safety] }));
     const props = await openUpdates([skin, particles, pinned, custom]);
+    expect(screen.getByRole('heading', { name: 'GameBanana updates (1)' })).toBeTruthy();
     expect(screen.getByText('Version locked')).toBeTruthy();
     expect(screen.getByText('Custom file')).toBeTruthy();
     expect(element('[data-complock-update="particles"]').textContent).not.toContain('Revision 16');
@@ -296,12 +332,15 @@ describe('ModUpdatesModal with CompLock', () => {
   it('reviews paused files even when the compatible file already matches, without closing the parent modal', async () => {
     api.checkComplockUpdates.mockResolvedValue([{ ...update, componentId: 'hud', variantId: 'stock', state: 'current' }]);
     const props = await openUpdates([paused]);
+    expect(within(element('[data-complock-update="hud"]')).getByText('Current')).toBeTruthy();
     await click('Review update for HUD++');
     expect(api.previewComplockUpdates).toHaveBeenCalledWith(['hud'], true);
     await click('Cancel');
     expect(api.cancelComplockPlan).toHaveBeenCalledWith('reviewed-pack');
     expect(props.onClose).not.toHaveBeenCalled();
     expect(element('[data-complock-updates]')).toBeTruthy();
+    await click('Done');
+    expect(props.onClose).toHaveBeenCalledOnce();
   });
 
   it('excludes a stale pin, a custom variant and a different installed variant from batch review', async () => {

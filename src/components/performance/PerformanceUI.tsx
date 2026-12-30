@@ -1,9 +1,9 @@
 import { useId, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ChevronDown } from 'lucide-react';
-import { Modal, ModalBody, ModalFooter, type ModalSize } from '../common/Modal';
+import { Modal, ModalBody, ModalFooter } from '../common/Modal';
 import { ModalHeader, Toggle } from '../common/ui';
-import { quietFocus, tuningSwitch } from './performanceStyles';
+import { quietFocus, tuningSwitch, valueBadge } from './performanceStyles';
 
 export function ExactConfigToggle({ checked, disabled, onChange }: {
   checked: boolean; disabled?: boolean; onChange: (value: boolean) => void;
@@ -17,45 +17,65 @@ export function ExactConfigToggle({ checked, disabled, onChange }: {
   );
 }
 
-export function PerformanceDialog({ title, children, footer, onClose, busy, size = 'lg', name }: {
+export function PerformanceDialog({ title, subtitle, children, footer, onClose, busy, size = 'md', name }: {
   title: string;
+  subtitle?: ReactNode;
   children: ReactNode;
   footer?: ReactNode;
   onClose: () => void;
   busy?: boolean;
-  size?: ModalSize;
+  size?: 'md' | 'lg';
   name: string;
 }) {
   const id = useId();
   return (
-    <Modal onClose={onClose} labelledBy={id} size={size} dismissable={!busy}>
-      <ModalHeader title={title} titleId={id} onClose={onClose} closeDisabled={busy} />
-      <ModalBody className="space-y-4 text-sm text-text-secondary">
-        <div className="space-y-4" data-performance-dialog={name}>{children}</div>
+    <Modal onClose={onClose} labelledBy={id} dismissable={!busy}
+      size={size === 'lg' ? 'none' : 'md'} panelClassName={size === 'lg' ? 'max-w-xl' : undefined}>
+      <ModalHeader title={title} titleId={id} subtitle={subtitle} onClose={onClose} closeDisabled={busy}
+        className="gap-2! border-b border-border/70 pb-3.5 tabular-nums" />
+      <ModalBody className="text-sm text-text-secondary tabular-nums">
+        <div className="space-y-3.5" data-performance-dialog={name}>{children}</div>
       </ModalBody>
-      {footer && <ModalFooter className="flex-wrap bg-shade/15">{footer}</ModalFooter>}
+      {footer && <ModalFooter className="flex-wrap bg-shade/20">{footer}</ModalFooter>}
     </Modal>
   );
 }
 
-export function Disclosure({ title, children, initial = false, meta }: {
+export function ValueRow({ label, children, code }: {
+  label: ReactNode;
+  children: ReactNode;
+  code?: boolean;
+}) {
+  return (
+    <div className="flex items-center justify-between gap-4 px-3.5 py-2 text-xs">
+      <dt className="min-w-0 wrap-anywhere text-text-secondary">{label}</dt>
+      <dd className={`${valueBadge} min-w-0 max-w-3/5 text-right wrap-anywhere`}>
+        {code ? <code className="font-mono">{children}</code> : children}
+      </dd>
+    </div>
+  );
+}
+
+export function Disclosure({ title, children, initial = false, meta, quiet = false }: {
   title: ReactNode;
   children: ReactNode;
   initial?: boolean;
   meta?: ReactNode;
+  quiet?: boolean;
 }) {
   const [open, setOpen] = useState(initial);
   const id = useId();
   return (
     <div>
       <button type="button" aria-expanded={open} aria-controls={id} onClick={() => setOpen(!open)}
-        className={`${quietFocus} flex w-full cursor-pointer items-center gap-2 py-3 text-left text-sm font-medium text-text-primary hover:bg-hl/5`}>
+        className={`${quietFocus} flex w-full cursor-pointer items-center gap-2 py-3 text-left hover:bg-hl/5 focus-visible:ring-inset ${quiet
+          ? 'text-xs text-text-secondary hover:text-text-primary' : 'text-sm font-medium text-text-primary'}`}>
         <ChevronDown aria-hidden className={`size-4 shrink-0 text-text-secondary ${open ? '' : '-rotate-90'}`} />
         <span className="min-w-0 flex-1">{title}</span>{' '}
         {meta != null && <span className="text-xs text-text-secondary tabular-nums">{meta}</span>}
       </button>
       <div id={id} hidden={!open}>
-        {open && <div className="space-y-3 pb-3 text-xs text-text-secondary">{children}</div>}
+        {open && <div className="space-y-2 pb-3 text-xs text-text-secondary">{children}</div>}
       </div>
     </div>
   );

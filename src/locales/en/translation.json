@@ -3883,14 +3883,52 @@
   "performance": {
     "title": "Performance",
     "diagnostics": {
-      "frameCaps": "Your frame limits disagree. Choose one place to set the cap so another setting cannot lower it.",
-      "textureStarvation": "This texture setting can blur details even though your graphics card has at least 8 GB of memory.",
-      "rendererMismatch": "This setting targets a different renderer or may cause a problem with your current renderer.",
-      "vendorMismatch": "This graphics setting targets a different GPU vendor.",
-      "riskyEngine": "This override changes engine scheduling or simulation and may cause stutter or timing problems.",
-      "shadowedModule": "A higher-priority mod or game resource is overriding part of this CompLock module.",
-      "sinnersLights": "A texture mip bias above 4 can make Sinner's lights hard to read. Lower the bias or check whether Sinner's Light Fix is active.",
-      "unreadable": "Grimoire could not read this part of your setup. Other checks still ran."
+      "frameCaps": {
+        "title": "Frame rate limits disagree",
+        "description": "Set the limit in one place so another setting can’t lower it."
+      },
+      "textureStarvation": {
+        "title": "Textures may look blurry",
+        "description": "Your GPU has at least 8 GB of video memory.",
+        "fix": "In the PC tuning filter, leave this setting unchecked.",
+        "verify": "Check the listed source for a manual override."
+      },
+      "rendererMismatch": {
+        "title": "Graphics setting may be incompatible",
+        "description": "Your OS or graphics API may not support it.",
+        "fix": "Check the graphics API you use to launch Deadlock.",
+        "verify": "Remove the incompatible override from the source above."
+      },
+      "vendorMismatch": {
+        "title": "Different graphics card brand",
+        "description": "This setting targets another GPU manufacturer.",
+        "fix": "Check which graphics card Deadlock uses.",
+        "verify": "Remove overrides intended for another brand."
+      },
+      "riskyEngine": {
+        "title": "Engine timing may be unstable",
+        "description": "This override can cause stutter or disrupt physics.",
+        "fix": "Restore the default value for the setting above.",
+        "verify": "Restart Deadlock and check for stutter."
+      },
+      "shadowedModule": {
+        "title": "Another file takes priority",
+        "description": "A mod or game file overrides part of this module.",
+        "fix": "Select Inspect overlap to see the affected module.",
+        "verify": "Check which mod loads first before changing the load order."
+      },
+      "sinnersLights": {
+        "title": "Sinner’s lights may be dim",
+        "description": "A mip bias above 4 can obscure the lights.",
+        "fix": "Lower the texture mip bias to 4 or less.",
+        "verify": "For a higher bias, check whether Sinner’s Light Fix is active."
+      },
+      "unreadable": {
+        "title": "Part of the check failed",
+        "description": "Grimoire couldn’t read this source. Other checks still ran.",
+        "fix": "Check that Grimoire can read the source listed above.",
+        "verify": "Run Check my setup again."
+      }
     },
     "statusReadError": "Could not read gameinfo.gi status. Check your Deadlock path in Settings.",
     "restoreBackup": "Restore backup",
@@ -3986,17 +4024,17 @@
       "physics": "This change can break animation or physics.",
       "lighting": "Keeps the map lighting visible on this game version.",
       "threading": "Changes CPU thread scheduling",
-      "simulation": "Can slow down physics or make collisions harder to process",
+      "simulation": "Can slow down physics and collision checks",
       "timing": "Changes frame or input timing",
       "unreviewed": "Grimoire needs to review this setting first",
       "slowCpu": "Designed for slower CPUs",
-      "textureBudget": "Reduces texture detail or memory for textures",
-      "unknownMemory": "Grimoire couldn’t check how much video memory is available",
+      "textureBudget": "Reduces texture detail or memory use",
+      "unknownMemory": "Couldn’t check available video memory",
       "vendor": "Made for a different graphics card brand",
       "platform": "Made for a different operating system",
       "renderer": "Made for a different graphics API",
-      "vulkanBlur": "Can break the pause menu on NVIDIA graphics cards with Vulkan",
-      "display": "Your monitor, display mode, frame cap and latency settings stay under your control."
+      "vulkanBlur": "Can break the pause menu on NVIDIA with Vulkan",
+      "display": "Display and latency changes need your approval"
     },
     "video": {
       "description_one": "Includes {{count}} video setting. By default Grimoire preserves resolution, monitor, refresh rate, V-Sync and FPS cap.",
@@ -4203,13 +4241,13 @@
       "video_other": "{{count}} video settings",
       "preserved": "Preserves your HUD, resolution, monitor, refresh rate, V-Sync and FPS cap.",
       "displayAllowed": "You allowed display changes. Check the video settings below before applying.",
-      "changes": "Changes",
-      "held": "Skipped for your PC",
+      "changes": "Changes ({{count}})",
+      "held": "Skipped for your PC ({{count}})",
       "conflicts": "Source conflicts",
       "skipped": "Other skipped settings",
       "warnings": "Setup notes",
-      "winner": "{{source}} wins with {{value}}.",
-      "overridden": "Overrides {{source}} ({{value}}).",
+      "winner": "{{source}} wins",
+      "overridden": "Overrides {{source}}",
       "risky": "New or changed settings skipped for your PC",
       "applyExact": "Apply exact config",
       "applyExactShort": "Apply exact",
@@ -4239,15 +4277,16 @@
       "failed": "Grimoire couldn't finish checking your setup.",
       "checking": "Checking your setup…",
       "clear": "No problems found in the settings Grimoire checked.",
-      "component": "CompLock module: {{id}}",
+      "component": "CompLock module",
+      "unavailable": "Unavailable",
       "mods": "Installed mods",
       "launchOptions": "Steam launch options",
-      "review-frame-cap": "Review frame limits",
+      "howToFix": "How to fix",
       "caps": {
-        "video": "Check the frame limit in Deadlock's video settings.",
-        "launchOptions": "In Steam, open Deadlock's Properties and check Launch Options for a second frame limit.",
-        "autoexec": "Check the fps_max line in autoexec.cfg. It can override the in-game limit on launch.",
-        "gameinfo": "Review fps_max in gameinfo.gi and check Custom for a pinned value.",
+        "video": "Set your preferred limit in Deadlock’s video settings.",
+        "launchOptions": "In Steam, open Deadlock’s Properties and check Launch Options.",
+        "autoexec": "Check the fps_max line in autoexec.cfg for a second limit.",
+        "gameinfo": "Check Custom for a pinned fps_max value in gameinfo.gi.",
         "mods": "Review the engine settings paired with your installed modules."
       },
       "lightFix": "Sinner's Light Fix",
@@ -4259,7 +4298,9 @@
     },
     "share": {
       "title": "Share setup or import a code",
-      "privacy": "Share your current setup as a code. Paths, Steam ID, hardware, and display settings are never included.",
+      "privacy": "Paths, Steam ID, hardware, and display settings are never included.",
+      "current": "Your current setup",
+      "export": "Copy a portable code to share or back up your setup.",
       "input": "Paste a setup code",
       "placeholder": "GRIM-PERF-1:",
       "preview": "Preview import",
@@ -4277,7 +4318,8 @@
       "modulesOnly": "CompLock modules",
       "keepEngine": "This code adds modules only. Your preset, layers and pins stay in place.",
       "replaceDraft": "Loading this code replaces your pending changes.",
-      "revision": "This preset revision differs from the one shared. Review the local version before applying.",
+      "revision": "Different preset revision",
+      "reviewRevision": "Review the local version before applying this setup.",
       "variant": "{{name}} · {{variant}}",
       "changed": " (revision differs)",
       "pins": "Your local pins take precedence.",
@@ -4428,7 +4470,9 @@
     "hud": {
       "title": "Choose your HUD",
       "existing": "Existing HUD",
-      "conflict": "HUD++ and {{hud}} change the same parts of the interface. Only one can control them.",
+      "conflict": "Only one HUD mod can control Deadlock's interface at a time.",
+      "current": "Current HUD",
+      "replacement": "Replacing with",
       "restore": "Keep your current HUD to skip HUD++. Switching saves your current HUD and load order so you can switch back in one click.",
       "keep": "Keep existing HUD",
       "switch": "Switch to HUD++",
@@ -4455,14 +4499,18 @@
       "requires-trust": "Approval needed",
       "blocked": "Blocked",
       "incomplete": "Check incomplete",
-      "verified": "{{name}} runs UI scripts inside Deadlock (verified CompLock release).",
-      "local": "{{name}} runs UI scripts inside Deadlock (local copy).",
+      "scripts": "{{name}} runs UI scripts",
+      "verified": "Verified CompLock release",
+      "local": "Local copy with Grimoire metadata",
       "hint": "Confirm script approval above to apply.",
       "details": "File hashes and script details",
       "unchanged": "The script checks match the version you previously approved."
     },
     "install": {
       "title": "Review CompLock changes",
+      "permissions": "Review modules and script permissions before applying.",
+      "description": "Check which modules will change before applying.",
+      "updateReview": "Review the selected updates before applying.",
       "apply": "Apply",
       "applyUpdate": "Apply reviewed update",
       "preserved": "Updates keep your variants and enabled states. Locked versions and custom files stay as they are.",
@@ -4593,6 +4641,8 @@
       "available_one": "{{count}} update",
       "available_other": "{{count}} updates",
       "updates": "CompLock updates",
+      "summary": "CompLock updates keep your variants, enabled states, locks and custom files.",
+      "gamebananaUpdates": "GameBanana updates ({{count}})",
       "manage": "Open Performance",
       "revision": "Revision {{value}}",
       "newRevision": "New revision {{value}}",

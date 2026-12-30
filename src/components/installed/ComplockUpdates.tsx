@@ -4,6 +4,7 @@ import { componentUpdate, useComplockStore } from '../../stores/complockStore';
 import type { Mod } from '../../types/mod';
 import { Button, Tag } from '../common/ui';
 import { selectedVariantName } from '../performance/complockMessages';
+import { modalHeading, modalWell, valueBadge, valueTable } from '../performance/performanceStyles';
 import { useComplockReview } from '../performance/useComplockReview';
 
 export default function ComplockUpdates({ mods, disabled }: { mods: Mod[]; disabled: boolean }) {
@@ -24,16 +25,15 @@ export default function ComplockUpdates({ mods, disabled }: { mods: Mod[]; disab
   const available = mods.filter(mod => mod.complock?.pauseState !== 'paused-patch' &&
     componentUpdate(mod.complock, updates)?.state === 'available');
   return (
-    <section className="space-y-3" data-complock-updates="">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <h3 className="font-medium text-text-primary">{t('performance.collection.updates')}</h3>
+    <section className={`${modalWell} divide-y divide-border/60`} data-complock-updates="">
+      <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3">
+        <h3 className={modalHeading}>{t('performance.collection.updates')}</h3>
         <Button variant="ghost" size="sm" disabled={busy} isLoading={checking} onClick={() => setAttempt(i => i + 1)}>
           {t('performance.patch.check')}
         </Button>
       </div>
-      <p className="text-xs">{t('performance.install.preserved')}</p>
-      {error && <p role="alert" className="text-xs text-state-warning">{t('performance.catalog.failed')}</p>}
-      <ul className="divide-y divide-border">
+      {error && <p role="alert" className="px-4 py-3 text-xs text-state-warning">{t('performance.catalog.failed')}</p>}
+      <ul className={valueTable}>
         {mods.map(mod => {
           const meta = mod.complock!;
           const { componentId, variantId } = meta;
@@ -46,15 +46,13 @@ export default function ComplockUpdates({ mods, disabled }: { mods: Mod[]; disab
             update?.state === 'available' && t('performance.collection.newRevision', { value: update.revision }),
           ].filter(Boolean).join(t('performance.hub.separator'));
           return (
-            <li key={mod.id} data-complock-update={componentId} className="flex flex-wrap items-center justify-between gap-2 py-3">
-              <div className="min-w-0 flex-1 basis-52 space-y-1" title={revision}>
+            <li key={mod.id} data-complock-update={componentId} className="flex flex-wrap items-center justify-between gap-4 px-3.5 py-2">
+              <div className="min-w-0 flex-1 basis-52 space-y-0.5" title={revision}>
                 <p className="flex flex-wrap items-center gap-2 text-text-primary">
-                  <span className="font-mod-title">{mod.name}</span>
+                  <span className="font-mod-title wrap-anywhere">{mod.name}</span>
                   {paused && <Tag tone="warning">{t('performance.module.paused')}</Tag>}
+                  {paused && state === 'current' && <span className="text-xs text-text-secondary">{t('performance.updateState.current')}</span>}
                   {state === 'available' && <Tag tone="update">{t('performance.module.update')}</Tag>}
-                  {state && state !== 'available' && <span className="text-xs text-text-secondary">
-                    {t(`performance.updateState.${state}`)}
-                  </span>}
                 </p>
                 {!meta.customVariant && variantId !== 'default' && <p className="text-xs">
                   {selectedVariantName(t, componentId, variantId, catalog, setup)}
@@ -64,20 +62,22 @@ export default function ComplockUpdates({ mods, disabled }: { mods: Mod[]; disab
                     : update.artifactChanged ? 'performance.collection.file' : 'performance.collection.config')}
                 </p>}
               </div>
-              {working ? <span role="status" className="text-xs">{t('performance.install.updating')}</span>
-                : canReview && <Button size="sm" variant="ghost" disabled={busy}
+              {working ? <span role="status" className={valueBadge}>{t('performance.install.updating')}</span>
+                : canReview ? <Button size="sm" variant="secondary" disabled={busy}
                   aria-label={t('performance.collection.reviewName', { name: mod.name })}
                   onClick={() => void review.updates([componentId], paused)}>
                   {t(paused ? 'performance.patch.restore' : 'performance.install.review')}
-                </Button>}
+                </Button> : state && <span className={valueBadge}>{t(`performance.updateState.${state}`)}</span>}
             </li>
           );
         })}
       </ul>
-      {available.length > 1 && <Button variant="update" size="sm" disabled={busy}
-        onClick={() => void review.updates(available.map(m => m.complock!.componentId))}>
-        {t('performance.collection.reviewAll', { count: available.length })}
-      </Button>}
+      {available.length > 1 && <div className="flex justify-end px-4 py-3">
+        <Button variant="update" size="sm" disabled={busy}
+          onClick={() => void review.updates(available.map(m => m.complock!.componentId))}>
+          {t('performance.collection.reviewAll', { count: available.length })}
+        </Button>
+      </div>}
       {review.dialog}
     </section>
   );

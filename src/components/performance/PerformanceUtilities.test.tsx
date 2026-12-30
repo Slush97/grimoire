@@ -4,8 +4,8 @@ import { fireEvent, screen, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { PerformanceSetupImport } from '../../types/performance';
 import { useAppStore } from '../../stores/appStore';
-import { plan } from './performanceFixtures';
-import { button, click, element, mockPerformance, mountAt } from './performanceTestUtils';
+import { applied, plan } from './performanceFixtures';
+import { button, click, element, mockPerformance, mountAt, tab } from './performanceTestUtils';
 
 let api: ReturnType<typeof mockPerformance>;
 beforeEach(() => { api = mockPerformance(); });
@@ -21,14 +21,15 @@ describe('Check my setup', () => {
     await mountAt();
     await click('Check my setup');
     const dialog = within(screen.getByRole('dialog'));
-    expect(dialog.getByText(/Your frame limits disagree/)).toBeTruthy();
+    expect(dialog.getByRole('heading', { name: 'Check my setup' }).parentElement?.textContent).toContain('Checks your engine config');
+    expect(dialog.getByRole('heading', { name: 'Frame rate limits disagree' })).toBeTruthy();
+    expect(dialog.getByText(/Set the limit in one place/)).toBeTruthy();
     expect(dialog.queryByText('Check')).toBeNull();
-    expect(dialog.getByText('In-game video settings')).toBeTruthy();
-    expect(dialog.getByText('autoexec.cfg')).toBeTruthy();
-    expect(dialog.getByText('Steam launch options')).toBeTruthy();
-    expect(dialog.getByText('144')).toBeTruthy();
-    expect(dialog.getByText('360')).toBeTruthy();
-    expect(button('Review frame limits').getAttribute('aria-expanded')).toBe('true');
+    expect(dialog.getByText('In-game video settings').closest('dt')?.nextElementSibling?.textContent).toBe('setting.fps_max 240');
+    expect(dialog.getByText('autoexec.cfg').closest('dt')?.nextElementSibling?.textContent).toBe('fps_max 144');
+    expect(dialog.getByText('Steam launch options').closest('dt')?.nextElementSibling?.textContent).toBe('fps_max 360');
+    expect(button('How to fix').getAttribute('aria-expanded')).toBe('true');
+    expect(element('[data-performance-dialog="diagnostics"] ol').children).toHaveLength(3);
     expect(dialog.getByText(/In Steam, open Deadlock/)).toBeTruthy();
     expect(dialog.getByText(/Check the fps_max line/)).toBeTruthy();
     await click('Done');
@@ -48,7 +49,29 @@ describe('Check my setup', () => {
     ]);
     await mountAt();
     await click('Check my setup');
-    expect(button('Review frame limits').getAttribute('aria-expanded')).toBe(String(count <= 2));
+    const steps = screen.getAllByRole('button', { name: 'How to fix' });
+    expect(steps).toHaveLength(count);
+    expect(steps.every(step => step.getAttribute('aria-expanded') === String(count <= 2))).toBe(true);
+    await click(steps[0]);
+    expect(steps[0].getAttribute('aria-expanded')).toBe(String(count > 2));
+    expect(steps[1].getAttribute('aria-expanded')).toBe(String(count <= 2));
+  });
+
+  it('resolves each diagnostic title, explanation and fix even when a source lacks a value', async () => {
+    const reasons = ['textureStarvation', 'rendererMismatch', 'vendorMismatch', 'riskyEngine',
+      'shadowedModule', 'sinnersLights', 'unreadable'] as const;
+    api.diagnosePerformanceSetup.mockResolvedValue(reasons.map(reason => ({
+      reasonKey: `performance.diagnostics.${reason}`, severity: reason === 'unreadable' ? 'info' : 'warning',
+      evidence: reason === 'unreadable' ? [{ source: 'mods' }] : [{ source: 'gameinfo.gi', key: 'example', value: '0' }],
+    })));
+    await mountAt();
+    await click('Check my setup');
+    const dialog = screen.getByRole('dialog');
+    expect(within(dialog).getAllByRole('heading', { level: 3 })).toHaveLength(reasons.length);
+    expect(within(dialog).getByText('Unavailable')).toBeTruthy();
+    for (const toggle of within(dialog).getAllByRole('button', { name: 'How to fix' })) await click(toggle);
+    expect(dialog.querySelectorAll('ol')).toHaveLength(reasons.length);
+    expect(dialog.textContent).not.toContain('performance.');
   });
 
   it('opens the affected module for inspection and leaves it unselected', async () => {
@@ -114,7 +137,10 @@ describe('Setup sharing', () => {
     Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
     await mountAt();
     await click('Share / Import');
-    expect(screen.getByText(/Paths, Steam ID, hardware, and display settings are never included/)).toBeTruthy();
+    const title = screen.getByRole('heading', { name: 'Share setup or import a code' });
+    expect(title.parentElement?.textContent).toContain('Paths, Steam ID, hardware, and display settings are never included.');
+    expect(screen.getByRole('heading', { name: 'Your current setup' })).toBeTruthy();
+    expect(screen.getByRole('textbox', { name: 'Paste a setup code' })).toBeTruthy();
     await click('Copy setup code');
     expect(writeText).toHaveBeenCalledWith('GRIM-PERF-1:ABC123');
     expect(screen.getByText('Copied')).toBeTruthy();
@@ -132,7 +158,7 @@ describe('Setup sharing', () => {
     expect(screen.getByText(/QOL Lock/)).toBeTruthy();
     expect(screen.getByText('r_queue')).toBeTruthy();
     expect(screen.getByText(/ConVars\/r_queue/)).toBeTruthy();
-    expect(screen.getByText(/Keep locked version/)).toBeTruthy();
+    expect(screen.getByText(/Keep locked version/).closest('dd')?.previousElementSibling?.textContent).toContain('HUD++');
     await click('Load setup');
     expect(element('[data-start]').dataset.start).toBe('custom');
     expect(api.commitPerformancePlan).not.toHaveBeenCalled();
@@ -201,4 +227,22 @@ describe('Setup sharing', () => {
     expect(screen.getByRole('alert').textContent).toMatch(/invalid or incomplete/);
     expect(screen.queryByText('Pending changes')).toBeNull();
   });
+});
+
+it('leaves the editor unchanged on cancel and opens the config with the selected application', async () => {
+  api.getPerformanceConfigStatus.mockResolvedValue(applied('grimoire-clean'));
+  const editor = { name: 'Text editor', path: 'fixture/editor.exe' };
+  window.electronAPI.listEditorCandidates = vi.fn(async () => [editor]);
+  await mountAt();
+  await tab('Custom');
+  await click('Edit the file by hand');
+  expect(screen.getByRole('dialog', { name: 'Open gameinfo.gi with' })).toBeTruthy();
+  await click('Cancel');
+  expect(api.openPerformanceConfigFile).not.toHaveBeenCalled();
+  expect(api.saveSettings).not.toHaveBeenCalled();
+  await click('Edit the file by hand');
+  await click(/^Text editor/);
+  expect(api.saveSettings).toHaveBeenCalledWith(expect.objectContaining({ externalEditorPath: editor.path }));
+  expect(api.openPerformanceConfigFile).toHaveBeenCalledOnce();
+  expect(screen.queryByRole('dialog')).toBeNull();
 });
