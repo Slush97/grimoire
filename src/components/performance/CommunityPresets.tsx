@@ -1,3 +1,4 @@
+import { ChevronRight } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router-dom';
 import { useAppStore, type BrowseArtistRef } from '../../stores/appStore';
@@ -5,7 +6,8 @@ import type { PerformanceConfigStatus, PerformanceLatestInfo, PerformancePresetS
 import { Button, SegmentedControl } from '../common/ui';
 import VersionPicker from './VersionPicker';
 import type { EngineChoice } from './performanceDraft';
-import { checkbox, joined, link, panel, quietFocus, stagedTone } from './performanceStyles';
+import { checkbox, joined, link, panel, quietFocus, selectedCard } from './performanceStyles';
+import { ExactConfigToggle } from './PerformanceUI';
 import sqookyAvatar from '../../assets/performance-authors/sqooky.png';
 import dacooderAvatar from '../../assets/performance-authors/dacooder.jpg';
 import eskayAvatar from '../../assets/performance-authors/eskay.png';
@@ -43,6 +45,8 @@ interface Props {
   release: PerformancePresetVersion;
   latest: PerformanceLatestInfo | null;
   disabled: boolean;
+  tuningBusy: boolean;
+  onExactChange: (exact: boolean) => void;
   onChange: (choice: EngineChoice) => void;
   onPick: (preset: PerformancePresetSummary, version?: string) => void;
   onCheck: () => void;
@@ -51,7 +55,7 @@ interface Props {
 }
 
 export default function CommunityPresets({
-  choice, status, presets, preset, release, latest, disabled, onChange, onPick, onCheck, onReview, onComplock,
+  choice, status, presets, preset, release, latest, disabled, tuningBusy, onChange, onExactChange, onPick, onCheck, onReview, onComplock,
 }: Props) {
   const { t } = useTranslation();
   const navigate = useNavigate();
@@ -67,20 +71,18 @@ export default function CommunityPresets({
     setBrowseUi({ submitter: SQOOKY_ARTIST, section: 'Mod', hiddenCreatorOverrideId: SQOOKY_ARTIST.id });
     navigate('/browse');
   };
-  const inactive = stagedTone(applied);
   return (
     <div className="space-y-4">
-      <div className={`grid gap-3 sm:grid-cols-2 xl:grid-cols-3 ${inactive}`}>
+      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
         <div role="radiogroup" aria-label={t('performance.presetsLabel')} data-state={applied ? 'active' : 'inactive'}
           className="contents">
           {presets.map(item => {
             const checked = item.id === choice.presetId;
             const avatar = AUTHOR_AVATARS[item.author];
-            const selectedStyle = applied ? 'border-accent bg-accent/5' : 'border-dashed border-hl/30 bg-hl/5';
             return (
               <label key={item.id} data-preset={item.id} data-selected={checked || undefined}
-                className={`flex min-w-0 cursor-pointer flex-col gap-2 rounded-sm border p-4 transition-colors motion-reduce:transition-none has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-accent ${
-                  checked ? selectedStyle : 'border-border bg-bg-secondary hover:border-hl/30'
+                className={`flex min-w-0 cursor-pointer flex-col gap-2 rounded-sm border p-4 transition-colors motion-reduce:transition-none has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-accent ${
+                  checked ? selectedCard : 'border-border bg-bg-secondary hover:border-hl/30'
                 } ${disabled ? 'cursor-not-allowed' : ''}`}>
                 <span className="flex flex-wrap items-center gap-2">
                   <input type="radio" className="sr-only" checked={checked} name="performance-preset"
@@ -102,13 +104,20 @@ export default function CommunityPresets({
           })}
         </div>
         <button type="button" data-preset="complock" disabled={disabled} onClick={onComplock}
-          className={`${quietFocus} ${panel} flex cursor-pointer flex-col gap-2 p-4 text-left hover:border-hl/30`}>
-          <span className="font-medium text-text-primary">{t('performance.hub.complockConfig')}</span>
-          <span className="text-xs text-text-secondary">{t('performance.hub.complockBlurb')}</span>
-          <span className="mt-auto text-xs text-text-secondary">{t('performance.hub.complockCredit')}</span>
+          className={`${quietFocus} ${panel} col-span-full flex cursor-pointer flex-wrap items-center justify-between gap-3 px-4 py-3 text-left hover:bg-hl/5`}>
+          <span className="min-w-0 flex-1 basis-60">
+            <span className="font-medium text-text-primary">{t('performance.hub.complockConfig')}</span>
+            <span className="ml-2 text-xs text-text-secondary">{t('performance.hub.complockCredit')}</span>
+            <span className="mt-1 block text-xs text-text-secondary">{t('performance.hub.complockBlurb')}</span>
+          </span>
+          <span className="flex items-center gap-1 text-xs font-medium text-text-primary">
+            {t('performance.hub.openComplock')}<ChevronRight className="size-4" aria-hidden />
+          </span>
         </button>
       </div>
-      <div data-state={applied ? 'active' : 'inactive'} className={`${panel} ${inactive} space-y-4 p-4`}>
+      <div data-state={applied ? 'active' : 'inactive'} className={`${panel} space-y-4 p-4`}>
+        {preset.tier !== 'clean' && <ExactConfigToggle checked={choice.safetyShield === false}
+          disabled={disabled || tuningBusy} onChange={onExactChange} />}
         <div className="flex flex-wrap items-end gap-3">
           <div className="min-w-0 flex-1 basis-52">
             <VersionPicker versions={preset.versions} selected={choice.version} tracked={tracked}

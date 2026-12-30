@@ -35,6 +35,7 @@ export default function ComplockTab({ review, edits, setEdits, disabled, vram, f
   const busy = disabled || review.busy || restoring || checking;
   const managed = setup?.installed ?? [];
   const canAdopt = setup?.externallyManaged || managed.some(m => m.detected === 'published');
+  const authors = [...new Set(['HoppCX', 'jcStani', ...catalog?.credits ?? []])];
   const unknown = managed.some(m => m.detected === 'embedded' || m.locallyModified);
   const available = managed.filter(m => m.pauseState !== 'paused-patch' && !m.detected && !m.locallyModified &&
     componentUpdate(m, updates)?.state === 'available');
@@ -48,7 +49,6 @@ export default function ComplockTab({ review, edits, setEdits, disabled, vram, f
     const row = Array.from(document.querySelectorAll<HTMLElement>('[data-complock-module]'))
       .find(item => item.dataset.complockModule === focused);
     row?.querySelector('button')?.focus({ preventScroll: true });
-    row?.scrollIntoView?.({ block: 'nearest' });
   }, [focused, catalog]);
 
   const switchBack = async () => {
@@ -69,10 +69,9 @@ export default function ComplockTab({ review, edits, setEdits, disabled, vram, f
               {t('performance.catalog.site')}
             </a>
           </h3>
-          <p className="mt-1 text-xs text-text-secondary">{t('performance.catalog.credits')}</p>
-          {!!catalog?.credits.length && <p className="text-xs text-text-secondary">
-            {catalog.credits.filter(name => !['HoppCX', 'jcStani'].includes(name)).join(', ')}
-          </p>}
+          <p className="mt-1 text-xs text-text-secondary">{t('performance.catalog.credits', {
+            names: new Intl.ListFormat(i18n.resolvedLanguage).format(authors),
+          })}</p>
           {catalog && <p className="mt-1 text-xs text-text-secondary tabular-nums">
             {t(catalog.offline ? 'performance.catalog.offline' : 'performance.catalog.checked', {
               date: new Date(catalog.checkedAt).toLocaleString(i18n.resolvedLanguage), revision: catalog.revision,
@@ -90,8 +89,8 @@ export default function ComplockTab({ review, edits, setEdits, disabled, vram, f
       </div>
       {canAdopt && <Attention name="adopt" actions={
         <Button variant="secondary" size="sm" disabled={busy}
-          onClick={() => void review.prepare({ load: () => adoptComplockInstall() })}>{t('performance.catalog.adopt')}</Button>
-      }>{t('performance.catalog.external')}</Attention>}
+          onClick={() => void review.prepare({ load: adoptComplockInstall })}>{t('performance.catalog.adopt')}</Button>
+      }>{t(setup?.externallyManaged ? 'performance.catalog.external' : 'performance.catalog.files')}</Attention>}
       {unknown && <Attention name="modified" warning>{t('performance.catalog.modified')}</Attention>}
       {setup?.canRestoreHud && <Attention name="hud-backup" actions={
         <Button variant="secondary" size="sm" disabled={busy} onClick={() => void switchBack()}>{t('performance.hud.switchBack')}</Button>

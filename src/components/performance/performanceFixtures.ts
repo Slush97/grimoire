@@ -108,8 +108,8 @@ export const NOT_APPLIED: PerformanceConfigStatus = {
 
 export const hardware: PerformanceHardwareProfile = {
   platform: 'win32', ramMB: 32768, renderer: 'dx11', vsync: false, fpsMax: 360,
-  cpu: { model: 'Ryzen 7 7800X3D', physicalCores: 8, logicalCores: 16 },
-  gpu: { model: 'RX 9070 XT', vendor: 'amd', vramMB: 16384, hybrid: false, vendorId: null, deviceId: null },
+  cpu: { model: 'AMD Ryzen 7 7800X3D 8-Core Processor', physicalCores: 8, logicalCores: 16 },
+  gpu: { model: 'AMD Radeon RX 9070 XT', vendor: 'amd', vramMB: 16384, hybrid: false, vendorId: null, deviceId: null },
   display: { width: 2560, height: 1440, refreshHz: 360 },
   confidence: 'high', recommendedProfile: 'cpu-bound',
   provenance: { cpu: [], gpu: [], ram: 'os.totalmem', fpsMax: 'video.txt', vsync: 'video.txt',
@@ -128,7 +128,7 @@ export function plan(extra: Partial<PerformancePlanPreview> = {}): PerformancePl
     effectiveConvars: [['cloth_update', 'false']], effectiveSectionOps: [{ path: ['Engine'], key: 'Threads', value: '4' }],
     effectiveVideo: [], operationLayers: { 'ConVars/cloth_update': 'particles-physics', 'Engine/Threads': 'cpu-engine' },
     heldBack: [
-      { id: 'ConVars/r_queue', path: ['ConVars'], key: 'r_queue', value: '0', layer: 'cpu-engine', tier: 'engine', reason: 'queuedBuffers' },
+      { id: 'ConVars/r_queue', path: ['ConVars'], key: 'r_queue', value: '0', layer: 'cpu-engine', tier: 'engine', reason: 'timing' },
       { id: 'video.txt/width', path: ['video.txt'], key: 'width', value: '800', layer: 'textures-memory', tier: 'display', reason: 'display' },
     ],
     skipped: [], warnings: ['conflict'],

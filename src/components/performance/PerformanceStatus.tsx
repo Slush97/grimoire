@@ -1,39 +1,51 @@
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Shield, Undo2 } from 'lucide-react';
+import { SlidersHorizontal, Undo2 } from 'lucide-react';
+import type { TFunction } from 'i18next';
 import { reapplyWipedPerformanceConfig, removePerformanceConfig, restorePerformanceConfigBackup } from '../../lib/api';
 import type { PerformanceConfigStatus, PerformanceHardwareProfile, PerformanceHistoryEntry } from '../../types/electron';
 import { useGameinfoStore } from '../../stores/gameinfoStore';
 import { Button, Toggle } from '../common/ui';
 import { Attention } from './PerformanceUI';
-import { panel } from './performanceStyles';
+import { panel, tuningSwitch } from './performanceStyles';
 
-function Hardware({ hardware }: { hardware: PerformanceHardwareProfile | null }) {
-  const { t } = useTranslation();
-  const info = hardware && [
-    hardware.cpu.model, hardware.gpu.model,
+function formatHardwareSummary(hardware: PerformanceHardwareProfile, t: TFunction) {
+  const model = (name: string | null) => name?.replace(/\((?:R|TM)\)|[®™]/gi, '').replace(/\s+/g, ' ').trim();
+  const cpu = model(hardware.cpu.model)?.replace(/^AMD (?=Ryzen )/i, '').replace(/\bIntel Core /i, 'Core ')
+    .replace(/\s+\d+-Core Processor\b/i, '').replace(/\s+CPU\s*@.*$/i, '').trim();
+  const gpu = model(hardware.gpu.model)?.replace(/^AMD Radeon (?=RX )|^NVIDIA GeForce (?=(?:RTX|GTX) )/i, '');
+  const details = [
     hardware.gpu.vramMB && t('performance.hub.vram', { value: Math.round(hardware.gpu.vramMB / 1024) }),
     hardware.display?.refreshHz && t('performance.hub.refresh', { value: Math.round(hardware.display.refreshHz) }),
     hardware.renderer !== 'unknown' && t(`performance.hub.${hardware.renderer}`),
-  ].filter(Boolean).join(t('performance.hub.separator'));
-  return <p data-performance-hardware="" className="mt-1 truncate text-xs text-text-secondary tabular-nums" title={info ?? undefined}>
-    {info || t('performance.hub.unknown')}
+  ];
+  const summary = (processor?: string | null, graphics?: string | null) =>
+    [processor, graphics, ...details].filter(Boolean).join(t('performance.hub.separator'));
+  return { text: summary(cpu, gpu), title: summary(hardware.cpu.model, hardware.gpu.model) };
+}
+
+function Hardware({ hardware }: { hardware: PerformanceHardwareProfile | null }) {
+  const { t } = useTranslation();
+  const info = hardware && formatHardwareSummary(hardware, t);
+  return <p data-performance-hardware="" className="mt-1 text-xs text-text-secondary tabular-nums" title={info?.title}>
+    {info?.text || t('performance.hub.unknown')}
   </p>;
 }
 
-export function PerformanceStatus({ hardware, status, applied, label, activeModules, busy, undo, onToggle, onOpen }: {
+export function PerformanceStatus({ hardware, status, applied, label, activeModules, exact, skipped, busy, undo, onToggle, onOpen }: {
   hardware: PerformanceHardwareProfile | null;
   status: PerformanceConfigStatus;
   applied: boolean;
   label: string;
   activeModules: number;
+  exact: boolean;
+  skipped: number;
   busy: boolean;
   undo?: () => void;
   onToggle: (checked: boolean) => void;
   onOpen: (name: 'shield' | 'diagnostics' | 'share') => void;
 }) {
   const { t } = useTranslation();
-  const shield = status.policy?.safetyShield !== false;
   return (
     <div className={`${panel} flex flex-wrap items-center justify-between gap-3 p-4`}>
       <div className="min-w-0 flex-1 basis-64">
@@ -47,11 +59,12 @@ export function PerformanceStatus({ hardware, status, applied, label, activeModu
       </div>
       <div className="flex flex-col gap-2">
         <div className="flex flex-wrap items-center justify-end gap-4">
-          <Button id="settings-performance-shield" variant="toolbar" size="sm" icon={Shield} className="tabular-nums"
+          <Button id="settings-performance-shield" variant="toolbar" size="sm" icon={SlidersHorizontal} className="tabular-nums"
+            title={t('performance.shield.title')}
             onClick={() => onOpen('shield')} disabled={busy || !!status.canRestoreBackup}>
-            {t(shield ? 'performance.shield.on' : 'performance.shield.off', { count: status.policyWithheld?.length ?? 0 })}
+            {t(exact ? 'performance.shield.off' : skipped ? 'performance.shield.skipped' : 'performance.shield.on', { count: skipped })}
           </Button>
-          <Toggle checked={applied} onChange={onToggle} disabled={busy || !!status.canRestoreBackup || status.state === 'error'}
+          <Toggle className={tuningSwitch} checked={applied} onChange={onToggle} disabled={busy || !!status.canRestoreBackup || status.state === 'error'}
             label={<span className={applied ? 'text-text-primary' : 'text-text-secondary'}>
               <span className="sr-only">{t('performance.title')} </span>
               {t(applied ? 'performance.on' : 'performance.off')}
@@ -62,7 +75,7 @@ export function PerformanceStatus({ hardware, status, applied, label, activeModu
             onClick={() => onOpen('diagnostics')}>{t('performance.hub.diagnose')}</Button>
           <Button id="settings-performance-share" size="sm" variant="ghost" disabled={busy}
             onClick={() => onOpen('share')}>{t('performance.hub.share')}</Button>
-          {undo && <Button size="sm" icon={Undo2} variant="ghost" disabled={busy} onClick={undo}>{t('common.actions.undo')}</Button>}
+          {undo && <Button data-performance-undo="" size="sm" icon={Undo2} variant="ghost" disabled={busy} onClick={undo}>{t('common.actions.undo')}</Button>}
         </div>
       </div>
     </div>
@@ -99,7 +112,7 @@ export function ConfigNotices({ status, disabled, onRun, onRepair, onReapply }: 
     </Button>
   </>}>{t(loadsMods ? 'performance.notice.removed' : 'performance.notice.wiped')}</Attention>;
   if (status.state !== 'applied') return null;
-  if (status.needsSafetyReview) return <Attention warning name="safety" actions={
+  if (status.needsSafetyReview) return <Attention name="tuning" actions={
     <Button size="sm" variant="secondary" disabled={disabled} onClick={onRepair}>{t('performance.review.repair')}</Button>
   }>{t('performance.review.active', { count: status.heldBackActiveCount })}</Attention>;
   const missing = (status.videoAvailable ?? 0) > 0 && !status.video;

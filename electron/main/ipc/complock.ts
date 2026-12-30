@@ -9,7 +9,7 @@ import { classifyComplockUpdate } from '../services/complockUpdates';
 import {
     adoptComplockInstall, cancelComplockPlan, chooseComplockHud, commitComplockPlan, complockPlanComponents,
     importComplockPackZip, pinComplockRevision,
-    previewComplockInstall, resolveHudOwnership, rollbackComplockUpdate, setComplockEnabled,
+    previewComplockInstall, previewPausedComplockModules, resolveHudOwnership, rollbackComplockUpdate, setComplockEnabled,
 } from '../services/complockInstall';
 import { runPatchGuard, setPatchGuardPolicy } from '../services/patchGuard';
 import { modUpdates } from '../services/modUpdates';
@@ -45,6 +45,10 @@ ipcMain.handle('preview-complock-install', async (_, input: unknown) => {
     const request = install.parse(input);
     return previewComplockInstall(await complockRoot(), catalogClient(), request);
 });
+ipcMain.handle('preview-paused-complock-modules', async (_, input: unknown) => {
+    const ids = z.array(component).min(1).max(128).parse(input);
+    return previewPausedComplockModules(await complockRoot(false), catalogClient(), ids);
+});
 ipcMain.handle('commit-complock-plan', async (event, token: unknown, approved?: unknown) => {
     if (event.sender !== getMainWindow()?.webContents) throw new Error('COMPLOCK_INVALID_SENDER');
     const plan = id.parse(token);
@@ -79,7 +83,10 @@ ipcMain.handle('resolve-hud-ownership', async (event, choice: unknown, variant?:
 });
 ipcMain.handle('pin-complock-revision', async (_, key: unknown, pinned: unknown) =>
     pinComplockRevision(await complockRoot(false), component.parse(key), z.boolean().parse(pinned)));
-ipcMain.handle('rollback-complock-update', () => modUpdates.runComplock(undefined, rollbackComplockUpdate));
+ipcMain.handle('rollback-complock-update', (_, expected?: unknown) => {
+    const token = id.optional().parse(expected);
+    return modUpdates.runComplock(undefined, root => rollbackComplockUpdate(root, token));
+});
 ipcMain.handle('run-patch-guard', async () => runPatchGuard(await complockRoot(false)));
 ipcMain.handle('set-patch-guard-policy', async (_, policy: unknown) =>
     setPatchGuardPolicy(await complockRoot(false), z.enum(['protective', 'warn-only', 'strict']).parse(policy)));

@@ -252,11 +252,12 @@ export class PerformanceHistory {
         }
     }
 
-    record(files: PerformanceFileChange[], metadata: Metadata, approval?: ApprovedPerformancePlan): void {
+    record(files: PerformanceFileChange[], metadata: Metadata, approval?: ApprovedPerformancePlan) {
         const record = this.prepareRecord(files, metadata, approval);
         if (!record) return;
         this.transaction(record.files);
         record.finish();
+        return record.id;
     }
 
     /** A coupled module publishes this same index and these same files in
@@ -284,6 +285,7 @@ export class PerformanceHistory {
         else index.undo.unshift(id);
         index.undo = index.undo.filter((key) => index.entries.some((e) => e.id === key));
         return {
+            id,
             files: [...files, { path: this.index, before, after: JSON.stringify(index) }],
             finish: () => this.prune(index, retired),
         };

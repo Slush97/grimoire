@@ -6,10 +6,6 @@
     "raw-palette": 2,
     "em-dash": 4
   },
-  "src/components/Layout.tsx": {
-    "raw-palette": 1,
-    "em-dash": 2
-  },
   "src/components/LockerOverridesModal.tsx": {
     "raw-palette": 8
   },

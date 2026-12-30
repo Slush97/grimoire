@@ -14,7 +14,7 @@ describe('Settings search', () => {
     const entries = await englishEntries();
     for (const [term, target] of [
       ['Performance Hub', 'settings-performance'],
-      ['Safety Shield', 'settings-performance-shield'],
+      ['PC tuning filter', 'settings-performance-shield'],
       ['CompLock', 'performance-section-tab-complock'],
       ['Patch Guard', 'performance-section-tab-history'],
       ['Setup diagnostics', 'settings-performance-diagnostics'],

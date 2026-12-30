@@ -134,6 +134,6 @@ export async function getComplockSetup(root: string, catalog?: VerifiedCatalog):
     return {
         build, installed: components.map(c => c.info), externallyManaged: !!official,
         builderLink: state.builderLink ?? link, policy: state.policy, canRestoreHud: !!state.hud,
-        canRollback: existsSync(new CompLockTransaction(root).rollback),
+        ...new CompLockTransaction(root).rollbackInfo(),
     };
 }

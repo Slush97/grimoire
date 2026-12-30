@@ -154,6 +154,9 @@ export interface CompLockSetup {
     policy: PatchPolicy;
     canRestoreHud: boolean;
     canRollback: boolean;
+    /** Binds a one-click Undo to this transaction and its position in setup history. */
+    rollbackId?: string;
+    rollbackHistoryId?: string | null;
 }
 
 export type ModCompatibilityKind = 'none' | 'identical' | 'shadowed' | 'asset-overlap' | 'coupled-hud'

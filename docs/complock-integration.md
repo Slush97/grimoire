@@ -11,9 +11,12 @@ Import these functions from `src/lib/api.ts`. The result column gives the resolv
 | `diagnosePerformanceSetup()` | `PerformanceDiagnostic[]` | `diagnose-performance-setup` |
 | `exportPerformanceSetupCode()` | `string` | `export-performance-setup-code` |
 | `previewPerformanceSetupImport(code: string)` | `PerformanceSetupImport` | `preview-performance-setup-import` |
+| `previewExactPerformancePlan(planId: string)` | `PerformancePlanPreview` | `preview-exact-performance-plan` |
+| `undoLastPerformanceChange(expectedId?: string)` | `PerformanceConfigStatus` | `undo-last-performance-change` |
 | `getComplockCatalog(force?: boolean)` | `CompLockCatalog` | `get-complock-catalog` |
 | `getComplockSetup()` | `CompLockSetup` | `get-complock-setup` |
 | `previewComplockInstall(request: CompLockInstallRequest)` | `CompLockPreview` | `preview-complock-install` |
+| `previewPausedComplockModules(componentIds: string[])` | `CompLockPreview` | `preview-paused-complock-modules` |
 | `chooseComplockHud(id: string, ownership: HudOwnership)` | `CompLockPreview` | `choose-complock-hud` |
 | `commitComplockPlan(id: string, approvedFingerprints?: string[])` | `CompLockSetup` | `commit-complock-plan` |
 | `cancelComplockPlan(id: string)` | `void` | `cancel-complock-plan` |
@@ -22,7 +25,7 @@ Import these functions from `src/lib/api.ts`. The result column gives the resolv
 | `setComplockEnabled(componentId: string, enabled: boolean)` | `CompLockSetup` | `set-complock-enabled` |
 | `resolveHudOwnership(ownership: HudOwnership, variantId?: string, approvedFingerprints?: string[])` | `CompLockSetup` | `resolve-hud-ownership` |
 | `pinComplockRevision(componentId: string, pinned: boolean)` | `CompLockSetup` | `pin-complock-revision` |
-| `rollbackComplockUpdate()` | `CompLockSetup` | `rollback-complock-update` |
+| `rollbackComplockUpdate(expectedId?: string)` | `CompLockSetup` | `rollback-complock-update` |
 | `checkComplockUpdates(force?: boolean)` | `CompLockUpdate[]` | `check-complock-updates` |
 | `previewComplockUpdates(componentIds?: string[], restore?: boolean)` | `CompLockPreview \| null` | `preview-complock-updates` |
 | `updateComplockComponents(componentIds?: string[])` | `CompLockSetup` | `update-complock-components` |
@@ -37,6 +40,8 @@ The existing `getGameinfoStatus()` result also carries optional `patchGuard`. `M
 Open `#/settings/performance` for Setup. The `?tab=complock` and `?tab=history` queries select the other sections. Adding `&module=particles` to the CompLock query opens the inspector and moves keyboard focus there. Inspection leaves the installation checkbox unchanged. Installed and the post-patch banner use the same review dialogs as Settings.
 
 A local setup read includes `cachedUpdates` from the last verified catalog. Match both component and variant and honor the current pin and custom-file flags. Setup and History work offline.
+
+**Review** opens the full diff. **Apply** and switching Performance on request a fresh preview and commit immediately when ready. Blockers, HUD ownership, file adoption and unapproved scripts open the relevant dialog. The exact config shortcut takes a new preview and checks any script approval against the resulting fingerprints.
 
 ## Install and review
 
@@ -59,11 +64,13 @@ Pass each diagnostic's `reasonKey` to i18n. Its evidence names the affected sett
 
 Use `previewComplockUpdates(ids, restore)` for a review, then commit the returned plan. Omit IDs to select all compatible changes. The renderer overloads of `updateComplockComponents` and `updateAndRestorePatchPausedModules` accept `{ planId, approvedFingerprints }` for an existing review. They send that exact token to `commitComplockPlan`. The component ID overloads prepare a new plan in main. A catalog revision by itself never triggers a download. Published SHA-256, installed SHA-256 and canonical VPK identity are separate. An embedded identity by itself can identify a possible duplicate but cannot authorize replacement. Pins and local custom variants are excluded from automatic updates.
 
-A per-install journal stages files, metadata and performance history together. It recovers an interruption before another mod mutation. The previous update has one persistent rollback snapshot (up to 512 MiB) independent of 24-hour mod backups. Rollback refuses to overwrite later edits. It never uses a slot number as mod identity.
+A per-install journal stages files, metadata and performance history together. It recovers an interruption before another mod mutation. The most recent CompLock plan that changed files has one persistent rollback snapshot (up to 512 MiB) independent of 24-hour mod backups. A combined apply restores engine settings and modules together. Pass `rollbackId` from the commit result to Undo. The header uses this snapshot when `rollbackHistoryId` matches the latest performance entry, or both are null. Rollback rejects later edits, changed tokens and blocked engine settings.
 
-Guard runs locally at startup, on gameinfo refresh and before a modded launch. A present Steam manifest must report `StateFlags = 4` for writes. Steam build ID, Steam last-update time, client version and the catalog's game label are independent. Protective mode pauses only changed sensitive resources. Warn-only reports findings. Strict mode additionally pauses HUD++ on an unvalidated build. A pause preserves intent, settings, variant and prior mount, and uses managed disabled storage. Disabling a paused mod cancels automatic restoration.
+Guard runs locally at startup, on gameinfo refresh and before a modded launch. A present Steam manifest must report `StateFlags = 4` for writes. Steam build ID, Steam last-update time, client version and the catalog's game label are independent. Auto-pause (`protective`) pauses modules with changed sensitive resources. Notify only (`warn-only`) reports findings. Pause all (`strict`) additionally pauses HUD++ on an unvalidated build. A pause preserves intent, settings, variant and prior mount, and uses managed disabled storage. Disabling a paused mod cancels automatic restoration.
 
-Restore requires a matching signed per-component `validatedBuildId` or `validatedClientVersion`. Every supplied field must match. The sampled public revision 325000001 has neither field. Its `game` label alone never permits an automatic restore. Keep the module paused until a compatible declaration is available.
+**Update & restore** requires a matching signed per-component `validatedBuildId` or `validatedClientVersion`. Every supplied field must match. The sampled public revision 325000001 has neither field. Its `game` label alone never permits an automatic restore.
+
+**Enable anyway** uses `previewPausedComplockModules` to check the installed bytes, ownership and scripts, then remounts those same files for this build. It preserves the selected policy, pins and engine config. The next patch still runs the usual checks. **Play without** starts the regular modded launch with the paused modules left off.
 
 ## Feed, builders and QA
 

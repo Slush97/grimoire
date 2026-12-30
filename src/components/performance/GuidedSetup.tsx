@@ -1,8 +1,9 @@
 import { useTranslation } from 'react-i18next';
 import { useComplockStore } from '../../stores/complockStore';
+import { Badge } from '../common/ui';
 import { componentName } from './complockMessages';
 import { goals, type Goal, type ModuleEdits } from './performanceDraft';
-import { checkbox, panel, quietFocus, stagedTone } from './performanceStyles';
+import { checkbox, panel, quietFocus, selectedCard } from './performanceStyles';
 
 const order: Goal[] = ['smoother', 'higher', 'clearer', 'maximum'];
 
@@ -21,15 +22,18 @@ export default function GuidedSetup({ selected, applied, disabled, edits, onGoal
   const installed = setup?.installed.find(m => m.componentId === suggestion);
   return (
     <div className="space-y-4">
-      <div className={`grid gap-3 sm:grid-cols-2 ${stagedTone(applied)}`} data-state={applied ? 'active' : 'inactive'}>
+      <div className="grid gap-3 sm:grid-cols-2" data-state={applied ? 'active' : 'inactive'}>
         {order.map(goal => (
           <button key={goal} type="button" data-goal={goal} disabled={disabled} aria-pressed={selected === goal}
             onClick={() => onGoal(goal)}
             className={`${quietFocus} flex cursor-pointer flex-col gap-2 border p-4 text-left ${
-              selected === goal ? (applied ? 'border-accent bg-accent/5' : 'border-dashed border-hl/30 bg-hl/5')
+              selected === goal ? selectedCard
                 : 'border-border bg-bg-secondary hover:border-hl/30 hover:bg-hl/5'
             }`}>
-            <span className="text-base font-medium text-text-primary">{t(`performance.goals.${goal}.title`)}</span>
+            <span className="flex w-full flex-wrap items-center justify-between gap-2 text-base font-medium text-text-primary">
+              {t(`performance.goals.${goal}.title`)}
+              {selected === goal && <Badge>{t(applied ? 'performance.goals.active' : 'performance.goals.selected')}</Badge>}
+            </span>
             <span className="text-sm text-text-secondary">{t(`performance.goals.${goal}.description`)}</span>
           </button>
         ))}

@@ -129,10 +129,10 @@ export async function modCompatibilityPlan(root: string, candidates: Compatibili
 }
 
 export async function reviewComplockSafety(
-    path: string, componentId: string, revision: number, publishedArtifactSha256: string, previous?: ModSafetyReport,
+    path: string, componentId: string, revision: number, publishedArtifactSha256: string, previous?: ModSafetyReport, custom = false,
 ): Promise<CompLockSafetyReview> {
     // A signature authenticates the publisher. It cannot approve a script.
-    const report = await inspectVpkSafety(path, componentId === 'hud');
+    const report = await inspectVpkSafety(path, componentId === 'hud' || custom);
     const installedByteSha256 = await hashFileSha256(path);
     const diff = (a: ModSafetyReport, b?: ModSafetyReport) => a.findings.filter(f =>
         !b?.findings.some(o => o.entry === f.entry && o.reason === f.reason));

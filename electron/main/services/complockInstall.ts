@@ -23,7 +23,7 @@ import type { Mod } from './mods';
 
 type PreviewMode = 'install' | 'adopt' | 'standalone' | 'update' | 'restore';
 interface PreviewOptions {
-    mode?: PreviewMode;
+    mode?: PreviewMode | 'resume';
     pack?: CompLockPack;
 }
 interface Prepared {
@@ -33,7 +33,7 @@ interface Prepared {
     work: string;
     created: number;
     batch: CompLockBatch;
-    catalog: VerifiedCatalog;
+    catalog?: VerifiedCatalog;
     client: CompLockCatalogClient;
     reviewPaths: Map<string, string>;
     validate: { path: string; meta: CompLockModuleMeta }[];
@@ -58,7 +58,7 @@ export function complockPlanComponents(id: string) {
 export async function chooseComplockHud(root: string, id: string, hudOwnership: HudOwnership) {
     const plan = pending.get(id);
     if (!plan || plan.batch.library.root !== root || Date.now() - plan.created > MAX_AGE ||
-        !plan.preview.blockers.includes('COMPLOCK_HUD_CHOICE') || plan.client.cached()?.digest !== plan.catalog.digest) {
+        !plan.preview.blockers.includes('COMPLOCK_HUD_CHOICE') || plan.client.cached()?.digest !== plan.catalog?.digest) {
         throw new Error('COMPLOCK_STALE');
     }
     discard(id);
@@ -101,6 +101,7 @@ function markEnabled(meta: CompLockModuleMeta, enabled: boolean) {
 
 async function stageComponent(plan: Prepared, resolved: ResolvedComponent, mode: PreviewMode, pack?: CompLockPack) {
     const { batch, catalog, preview, reviewPaths, work, client } = plan;
+    if (!catalog) throw new Error('COMPLOCK_OFFLINE');
     const { component, variant, configDigest } = resolved;
     const { artifact } = variant;
     const { library } = batch;
@@ -190,13 +191,49 @@ async function stageComponent(plan: Prepared, resolved: ResolvedComponent, mode:
     } satisfies CompatibilityCandidate;
 }
 
-async function prepare(root: string, client: CompLockCatalogClient, catalog: VerifiedCatalog,
+/** Resume only the installed bytes. No catalog upgrade, policy change or
+ * engine reapply is implicit in overriding a pause for the current build. */
+async function stagePaused(plan: Prepared, componentId: string): Promise<CompatibilityCandidate> {
+    const { batch, preview, catalog } = plan;
+    const { library } = batch;
+    const current = currentComponent(library, componentId);
+    if (!current?.mod || current.mod.enabled || !current.info.wantedEnabled ||
+        current.info.pauseState !== 'paused-patch') throw new Error('COMPLOCK_NOT_PAUSED');
+    const { mod, info, byteHash } = current;
+    if (info.externallyManaged || info.detected) throw new Error('COMPLOCK_EXTERNAL');
+    if (info.locallyModified || !byteHash || info.installedByteSha256 !== byteHash) throw new Error('COMPLOCK_LOCALLY_MODIFIED');
+    if (findChunkSiblingNames(mod.fileName, readdirSync(dirname(mod.path))).length) throw new Error('COMPLOCK_UNEXPECTED_CHUNKS');
+    assertUserOwnedVpk(mod.path);
+    validateImportVpk(mod.path);
+    const safety = await reviewComplockSafety(mod.path, componentId, info.catalogRevision,
+        info.publishedArtifactSha256 ?? '', info.safetyProfile, !!info.customVariant);
+    if (safety.installedByteSha256 !== byteHash) throw new Error('COMPLOCK_STALE');
+    preview.safety.push(safety);
+    if (safety.report.verdict === 'incomplete' || safety.report.verdict === 'blocked') {
+        preview.blockers.push('COMPLOCK_SAFETY_INCOMPLETE:' + componentId);
+    }
+    plan.reviewPaths.set(componentId, mod.path);
+    const row = library.metadata[mod.metaKey];
+    const meta = row.complock!;
+    const previous = meta.previousMount;
+    meta.safetyProfile = safety.report;
+    markEnabled(meta, true);
+    const moved = await batch.move(mod, true, row, previous);
+    plan.validate.push({ path: mod.path, meta });
+    preview.changes.push({ componentId, action: 'enable' });
+    preview.selections.push({ componentId, variantId: info.variantId, fov: info.fov });
+    return { componentId, path: mod.path, destination: moved.path, name: info.name,
+        unsupportedWith: catalog?.components.find(item => item.id === componentId)?.unsupportedWith };
+}
+
+async function prepare(root: string, client: CompLockCatalogClient, catalog: VerifiedCatalog | undefined,
     request: CompLockInstallRequest, options: PreviewOptions = {}) {
     const mode = options.mode ?? 'install';
+    if (mode !== 'resume' && !catalog) throw new Error('COMPLOCK_OFFLINE');
     const library = await readComplockLibrary(root, catalog);
     if (library.official && mode !== 'adopt') throw new Error('COMPLOCK_EXTERNAL');
     if (mode === 'adopt') {
-        if (!library.official?.valid) throw new Error('COMPLOCK_INVALID_EXTERNAL');
+        if (!catalog || !library.official?.valid) throw new Error('COMPLOCK_INVALID_EXTERNAL');
         if (library.official.revision) checkRevision(catalog, {
             revision: library.official.revision, digest: library.official.digest || catalog.digest,
         });
@@ -217,7 +254,7 @@ async function prepare(root: string, client: CompLockCatalogClient, catalog: Ver
     if (!ids.length || ids.length > 128 || new Set(ids).size !== ids.length) {
         throw new Error('COMPLOCK_INVALID_SELECTION');
     }
-    const resolved = selections.map(s => resolveComplockComponent(catalog, s));
+    const resolved = catalog && mode !== 'resume' ? selections.map(s => resolveComplockComponent(catalog, s)) : [];
     const preview: CompLockPreview = {
         id: randomUUID(), selections: resolved.map(r => r.selection), builderLink: options.pack?.builderLink,
         changes: [], compatibility: [], safety: [], blockers: [],
@@ -238,16 +275,24 @@ async function prepare(root: string, client: CompLockCatalogClient, catalog: Ver
         }
         if (preview.builderLink) library.state.builderLink = preview.builderLink;
         const candidates: CompatibilityCandidate[] = [];
-        let total = 0;
-        for (const entry of resolved) {
-            if (entry.component.id === 'hud' && request.hudOwnership === 'keep-existing') {
-                preview.changes.push({ componentId: 'hud', action: 'keep-existing' });
-                continue;
+        if (mode === 'resume') {
+            for (const { componentId } of selections) {
+                if (componentId === 'hud' && request.hudOwnership === 'keep-existing') {
+                    preview.changes.push({ componentId, action: 'keep-existing' });
+                } else candidates.push(await stagePaused(plan, componentId));
             }
-            total += entry.variant.artifact?.size ?? 0;
-            if (total > 512 * 1024 ** 2) throw new Error('COMPLOCK_TOO_LARGE');
-            const candidate = await stageComponent(plan, entry, mode, options.pack);
-            if (candidate) candidates.push(candidate);
+        } else {
+            let total = 0;
+            for (const entry of resolved) {
+                if (entry.component.id === 'hud' && request.hudOwnership === 'keep-existing') {
+                    preview.changes.push({ componentId: 'hud', action: 'keep-existing' });
+                    continue;
+                }
+                total += entry.variant.artifact?.size ?? 0;
+                if (total > 512 * 1024 ** 2) throw new Error('COMPLOCK_TOO_LARGE');
+                const candidate = await stageComponent(plan, entry, mode, options.pack);
+                if (candidate) candidates.push(candidate);
+            }
         }
         const conflicts = await modCompatibilityPlan(root, candidates, library.mods.filter(mod => !disabled.has(mod.id)));
         preview.compatibility.push(...conflicts);
@@ -269,10 +314,10 @@ async function prepare(root: string, client: CompLockCatalogClient, catalog: Ver
                 preview.blockers.push('COMPLOCK_INCOMPATIBLE:' + finding.componentId);
             }
         }
-        preview.performance = batch.performance()?.preview;
+        if (mode !== 'resume') preview.performance = batch.performance()?.preview;
         // The files are already staged. Only the HUD chooser needs the
         // original pack to repeat preflight with a different selection.
-        if (!preview.blockers.includes('COMPLOCK_HUD_CHOICE')) plan.options = {};
+        if (!preview.blockers.includes('COMPLOCK_HUD_CHOICE')) plan.options = { mode };
         pending.set(preview.id, plan);
         return structuredClone(preview);
     } catch (error) {
@@ -284,6 +329,10 @@ async function prepare(root: string, client: CompLockCatalogClient, catalog: Ver
 export async function previewComplockInstall(root: string, client: CompLockCatalogClient, request: CompLockInstallRequest,
     mode: PreviewMode = 'install') {
     return prepare(root, client, await client.load(), request, { mode });
+}
+
+export async function previewPausedComplockModules(root: string, client: CompLockCatalogClient, ids: string[]) {
+    return prepare(root, client, client.cached(), { selections: ids.map(componentId => ({ componentId })) }, { mode: 'resume' });
 }
 
 export async function importComplockPackZip(root: string, client: CompLockCatalogClient, path: string, hudOwnership?: HudOwnership) {
@@ -326,22 +375,23 @@ export async function commitComplockPlan(root: string, id: string, approvedFinge
     try {
         return await withComplockMutation(root, async () => {
             const { batch, catalog, preview } = plan;
-            if (plan.client.cached()?.digest !== catalog.digest) throw new Error('COMPLOCK_STALE');
+            if (plan.client.cached()?.digest !== catalog?.digest) throw new Error('COMPLOCK_STALE');
             const current = await readComplockLibrary(root, catalog);
             if (current.signature !== batch.library.signature) throw new Error('COMPLOCK_STALE');
             for (const safety of preview.safety) {
                 const path = plan.reviewPaths.get(safety.componentId)!;
                 if (await hashFileSha256(path) !== safety.installedByteSha256) throw new Error('COMPLOCK_STALE');
-                const requireReview = safety.componentId === 'hud';
+                const requireReview = safety.componentId === 'hud' || !!currentComponent(current, safety.componentId)?.info.customVariant;
                 if (!safety.trusted && approvedFingerprints.includes(safety.report.fingerprint)) {
                     await approveVpkSafety(path, safety.report.fingerprint, requireReview);
                 }
                 await assertVpkSafety(path, { context: 'installation', requireReview,
-                    name: catalog.components.find(c => c.id === safety.componentId)?.title });
+                    name: catalog?.components.find(c => c.id === safety.componentId)?.title });
             }
             recordStockValidation(root, current.build, plan.validate);
-            const updated = preview.changes.some(c => c.action === 'update');
-            await batch.commit(updated, preview.performance?.planId, beforeWrite);
+            // Undo a combined apply as one transaction, including newly installed
+            // files and disabled modules that engine-only history cannot restore.
+            await batch.commit(true, preview.performance?.planId, beforeWrite, plan.options.mode === 'resume');
             return getComplockSetup(root, catalog);
         });
     } finally { rmSync(plan.work, { recursive: true, force: true }); }
@@ -446,10 +496,10 @@ export async function pinComplockRevision(root: string, componentId: string, pin
     });
 }
 
-export async function rollbackComplockUpdate(root: string) {
+export async function rollbackComplockUpdate(root: string, expectedId?: string) {
     return withComplockMutation(root, async () => {
         await new CompLockTransaction(root).restore((path, target) =>
-            assertVpkSafety(path, { name: basename(target), requireReview: true }));
+            assertVpkSafety(path, { name: basename(target), requireReview: true }), expectedId);
         return getComplockSetup(root);
     });
 }

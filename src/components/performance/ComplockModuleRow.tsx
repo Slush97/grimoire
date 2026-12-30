@@ -1,4 +1,4 @@
-import { useId } from 'react';
+import { useEffect, useId, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ChevronDown } from 'lucide-react';
 import type { CompLockComponent, CompLockInstalled, CompLockSelection, CompLockUpdate } from '../../types/complock';
@@ -69,6 +69,15 @@ interface Props {
 export default function ComplockModuleRow({ item, installed, edit, update, expanded, vram, busy, onExpand, onEdit, onUpdate }: Props) {
   const { t } = useTranslation();
   const regionId = useId();
+  const row = useRef<HTMLLIElement>(null);
+  const title = item.id === 'gameinfo' ? t('performance.component.gameinfo') : item.title;
+  useEffect(() => {
+    if (!expanded || !row.current) return;
+    // Tall inspectors may extend beyond both edges. Keep the comparison in view.
+    const target = row.current.querySelector<HTMLElement>('[data-compare]') ?? row.current;
+    const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    target.scrollIntoView?.({ block: 'nearest', behavior: reduced ? 'instant' : 'smooth' });
+  }, [expanded]);
   const mods = useAppStore(state => state.mods);
   const overlaps = useComplockStore(state => state.overlaps);
   const conflictMap = useConflictsStore(state => state.conflictMap);
@@ -91,19 +100,22 @@ export default function ComplockModuleRow({ item, installed, edit, update, expan
   const description = item.description ?? variant.description ?? item.details ??
     t([`performance.effect.${item.id}`, 'performance.effect.other']);
   return (
-    <li data-complock-module={item.id} data-pending={edit !== undefined || undefined}>
+    <li ref={row} data-complock-module={item.id} data-pending={edit !== undefined || undefined}>
       <div className="flex flex-wrap items-start gap-3 p-4">
         <label className="flex h-7 w-6 shrink-0 cursor-pointer items-center justify-center">
           <input type="checkbox" className={checkbox} checked={on} disabled={disabled}
-            aria-label={t('performance.module.select', { name: item.title })}
+            aria-label={t('performance.module.select', { name: title })}
             onChange={event => onEdit(event.target.checked ? selection : null)} />
         </label>
         <button type="button" aria-expanded={expanded} aria-controls={regionId}
-          aria-label={t('performance.module.inspect', { name: item.title })} onClick={onExpand}
+          aria-label={t('performance.module.inspect', { name: title })} onClick={onExpand}
           className={`${quietFocus} group min-w-0 flex-1 basis-64 cursor-pointer text-left`}>
           <span className="flex min-h-7 flex-wrap items-center gap-x-2 gap-y-1">
             <ChevronDown className={`size-4 shrink-0 text-text-secondary group-hover:text-text-primary ${expanded ? '' : '-rotate-90'}`} aria-hidden />
-            <span className="font-mod-title text-base text-text-primary">{item.title}</span>
+            <span className="font-mod-title text-base text-text-primary">{title}</span>
+            {item.id === 'gameinfo' && <code className="rounded-sm bg-hl/5 px-1.5 font-mono text-2xs text-text-secondary">
+              {t('performance.module.configFile')}
+            </code>}
             {byline && <span className="text-xs text-text-secondary">{byline}</span>}
             {!!conflict && <Tag tone="warning">{t('performance.module.overlap')}</Tag>}
             {paused ? <Tag tone="warning">{t('performance.module.paused')}</Tag> : installed &&
@@ -121,9 +133,10 @@ export default function ComplockModuleRow({ item, installed, edit, update, expan
           </span>
         </button>
         {(item.variants.length > 1 || item.fov || paused || updateable) && (
-          <div className="max-w-full space-y-2 sm:w-44">
+          <div className="w-full max-w-[15rem] space-y-2">
             {item.variants.length > 1 && <Select inputSize="sm"
-              aria-label={t('performance.module.variant', { name: item.title })} value={variant.id}
+              className="min-w-[11rem] max-w-[15rem] truncate pr-8!" title={variant.title}
+              aria-label={t('performance.module.variant', { name: title })} value={variant.id}
               disabled={disabled || pinned || paused}
               onChange={event => onEdit({ ...selection, variantId: event.target.value })}>
               {item.variants.map(v => <option key={v.id} value={v.id}>{v.title}</option>)}

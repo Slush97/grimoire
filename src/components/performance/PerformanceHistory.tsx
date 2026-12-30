@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   restoreLastWorkingPerformanceSetup, restorePerformanceHistoryEntry, rollbackComplockUpdate,
-  runPatchGuard, setPatchGuardPolicy, undoLastPerformanceChange,
+  runPatchGuard, setPatchGuardPolicy,
 } from '../../lib/api';
 import type { PatchGuardResult, PatchPolicy, PerformanceConfigStatus, PerformanceHistoryEntry } from '../../types/electron';
 import { useComplockStore } from '../../stores/complockStore';
@@ -15,9 +15,12 @@ import { joined, panel } from './performanceStyles';
 import { complockIssue, componentName } from './complockMessages';
 import { refreshAfterComplock } from './useComplockReview';
 
-export default function PerformanceHistory({ entries, disabled, onRun, onLaunch, label, onRefresh }: {
+const recoveryButton = 'disabled:border-border disabled:bg-bg-sunken disabled:text-text-tertiary disabled:opacity-60! disabled:hover:bg-bg-sunken';
+
+export default function PerformanceHistory({ entries, disabled, undo, onRun, onLaunch, label, onRefresh }: {
   entries: PerformanceHistoryEntry[];
   disabled: boolean;
+  undo?: () => void;
   onRun: (action: () => Promise<PerformanceConfigStatus>) => void;
   onLaunch: () => void;
   label: (id: string) => string;
@@ -51,7 +54,7 @@ export default function PerformanceHistory({ entries, disabled, onRun, onLaunch,
     onRefresh();
   });
   const rollback = () => run(async () => {
-    await refreshAfterComplock(await rollbackComplockUpdate());
+    await refreshAfterComplock(await rollbackComplockUpdate(setup?.rollbackId));
     onRefresh();
     showToast(t('performance.history.rolledBack'), { tone: 'success' });
   });
@@ -62,9 +65,10 @@ export default function PerformanceHistory({ entries, disabled, onRun, onLaunch,
       <section className="space-y-3">
         <h3 className="text-base font-medium text-text-primary">{t('performance.history.recovery')}</h3>
         <div className="flex flex-wrap gap-2">
-          <Button variant="secondary" size="sm" disabled={locked || !entries.length || entries[0].canUndo === false}
-            onClick={() => onRun(undoLastPerformanceChange)}>{t('performance.history.undo')}</Button>
-          <Button variant="secondary" size="sm" disabled={locked || !entries.some((e, i) => e.working || (i > 0 && e.approvedDigest))}
+          <Button variant="secondary" size="sm" className={recoveryButton} disabled={locked || !undo}
+            onClick={undo}>{t('performance.history.undo')}</Button>
+          <Button variant="secondary" size="sm" className={recoveryButton}
+            disabled={locked || !entries.some((e, i) => e.approvedDigest && (e.working || i > 0))}
             onClick={() => onRun(restoreLastWorkingPerformanceSetup)}>{t('performance.history.working')}</Button>
           {setup?.canRollback && <Button variant="secondary" size="sm" disabled={locked}
             onClick={() => void rollback()}>{t('performance.history.rollback')}</Button>}

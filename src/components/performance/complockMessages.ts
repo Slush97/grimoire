@@ -45,6 +45,7 @@ const issues: Record<string, string> = {
 };
 
 export function complockIssue(error: unknown) {
+  if (String(error).includes('PERFORMANCE_INVALID_BACKUP')) return 'performance.error.recovery';
   const code = String(error).match(/COMPLOCK_[A-Z_]+/)?.[0];
   return 'performance.issue.' + (code && issues[code] || 'other');
 }
@@ -53,6 +54,7 @@ const known = new Set(['hud', 'gameinfo', 'soundcap', 'particles', 'lowdetailmap
   'cloth', 'ragdolls', 'hpbars', 'hitsounds', 'ticklines']);
 
 export function componentName(t: TFunction, id: string, catalog?: CompLockCatalog | null, setup?: CompLockSetup | null) {
+  if (id === 'gameinfo') return t('performance.component.gameinfo');
   return catalog?.components.find(c => c.id === id)?.title ?? setup?.installed.find(c => c.componentId === id)?.name ??
     (known.has(id) ? t(`performance.component.${id}`) : id);
 }

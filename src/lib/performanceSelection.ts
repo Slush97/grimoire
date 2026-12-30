@@ -1,5 +1,20 @@
 import type { AppSettings } from '../types/mod';
 import type { PerformancePresetSummary, PerformancePresetVersion } from '../types/electron';
+import type { HeldBackEntry, PerformancePolicyOptions } from '../types/performance';
+
+/** Only settings with an Allow control count towards PC tuning. */
+export function canAllow(item: HeldBackEntry) {
+  return (item.tier === 'engine' && item.reason !== 'unreviewed') ||
+    (item.tier === 'hardware' && ['textureBudget', 'unknownMemory', 'slowCpu', 'vulkanBlur'].includes(item.reason));
+}
+
+/** The engine switch and hardware exceptions are separate planner inputs.
+ * Keep platform, hard limits and display consent out of the shortcut. */
+export function exactChoice<T extends PerformancePolicyOptions>(choice: T, entries: HeldBackEntry[]) {
+  const hardware = entries.filter(item => item.tier === 'hardware' && canAllow(item));
+  return { ...choice, safetyShield: false,
+    allowedKeys: [...new Set([...choice.allowedKeys ?? [], ...hardware.map(item => item.id)])] };
+}
 
 // The recommended default first, then mildest to strongest, with the author's
 // work-in-progress config last.

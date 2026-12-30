@@ -81,6 +81,14 @@ describe('CompLock IPC boundary', () => {
         await invoke('cancel-complock-plan', disable.id);
     });
 
+    it('accepts only component ids for paused previews and valid rollback tokens', async () => {
+        for (const invalid of [[], ['../../hud'], [{ componentId: 'hud', path: 'other' }], Array(129).fill('hud')]) {
+            await expect(invoke('preview-paused-complock-modules', invalid)).rejects.toThrow();
+        }
+        await expect(invoke('preview-paused-complock-modules', ['hud'])).rejects.toThrow('COMPLOCK_NOT_PAUSED');
+        await expect(invoke('rollback-complock-update', 'invalid')).rejects.toThrow();
+    });
+
     it('never passes the signed engine template, accepts only choices, and binds approvals to previews', async () => {
         const catalog = await invoke('get-complock-catalog', { url: 'https://example.invalid' });
         expect(catalog).not.toHaveProperty('engineTemplate');

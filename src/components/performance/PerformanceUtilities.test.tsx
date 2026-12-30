@@ -96,7 +96,7 @@ describe('Setup sharing', () => {
     Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
     await mountAt();
     await click('Share / Import');
-    expect(screen.getByText(/leaves out paths, Steam ID, hardware and display settings/)).toBeTruthy();
+    expect(screen.getByText(/Paths, Steam ID, hardware, and display settings are never included/)).toBeTruthy();
     await click('Copy setup code');
     expect(writeText).toHaveBeenCalledWith('GRIM-PERF-1:ABC123');
     expect(screen.getByText('Copied')).toBeTruthy();
@@ -119,7 +119,7 @@ describe('Setup sharing', () => {
     expect(element('[data-start]').dataset.start).toBe('custom');
     expect(api.commitPerformancePlan).not.toHaveBeenCalled();
     expect(api.previewComplockInstall).not.toHaveBeenCalled();
-    await click('Review changes');
+    await click('Review');
     expect(api.previewComplockInstall).toHaveBeenCalledWith({
       selections: [{ componentId: 'particles', variantId: 'reduced' }],
       performance: expect.objectContaining({
@@ -142,7 +142,7 @@ describe('Setup sharing', () => {
     expect(screen.getByText(/replaces your pending changes/)).toBeTruthy();
     await click('Load into draft');
     expect(element('[data-performance-view]').dataset.performanceView).toBe('complock');
-    await click('Review changes');
+    await click('Review');
     expect(api.previewComplockInstall).toHaveBeenCalledWith({
       selections: [{ componentId: 'particles', variantId: 'reduced' }],
     });

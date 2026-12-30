@@ -7,6 +7,8 @@ import PerformancePlanDetails from './PerformancePlanDetails';
 import { Disclosure, PerformanceDialog } from './PerformanceUI';
 import { checkbox } from './performanceStyles';
 import { complockIssue } from './complockMessages';
+import { canAllow } from '../../lib/performanceSelection';
+import { approvedFiles, requiresConsent } from './performanceDraft';
 
 function Findings({ items }: { items: ModSafetyFinding[] }) {
   const { t } = useTranslation();
@@ -22,10 +24,6 @@ function Findings({ items }: { items: ModSafetyFinding[] }) {
       })}
     </ul>
   );
-}
-
-function requiresConsent(item: CompLockSafetyReview) {
-  return !item.trusted && item.report.verdict === 'requires-trust';
 }
 
 function SafetyReview({ item, name, checked, onCheck, busy }: {
@@ -69,30 +67,29 @@ function SafetyReview({ item, name, checked, onCheck, busy }: {
   );
 }
 
-export default function ComplockReviewModal({ preview, busy, onClose, onCommit, nameFor, variantFor, update = false }: {
+export default function ComplockReviewModal({ preview, busy, onClose, onCommit, onExact, nameFor, variantFor, update = false }: {
   preview: CompLockPreview;
   busy?: boolean;
   onClose: () => void;
   onCommit: (fingerprints: string[]) => void;
+  onExact?: (fingerprints: string[]) => void;
   nameFor: (id: string) => string;
   variantFor: (id: string, variantId: string) => string;
   update?: boolean;
 }) {
   const { t } = useTranslation();
   const [approved, setApproved] = useState<Set<string>>(new Set());
-  const required = preview.safety.filter(requiresConsent);
-  const blocked = preview.blockers.length > 0 || !!preview.performance?.blockers?.length ||
-    preview.safety.some(({ report }) => ['blocked', 'incomplete'].includes(report.verdict));
-  const ready = !blocked && required.every(item => approved.has(item.report.fingerprint));
-  const accept = () => {
-    if (!ready || busy) return;
-    onCommit([...new Set(required.map(item => item.report.fingerprint))]);
-  };
+  const fingerprints = approvedFiles(preview, approved);
   return (
     <PerformanceDialog name="complock-review" title={t('performance.install.title')} onClose={onClose} busy={busy}
       footer={<>
         <Button variant="ghost" onClick={onClose} disabled={busy}>{t('common.actions.cancel')}</Button>
-        <Button isLoading={busy} disabled={!ready} variant={update ? 'update' : 'primary'} onClick={accept}>
+        {onExact && preview.performance?.heldBack.some(canAllow) && (
+          <Button variant="secondary" data-apply-exact="" disabled={busy || !fingerprints}
+            onClick={() => fingerprints && onExact(fingerprints)}>{t('performance.plan.applyExact')}</Button>
+        )}
+        <Button isLoading={busy} disabled={!fingerprints} variant={update ? 'update' : 'primary'}
+          onClick={() => fingerprints && onCommit(fingerprints)}>
           {t(update ? 'performance.install.applyUpdate' : 'performance.install.apply')}
         </Button>
       </>}>

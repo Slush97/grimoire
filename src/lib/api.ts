@@ -1118,6 +1118,8 @@ export const getComplockCatalog = (force?: boolean) => window.electronAPI.getCom
 export const getComplockSetup = () => window.electronAPI.getComplockSetup();
 export const previewComplockInstall = (request: CompLockInstallRequest) =>
   window.electronAPI.previewComplockInstall(request);
+export const previewPausedComplockModules = (componentIds: string[]) =>
+  window.electronAPI.previewPausedComplockModules(componentIds);
 export const commitComplockPlan = (id: string, approvedFingerprints?: string[]) =>
   window.electronAPI.commitComplockPlan(id, approvedFingerprints);
 export const cancelComplockPlan = (id: string) => window.electronAPI.cancelComplockPlan(id);
@@ -1132,7 +1134,7 @@ export const resolveHudOwnership = (ownership: HudOwnership, variantId?: string,
   window.electronAPI.resolveHudOwnership(ownership, variantId, approvedFingerprints);
 export const pinComplockRevision = (componentId: string, pinned: boolean) =>
   window.electronAPI.pinComplockRevision(componentId, pinned);
-export const rollbackComplockUpdate = () => window.electronAPI.rollbackComplockUpdate();
+export const rollbackComplockUpdate = (expectedId?: string) => window.electronAPI.rollbackComplockUpdate(expectedId);
 export const checkComplockUpdates = (force?: boolean) => window.electronAPI.checkComplockUpdates(force);
 export const previewComplockUpdates = (componentIds?: string[], restore?: boolean) =>
   window.electronAPI.previewComplockUpdates(componentIds, restore);
@@ -1151,11 +1153,12 @@ export const runPatchGuard = () => window.electronAPI.runPatchGuard();
 export const setPatchGuardPolicy = (policy: PatchPolicy) => window.electronAPI.setPatchGuardPolicy(policy);
 export const previewPerformancePlan = (request?: import('../types/performance').PerformancePlanRequest) =>
   window.electronAPI.previewPerformancePlan(request);
+export const previewExactPerformancePlan = (planId: string) => window.electronAPI.previewExactPerformancePlan(planId);
 export const commitPerformancePlan = (planId: string) => window.electronAPI.commitPerformancePlan(planId);
 export const getPerformanceUpstreamDiff = (presetId: string, bundledOnly = false, draft?: import('../types/performance').PerformancePlanRequest) =>
   window.electronAPI.getPerformanceUpstreamDiff(presetId, bundledOnly, draft);
 export const getPerformanceHistory = () => window.electronAPI.getPerformanceHistory();
-export const undoLastPerformanceChange = () => window.electronAPI.undoLastPerformanceChange();
+export const undoLastPerformanceChange = (id?: string) => window.electronAPI.undoLastPerformanceChange(id);
 export const restoreLastWorkingPerformanceSetup = () => window.electronAPI.restoreLastWorkingPerformanceSetup();
 export const restorePerformanceHistoryEntry = (id: string) => window.electronAPI.restorePerformanceHistoryEntry(id);
 export const repairPerformanceWithShield = () => window.electronAPI.repairPerformanceWithShield();

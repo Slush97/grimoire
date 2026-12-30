@@ -1,5 +1,5 @@
 import { type ReactNode } from 'react';
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, vi } from 'vitest';
 import { useAppStore } from '../../stores/appStore';
@@ -39,7 +39,8 @@ export function mockPerformance(settings: Partial<AppSettings> = {}) {
       presetId: request.presetId, version: request.version ?? '2.9',
       allowDisplayOverrides: request.allowDisplayOverrides,
     })),
-    commitPerformancePlan: vi.fn(async () => applied('grimoire-clean')),
+    previewExactPerformancePlan: vi.fn(async () => plan({ planId: 'exact', heldBack: [] })),
+    commitPerformancePlan: vi.fn(async () => applied('grimoire-clean', '2.9', { changeId: 'apply-change' })),
     removePerformanceConfig: vi.fn(async () => NOT_APPLIED),
     undoLastPerformanceChange: vi.fn(async () => NOT_APPLIED),
     restorePerformanceHistoryEntry: vi.fn(async () => NOT_APPLIED),
@@ -48,6 +49,7 @@ export function mockPerformance(settings: Partial<AppSettings> = {}) {
     restorePerformanceConfigBackup: vi.fn(async () => NOT_APPLIED),
     openPerformanceConfigFile: vi.fn(),
     launchWithoutPerformance: vi.fn(),
+    launchModded: vi.fn(),
     diagnosePerformanceSetup: vi.fn(async (): Promise<PerformanceDiagnostic[]> => []),
     exportPerformanceSetupCode: vi.fn(async () => 'GRIM-PERF-1:ABC123'),
     previewPerformanceSetupImport: vi.fn<(code: string) => Promise<PerformanceSetupImport>>(),
@@ -55,6 +57,7 @@ export function mockPerformance(settings: Partial<AppSettings> = {}) {
     getComplockCatalog: vi.fn(async () => catalog),
     checkComplockUpdates: vi.fn(async (): Promise<CompLockUpdate[]> => []),
     previewComplockInstall: vi.fn(async () => batch()),
+    previewPausedComplockModules: vi.fn(async () => batch()),
     previewComplockUpdates: vi.fn(async () => batch()),
     commitComplockPlan: vi.fn(async () => setup()),
     cancelComplockPlan: vi.fn(async () => undefined),
@@ -97,6 +100,8 @@ export function element(selector: string): HTMLElement {
 export function button(name: string | RegExp): HTMLButtonElement {
   return screen.getByRole<HTMLButtonElement>('button', { name });
 }
+
+export const reviewApply = () => within(screen.getByRole('dialog')).getByRole<HTMLButtonElement>('button', { name: 'Apply' });
 
 export async function click(target: HTMLElement | string | RegExp) {
   const node = target instanceof HTMLElement ? target : button(target);

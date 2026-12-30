@@ -167,7 +167,7 @@ like `sha256` pins the gameinfo.gi. OptiLock's `verbatimVideo` preserves
 authored render values and display candidates at import. The effective plan
 protects resolution, monitor, refresh, window mode, V-Sync, FPS cap, latency
 mode and the other `video.exclude` settings until the user explicitly sets
-`allowDisplayOverrides`. This protection stays on when Safety Shield is off.
+`allowDisplayOverrides`. Display consent also applies to the exact author config.
 The generator drops gameplay controls such as `r_citadel_outlines` from
 video settings so the corresponding gameinfo.gi toggle governs them.
 
@@ -230,7 +230,7 @@ Clean FPS never checks a remote feed.
 
 Setup keeps Guided, Community and Custom choices in one local draft.
 `getPerformanceUpstreamDiff(presetId, bundledOnly, draft?)` can carry the
-draft's layers, opt-ins and pins into a protected review. It resets display
+draft's layers, opt-ins and pins into a review with PC tuning on. It resets display
 consent, per-key exceptions and texture-cut consent. A draft with module
 edits uses the combined CompLock review instead. `replaceLayers` clears old
 layer choices before applying the requested ones. The renderer groups
@@ -248,7 +248,7 @@ The author spelling survives on disk. The renderer can request choices
 but cannot submit file paths, hardware, arbitrary sources or committed bytes.
 
 - Hard blocks apply to every destination regardless of user choices.
-- Safety Shield quarantines engine scheduling and simulation changes.
+- The PC tuning filter skips engine scheduling and simulation changes.
   Unreviewed upstream scheduling patterns are withheld during import.
 - Device, renderer and platform checks filter incompatible operations.
   Explicit texture consent permits cuts to memory and resolution budgets.
@@ -266,6 +266,14 @@ re-reads the sources, destination files, sidecar and relevant hardware
 settings. A stale ID fails without committing. Legacy apply uses the same
 planner. `policyWithheld` and disabled-layer omissions are recorded
 separately from user omissions in `overridesByPreset`.
+
+The Auto-tuned count includes only settings with an Allow control in the
+current draft. Exact author config sets `safetyShield: false` and adds the
+available hardware exceptions. It keeps the platform, renderer, display
+and hard limits in force. From a review, `previewExactPerformancePlan(planId)`
+verifies the original source and draft before issuing a fresh plan ID.
+An engine write returns a `changeId` for the Undo toast. Passing that ID
+to `undoLastPerformanceChange` prevents an old toast undoing a later edit.
 
 `performance-history` in app data holds per-installation, digest-verified
 approvals and up to 20 changes. Every transaction stages sibling files and

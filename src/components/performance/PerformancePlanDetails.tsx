@@ -1,19 +1,16 @@
 import { useTranslation } from 'react-i18next';
 import type { HeldBackEntry, PerformanceLayer, PerformancePlanPreview } from '../../types/performance';
 import { Disclosure } from './PerformanceUI';
-import { checkbox } from './performanceStyles';
+import { checkbox, quietFocus } from './performanceStyles';
+import { canAllow } from '../../lib/performanceSelection';
 
 type Exceptions = { allowed: string[]; onChange: (allowed: string[]) => void; busy?: boolean };
 
-function canAllow(item: HeldBackEntry) {
-  return (item.tier === 'engine' && item.reason !== 'unreviewed') ||
-    (item.tier === 'hardware' && ['textureBudget', 'unknownMemory', 'slowCpu', 'vulkanBlur'].includes(item.reason));
-}
-
-export function HeldBackList({ entries, exceptions }: { entries: HeldBackEntry[]; exceptions?: Exceptions }) {
+export function HeldBackList({ entries, exceptions, released = [] }: {
+  entries: HeldBackEntry[]; exceptions?: Exceptions; released?: string[];
+}) {
   const { t } = useTranslation();
   const allowed = exceptions?.allowed ?? [];
-  const released = allowed.filter(id => !entries.some(item => item.id === id));
   return (
     <ul className="divide-y divide-border text-xs">
       {entries.map((item, index) => (
@@ -46,6 +43,39 @@ export function HeldBackList({ entries, exceptions }: { entries: HeldBackEntry[]
         </li>
       ))}
     </ul>
+  );
+}
+
+export function TuningList({ entries, exceptions }: { entries: HeldBackEntry[]; exceptions: Exceptions }) {
+  const { t } = useTranslation();
+  const actionable: HeldBackEntry[] = [];
+  const otherPlatform: HeldBackEntry[] = [];
+  const unchanged: HeldBackEntry[] = [];
+  for (const item of entries) {
+    if (canAllow(item)) actionable.push(item);
+    else if (['platform', 'renderer', 'vendor'].includes(item.reason)) otherPlatform.push(item);
+    else unchanged.push(item);
+  }
+  // A previous exception can become inapplicable after a GPU or renderer change.
+  const skipped = new Set(entries.map(item => item.id.toLowerCase()));
+  const released = exceptions.allowed.filter(id => !skipped.has(id.toLowerCase()));
+  const disclosure = (items: HeldBackEntry[], name: 'other' | 'unchanged') => items.length > 0 && (
+    <details data-tuning-group={name} className="border-t border-border">
+      <summary className={`${quietFocus} cursor-pointer py-3 text-xs text-text-secondary tabular-nums hover:text-text-primary`}>
+        {t(`performance.shield.${name}`, { count: items.length })}
+      </summary>
+      <HeldBackList entries={items} />
+    </details>
+  );
+  return (
+    <div>
+      {actionable.length > 0 && <h3 className="mb-2 font-medium text-text-primary tabular-nums">
+        {t('performance.shield.count', { count: actionable.length })}
+      </h3>}
+      <HeldBackList entries={actionable} exceptions={exceptions} released={released} />
+      {disclosure(unchanged, 'unchanged')}
+      {disclosure(otherPlatform, 'other')}
+    </div>
   );
 }
 
@@ -131,8 +161,8 @@ export default function PerformancePlanDetails({ plan, exceptions, showPreserved
           </Disclosure>
         )}
         {(heldBack.length > 0 || !!exceptions?.allowed.length) && (
-          <Disclosure title={t('performance.plan.held')} meta={heldBack.length}>
-            <HeldBackList entries={heldBack} exceptions={exceptions} />
+          <Disclosure title={t(heldBack.length ? 'performance.plan.held' : 'performance.shield.title')} meta={heldBack.length || undefined}>
+            {exceptions ? <TuningList entries={heldBack} exceptions={exceptions} /> : <HeldBackList entries={heldBack} />}
           </Disclosure>
         )}
         {conflicts.length > 0 && (

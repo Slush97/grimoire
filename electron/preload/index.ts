@@ -536,6 +536,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     getComplockCatalog: (force) => ipcRenderer.invoke('get-complock-catalog', force),
     getComplockSetup: () => ipcRenderer.invoke('get-complock-setup'),
     previewComplockInstall: (request) => ipcRenderer.invoke('preview-complock-install', request),
+    previewPausedComplockModules: (componentIds) => ipcRenderer.invoke('preview-paused-complock-modules', componentIds),
     commitComplockPlan: (id, approvedFingerprints) =>
         ipcRenderer.invoke('commit-complock-plan', id, approvedFingerprints),
     cancelComplockPlan: (id) => ipcRenderer.invoke('cancel-complock-plan', id),
@@ -546,7 +547,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     resolveHudOwnership: (ownership, variantId, approvedFingerprints) =>
         ipcRenderer.invoke('resolve-hud-ownership', ownership, variantId, approvedFingerprints),
     pinComplockRevision: (componentId, pinned) => ipcRenderer.invoke('pin-complock-revision', componentId, pinned),
-    rollbackComplockUpdate: () => ipcRenderer.invoke('rollback-complock-update'),
+    rollbackComplockUpdate: (expectedId) => ipcRenderer.invoke('rollback-complock-update', expectedId),
     checkComplockUpdates: (force) => ipcRenderer.invoke('check-complock-updates', force),
     previewComplockUpdates: (componentIds, restore) =>
         ipcRenderer.invoke('preview-complock-updates', componentIds, restore),
@@ -556,11 +557,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
     runPatchGuard: () => ipcRenderer.invoke('run-patch-guard'),
     setPatchGuardPolicy: (policy) => ipcRenderer.invoke('set-patch-guard-policy', policy),
     previewPerformancePlan: (request) => ipcRenderer.invoke('preview-performance-plan', request),
+    previewExactPerformancePlan: (planId) => ipcRenderer.invoke('preview-exact-performance-plan', planId),
     commitPerformancePlan: (planId) => ipcRenderer.invoke('commit-performance-plan', planId),
     getPerformanceUpstreamDiff: (presetId, bundledOnly, draft) =>
         ipcRenderer.invoke('get-performance-upstream-diff', presetId, bundledOnly, draft),
     getPerformanceHistory: () => ipcRenderer.invoke('get-performance-history'),
-    undoLastPerformanceChange: () => ipcRenderer.invoke('undo-last-performance-change'),
+    undoLastPerformanceChange: (id) => ipcRenderer.invoke('undo-last-performance-change', id),
     restoreLastWorkingPerformanceSetup: () => ipcRenderer.invoke('restore-last-working-performance-setup'),
     restorePerformanceHistoryEntry: (id) => ipcRenderer.invoke('restore-performance-history-entry', id),
     repairPerformanceWithShield: () => ipcRenderer.invoke('repair-performance-with-shield'),

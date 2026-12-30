@@ -52,7 +52,7 @@ export function usePerformanceSetup() {
           result.errorKey ? `performance.error.${result.errorKey}` : 'performance.error.write'), { tone: 'error' });
         return false;
       }
-      return true;
+      return result;
     } catch {
       showToast(t('performance.error.write'), { tone: 'error' });
       return false;

@@ -10,6 +10,7 @@ import { atomicJson, byteDigest } from './complockCatalog';
 import { getCitadelPath, isReservedPriorityVpkArtifact, isPriorityFolderPath } from './deadlock';
 import { getMetadataPath, hashFileSha256, invalidateMetadataCache } from './metadata';
 import { PerformanceHistory, type PerformanceFileChange } from './performanceHistory';
+import { assertPerformanceRestoreAllowed } from './performanceConfig';
 import { isVideoPath } from './performanceVideo';
 import { invalidateVpkParseCache } from './vpk';
 import { forgetSafetySnapshot } from './modSafety';
@@ -20,6 +21,7 @@ import { isVanillaWindowActive } from './vanillaWindow';
 const LIMIT = 512 * 1024 ** 2;
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
 const journal = z.object({
+    historyId: digest.nullable().optional(),
     id: z.string().uuid(), changes: z.array(z.object({ path: z.string(), before: digest.nullable(), after: digest.nullable() })).max(512),
 });
 type Journal = z.infer<typeof journal>;
@@ -74,7 +76,7 @@ function invalidate(path: string) {
 
 /** The pending journal is the sole commit marker. Before-images live in a
  * content-addressed store, independent of the short-lived mod backup cache.
- * A successful update retains one complete transaction, with no age cutoff. */
+ * A successful apply retains one complete transaction, with no age cutoff. */
 export class CompLockTransaction {
     private readonly root: string;
     private readonly objects: string;
@@ -180,26 +182,44 @@ export class CompLockTransaction {
         this.prune();
     }
 
-    async restore(review: (path: string, target: string) => Promise<void>) {
+    rollbackInfo() {
+        if (!existsSync(this.rollback)) return { canRollback: false };
+        try {
+            const { id, historyId } = this.read(this.rollback);
+            return { canRollback: true, rollbackId: id, rollbackHistoryId: historyId };
+        } catch {
+            // A damaged optional snapshot must not hide the installed library.
+            return { canRollback: false };
+        }
+    }
+
+    async restore(review: (path: string, target: string) => Promise<void>, expectedId?: string) {
         await this.recover();
+        if (!existsSync(this.rollback)) throw new Error('COMPLOCK_ROLLBACK_STALE');
         const entry = this.read(this.rollback);
+        if (expectedId && entry.id !== expectedId) throw new Error('COMPLOCK_ROLLBACK_STALE');
+        const config: Pick<PerformanceFileChange, 'path' | 'after'>[] = [];
         for (const { path, before, after } of entry.changes) {
             if (await live(path) !== after) throw new Error('COMPLOCK_ROLLBACK_STALE');
             if (before && /_dir\.vpk$/i.test(path) && basename(dirname(path)) !== '.disabled') {
                 await review(this.object(before), path);
             }
             await this.put(path, before ? this.object(before) : null, after, before ?? undefined);
+            if (['gameinfo.gi', 'grimoire-performance.json', 'video.txt'].includes(basename(path))) {
+                config.push({ path, after: before ? readFileSync(this.object(before), 'utf8') : null });
+            }
         }
+        if (config.length) assertPerformanceRestoreAllowed(this.root, config);
         await this.commit(false);
         rmSync(this.rollback);
         this.prune();
     }
 
-    async commit(keepPrevious: boolean, beforeWrite?: (index: number) => void) {
+    async commit(keepPrevious: boolean, beforeWrite?: (index: number) => void, historyId?: string | null) {
         if (existsSync(this.pending)) throw new Error('COMPLOCK_RECOVERY_REQUIRED');
         const changes = [...this.changes.values()].filter(c => c.before !== c.after);
         if (!changes.length) return;
-        const entry = journal.parse({ id: randomUUID(), changes });
+        const entry = journal.parse({ id: randomUUID(), changes, historyId });
         const size = new Set(changes.map(c => c.before).filter((v): v is string => v !== null));
         if ([...size].reduce((total, hash) => total + statSync(this.object(hash)).size, 0) > LIMIT) {
             throw new Error('COMPLOCK_ROLLBACK_TOO_LARGE');

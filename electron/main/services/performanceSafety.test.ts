@@ -4,7 +4,7 @@ import { tmpdir } from 'os';
 import { dirname, join } from 'path';
 import {
     applyPerformanceConfig, commitPerformancePlan, getPerformanceConfigStatus, getPerformanceHistory,
-    getPerformanceUpstreamDiff, markPerformanceSetupWorking, previewPerformancePlan,
+    getPerformanceUpstreamDiff, markPerformanceSetupWorking, previewExactPerformancePlan, previewPerformancePlan,
     reapplyWipedPerformanceConfig, removePerformanceConfig, repairPerformanceWithShield,
     restoreLastWorkingPerformanceSetup, restorePerformanceHistoryEntry, resumePerformanceConfig, setExtraPresetResolver,
     setPerformanceConvarOverride, suspendPerformanceConfig, undoLastPerformanceChange,
@@ -213,6 +213,31 @@ describe('Sqooky December 14 change 23582523', () => {
 });
 
 describe('reviewing and committing a revision', () => {
+    it('derives exact mode from the reviewed source while retaining hard blocks and separate display consent', () => {
+        const normal = getPerformanceUpstreamDiff(root, presetId).preview!;
+        const before = bytes();
+        const exact = previewExactPerformancePlan(root, normal.planId);
+        expect(exact.revision).toBe(normal.revision);
+        expect(exact.planId).not.toBe(normal.planId);
+        expect(exact.allowDisplayOverrides).toBe(false);
+        expect(exact.effectiveConvars.map(([key]) => key)).toContain('thread_pool_option');
+        expect(exact.heldBack.filter(e => e.tier === 'blocked')).toEqual(normal.heldBack.filter(e => e.tier === 'blocked'));
+        expect(bytes()).toEqual(before);
+        expect(commitPerformancePlan(root, exact.planId).state).toBe('applied');
+        expect(getPerformanceConfigStatus(root).policy).toMatchObject({ safetyShield: false, allowDisplayOverrides: false });
+        expect(body().has('RenderSystem/ExecuteQueuedCommandBuffers')).toBe(false);
+        expect(undoLastPerformanceChange(root).state).toBe('not-applied');
+        expect(bytes()).toEqual(before);
+    });
+
+    it('refuses an exact update if the publisher changes the reviewed source under the same version', () => {
+        const normal = getPerformanceUpstreamDiff(root, presetId).preview!;
+        const before = bytes();
+        cache(release(sha, { convars: [['r_ssao', '1']] }));
+        expect(() => previewExactPerformancePlan(root, normal.planId)).toThrow('PERFORMANCE_PLAN_STALE');
+        expect(bytes()).toEqual(before);
+    });
+
     it('reviews upstream with protection even when the old preset allowed display, engine and memory cuts', () => {
         expect(applyPerformanceConfig(root, {
             presetId, version: '3.3', safetyShield: false, allowDisplayOverrides: true,
@@ -344,6 +369,22 @@ describe('reviewing and committing a revision', () => {
             expect(bytes()).toEqual(before);
             expect(getPerformanceHistory(root)).toEqual([]);
         });
+
+    it('binds an Undo action to the write that created it', () => {
+        const first = commitPerformancePlan(root, previewPerformancePlan(root).planId);
+        expect(first.changeId).toBe(getPerformanceHistory(root)[0].id);
+        const before = bytes();
+        const second = commitPerformancePlan(root, previewPerformancePlan(root, {
+            presetId: 'grimoire-clean', layers: { 'shadows-fog': false },
+        }).planId);
+        expect(second.changeId).toBeTruthy();
+        expect(second.changeId).not.toBe(first.changeId);
+        const after = bytes();
+        expect(undoLastPerformanceChange(root, first.changeId)).toMatchObject({ state: 'error', errorKey: 'stale' });
+        expect(bytes()).toEqual(after);
+        expect(undoLastPerformanceChange(root, second.changeId).state).toBe('applied');
+        expect(bytes()).toEqual(before);
+    });
 
     it('previews exactly the operations committed and consumes a plan once', () => {
         const preview = previewPerformancePlan(root);

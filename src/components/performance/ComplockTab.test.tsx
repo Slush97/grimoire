@@ -4,8 +4,9 @@ import { act, fireEvent, screen, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CompLockPreview } from '../../types/complock';
 import { useModUpdatesStore } from '../../stores/modUpdatesStore';
+import { useToastStore } from '../../stores/toastStore';
 import { batch, catalog, hudConflict, installed, plan, safety, setup, update } from './performanceFixtures';
-import { button, click, deferred, element, mockPerformance, mountAt, tab } from './performanceTestUtils';
+import { button, click, deferred, element, mockPerformance, mountAt, reviewApply, tab } from './performanceTestUtils';
 import BeforeAfterCompare from './BeforeAfterCompare';
 
 const route = '/settings/performance?tab=complock';
@@ -16,6 +17,26 @@ let api: ReturnType<typeof mockPerformance>;
 beforeEach(() => { api = mockPerformance(); });
 
 describe('CompLock catalog', () => {
+  it.each([true, false])('scrolls the comparison into view once on expand (reduced motion %s)', async reduced => {
+    vi.stubGlobal('matchMedia', () => ({ matches: reduced }));
+    api.getComplockCatalog.mockResolvedValue({ ...catalog, credits: ['HoppCX', 'jcStani', 'BreadRollius'] });
+    await mountAt(route);
+    const scroll = vi.fn();
+    const original = HTMLElement.prototype.scrollIntoView;
+    HTMLElement.prototype.scrollIntoView = scroll;
+    try {
+      await click('Inspect Particle Pruning');
+      expect(scroll).toHaveBeenCalledExactlyOnceWith({ block: 'nearest', behavior: reduced ? 'instant' : 'smooth' });
+      expect(scroll.mock.contexts[0]).toBe(element('[data-compare]'));
+      await select('particles');
+      expect(scroll).toHaveBeenCalledOnce();
+      expect(row('particles').getByRole('combobox').title).toBe('Stock');
+      expect(row('gameinfo').getByText('CompLock engine config')).toBeTruthy();
+      expect(row('gameinfo').getByText('gameinfo.gi').tagName).toBe('CODE');
+      expect(screen.getByText('CompLock by HoppCX, jcStani, and BreadRollius')).toBeTruthy();
+    } finally { HTMLElement.prototype.scrollIntoView = original; }
+  });
+
   it('counts cached updates in Setup without contacting a publisher', async () => {
     api.getComplockSetup.mockResolvedValue(setup({ installed: [installed()], cachedUpdates: [update] }));
     await mountAt();
@@ -28,7 +49,7 @@ describe('CompLock catalog', () => {
     await mountAt();
     await tab('CompLock');
     expect(screen.getByText(/Offline · Cached revision 17/)).toBeTruthy();
-    expect(screen.getByText('CompLock by HoppCX, jcStani & contributors')).toBeTruthy();
+    expect(screen.getByText('CompLock by HoppCX and jcStani')).toBeTruthy();
     expect(row('particles').getByText(/BreadRollius/)).toBeTruthy();
     expect(row('cloth').getByText(/Disables cloth movement/)).toBeTruthy();
     expect(screen.getByRole('link', { name: 'deadlockconfig.com' }).getAttribute('href')).toMatch(/^https:\/\/deadlockconfig.com/);
@@ -54,7 +75,7 @@ describe('CompLock catalog', () => {
     await select('particles');
     expect(inspector.getByRole('slider')).toBeTruthy();
     fireEvent.change(inspector.getByRole('combobox'), { target: { value: 'reduced' } });
-    await click('Review changes');
+    await click('Review');
     expect(api.previewComplockInstall).toHaveBeenCalledWith({
       selections: [{ componentId: 'particles', variantId: 'reduced' }],
     });
@@ -72,11 +93,11 @@ describe('CompLock catalog', () => {
     await click(element('[data-preset="complock"]'));
     const fov = screen.getByRole<HTMLSelectElement>('combobox', { name: 'Field of view' });
     expect(fov.value).toBe('0');
-    expect(button('Inspect CompLock config').getAttribute('aria-expanded')).toBe('true');
+    expect(button('Inspect CompLock engine config').getAttribute('aria-expanded')).toBe('true');
     fireEvent.change(fov, { target: { value: '2.35' } });
     expect(fov.value).toBe('2.35');
     fireEvent.change(fov, { target: { value: '0' } });
-    await click('Review changes');
+    await click('Review');
     expect(api.previewComplockInstall).toHaveBeenCalledWith({
       selections: [{ componentId: 'gameinfo', variantId: 'stock', fov: '0' }],
     });
@@ -101,12 +122,12 @@ describe('CompLock catalog', () => {
     expect(row('particles').getByText('Already installed')).toBeTruthy();
     expect(row('particles').getByText('Update available')).toBeTruthy();
     await select('particles');
-    await click('Review changes');
+    await click('Review');
     expect(api.previewComplockInstall).toHaveBeenCalledWith({ selections: [], disable: ['particles'] });
     await click('Cancel');
     act(() => useModUpdatesStore.setState(s => ({ state: { ...s.state, updatingComplockIds: ['particles'] } })));
     expect(row('particles').getByRole<HTMLButtonElement>('button', { name: 'Review update' }).disabled).toBe(true);
-    expect(button('Review changes').disabled).toBe(true);
+    expect(button('Review').disabled).toBe(true);
   });
 
   it('keeps an installed pinned variant selected while marking it as pinned', async () => {
@@ -184,6 +205,99 @@ describe('BeforeAfterCompare', () => {
 });
 
 describe('CompLock review and ownership', () => {
+  it('applies a module immediately, refreshes the header and binds the toast to its snapshot', async () => {
+    const next = setup({ canRollback: true, rollbackHistoryId: null, rollbackId: 'new-install', installed: [installed()] });
+    api.commitComplockPlan.mockResolvedValue(next);
+    await mountAt(route);
+    await select('particles');
+    api.getComplockSetup.mockResolvedValue(next);
+    await click(element('[data-performance-apply]'));
+    expect(api.commitComplockPlan).toHaveBeenCalledExactlyOnceWith('reviewed-pack', []);
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(screen.queryByText('Pending changes')).toBeNull();
+    expect(element('[data-performance-undo]')).toBeTruthy();
+    const toast = useToastStore.getState().toasts.at(-1);
+    expect(toast?.actionLabel).toBe('Undo');
+    await act(async () => { toast?.onAction?.(); });
+    expect(api.rollbackComplockUpdate).toHaveBeenCalledExactlyOnceWith('new-install');
+    expect(api.undoLastPerformanceChange).not.toHaveBeenCalled();
+  });
+
+  it('includes the preset on master enable and waits for the HUD choice and file approval', async () => {
+    api.previewComplockInstall.mockResolvedValue(hudConflict);
+    api.chooseComplockHud.mockResolvedValue(batch({ id: 'chosen-hud', safety: [safety], performance: plan() }));
+    await mountAt(route);
+    await select('hud');
+    await click(screen.getByRole('switch'));
+    expect(api.previewComplockInstall).toHaveBeenCalledWith(expect.objectContaining({
+      performance: expect.objectContaining({ presetId: 'grimoire-clean' }),
+    }));
+    expect(api.commitComplockPlan).not.toHaveBeenCalled();
+    await click('Switch to HUD++');
+    expect(reviewApply().disabled).toBe(true);
+    expect(button('Apply exact config').disabled).toBe(true);
+    expect(api.commitComplockPlan).not.toHaveBeenCalled();
+    await click(within(screen.getByRole('dialog')).getByRole('checkbox'));
+    await click(reviewApply());
+    expect(api.commitComplockPlan).toHaveBeenCalledExactlyOnceWith('chosen-hud', [safety.report.fingerprint]);
+    expect(api.commitPerformancePlan).not.toHaveBeenCalled();
+  });
+
+  it('keeps the HUD decision but asks again if the exact preview has a different script fingerprint', async () => {
+    api.previewComplockInstall.mockResolvedValueOnce(hudConflict).mockResolvedValueOnce(batch({
+      id: 'new-files', safety: [{ ...safety, report: { ...safety.report, fingerprint: 'new-script' } }],
+      performance: plan({ heldBack: [] }),
+    }));
+    api.chooseComplockHud.mockResolvedValue(batch({ id: 'chosen-hud', safety: [safety], performance: plan() }));
+    await mountAt();
+    await click(element('[data-goal="higher"]'));
+    await tab('CompLock');
+    await select('hud');
+    await click('Review');
+    await click('Switch to HUD++');
+    await click(within(screen.getByRole('dialog')).getByRole('checkbox'));
+    await click('Apply exact config');
+    expect(api.previewComplockInstall).toHaveBeenLastCalledWith(expect.objectContaining({
+      performance: expect.objectContaining({ safetyShield: false, allowDisplayOverrides: false }),
+      hudOwnership: 'switch-to-complock',
+    }));
+    expect(api.commitComplockPlan).not.toHaveBeenCalled();
+    expect(reviewApply().disabled).toBe(true);
+    await click(within(screen.getByRole('dialog')).getByRole('checkbox'));
+    await click(reviewApply());
+    expect(api.commitComplockPlan).toHaveBeenCalledExactlyOnceWith('new-files', ['new-script']);
+  });
+
+  it.each([
+    batch({ blockers: ['COMPLOCK_INCOMPATIBLE:particles'] }),
+    batch({ safety: [{ ...safety, report: { ...safety.report, verdict: 'incomplete' } }] }),
+    batch({ safety: [{ ...safety, report: { ...safety.report, verdict: 'blocked' } }] }),
+    batch({ performance: plan({ blockers: ['clothConflict'] }) }),
+  ])('opens a disabled review instead of committing a blocked direct apply (%#)', async preview => {
+    api.previewComplockInstall.mockResolvedValue(preview);
+    await mountAt(route);
+    await select('particles');
+    await click(element('[data-performance-apply]'));
+    expect(reviewApply().disabled).toBe(true);
+    expect(api.commitComplockPlan).not.toHaveBeenCalled();
+  });
+
+  it.each(['external ledger', 'component blocker'])('opens adoption for a newly discovered %s and preserves the staged edits', async conflict => {
+    if (conflict === 'external ledger') api.previewComplockInstall.mockRejectedValueOnce(new Error('COMPLOCK_EXTERNAL'));
+    else api.previewComplockInstall.mockResolvedValueOnce(batch({ id: 'external', blockers: ['COMPLOCK_EXTERNAL:hud'] }));
+    api.adoptComplockInstall.mockResolvedValue(batch({ changes: [{ componentId: 'hud', action: 'adopt' }] }));
+    await mountAt(route);
+    await select('particles');
+    await click(element('[data-performance-apply]'));
+    expect(api.adoptComplockInstall).toHaveBeenCalledOnce();
+    if (conflict === 'component blocker') expect(api.cancelComplockPlan).toHaveBeenCalledWith('external');
+    expect(api.commitComplockPlan).not.toHaveBeenCalled();
+    expect(screen.getByText('Adopt')).toBeTruthy();
+    await click('Cancel');
+    expect(element('[data-performance-pending]')).toBeTruthy();
+    expect(row('particles').getByRole<HTMLInputElement>('checkbox').checked).toBe(true);
+  });
+
   it.each([
     ['Keep existing HUD', 'keep-existing'],
     ['Switch to HUD++', 'switch-to-complock'],
@@ -232,16 +346,16 @@ describe('CompLock review and ownership', () => {
     expect(dialog.getByText('Engine changes')).toBeTruthy();
     expect(dialog.getByText(safety.publishedArtifactSha256)).toBeTruthy();
     expect(dialog.getByText(safety.installedByteSha256)).toBeTruthy();
-    expect(dialog.getByText('Panorama script findings (AST)')).toBeTruthy();
+    expect(dialog.getByText('Panorama script details')).toBeTruthy();
     expect(dialog.getByText('panorama/scripts/hud.js_c')).toBeTruthy();
     expect(dialog.getByText('added.js_c')).toBeTruthy();
     expect(dialog.getByText('removed.js_c')).toBeTruthy();
     expect(dialog.getAllByRole('checkbox')).toHaveLength(2);
-    expect(button('Apply reviewed changes').disabled).toBe(true);
-    await click(dialog.getByRole('checkbox', { name: /risk profile is unchanged/ }));
-    expect(button('Apply reviewed changes').disabled).toBe(true);
-    await click(dialog.getByRole('checkbox', { name: /accept its script risks/ }));
-    await click('Apply reviewed changes');
+    expect(reviewApply().disabled).toBe(true);
+    await click(dialog.getByRole('checkbox', { name: /script checks are unchanged/ }));
+    expect(reviewApply().disabled).toBe(true);
+    await click(dialog.getByRole('checkbox', { name: /allow its scripts to run/ }));
+    await click(reviewApply());
     expect(api.commitComplockPlan).toHaveBeenCalledWith('reviewed-pack', [safety.report.fingerprint, changed.report.fingerprint]);
     expect(api.cancelComplockPlan).not.toHaveBeenCalled();
     expect(api.recheck).toHaveBeenCalledOnce();
@@ -256,8 +370,8 @@ describe('CompLock review and ownership', () => {
     await mountAt(route);
     await importPack();
     expect(screen.getByRole('alert')).toBeTruthy();
-    expect(button('Apply reviewed changes').disabled).toBe(true);
-    await click('Apply reviewed changes');
+    expect(reviewApply().disabled).toBe(true);
+    await click(reviewApply());
     expect(api.commitComplockPlan).not.toHaveBeenCalled();
   });
 
@@ -267,13 +381,13 @@ describe('CompLock review and ownership', () => {
     }));
     api.adoptComplockInstall.mockResolvedValue(batch({ changes: [{ componentId: 'particles', action: 'adopt' }] }));
     await mountAt(route);
-    expect(screen.getByText('External CompLock installation detected.')).toBeTruthy();
+    expect(screen.getByText(external ? /The CompLock app manages/ : 'Found existing CompLock files in Deadlock.')).toBeTruthy();
     expect(row('particles').getByRole<HTMLInputElement>('checkbox').disabled).toBe(true);
-    await click('Review & adopt into Grimoire');
+    await click('Adopt into Grimoire');
     expect(api.adoptComplockInstall).toHaveBeenCalledOnce();
     expect(screen.getByText('Adopt')).toBeTruthy();
     expect(api.commitComplockPlan).not.toHaveBeenCalled();
-    await click('Apply reviewed changes');
+    await click(reviewApply());
     expect(api.commitComplockPlan).toHaveBeenCalledWith('reviewed-pack', []);
   });
 
@@ -294,11 +408,11 @@ describe('CompLock review and ownership', () => {
     api.commitComplockPlan.mockRejectedValueOnce(new Error('COMPLOCK_STALE'));
     await mountAt(route);
     await select('hud');
-    await click('Review changes');
+    await click('Review');
     await click(within(screen.getByRole('dialog')).getByRole('checkbox'));
-    await click('Apply reviewed changes');
+    await click(reviewApply());
     expect(api.previewComplockInstall).toHaveBeenCalledTimes(2);
-    expect(button('Apply reviewed changes').disabled).toBe(true);
+    expect(reviewApply().disabled).toBe(true);
     expect(api.commitComplockPlan).toHaveBeenCalledOnce();
     await click('Cancel');
     expect(api.cancelComplockPlan).toHaveBeenLastCalledWith('fresh');

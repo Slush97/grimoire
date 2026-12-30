@@ -26,6 +26,7 @@
 import { createHash } from 'crypto';
 import { existsSync, readFileSync, writeFileSync } from 'fs';
 import { dirname, join } from 'path';
+import { exactChoice } from '../../../src/lib/performanceSelection';
 import { getGameinfoPath } from './deadlock';
 import { assertSteamIdle } from './gameBuild';
 import { applyVideo, getVideoPath, isVideoPath, revertVideo, videoApplied, type VideoState } from './performanceVideo';
@@ -1061,10 +1062,10 @@ function writePrepared(
             writeFileSync(backupPathFor(gameinfo.path), withoutManagedEdits(gameinfo.before), { flag: 'wx' });
         } catch { /* Shared, one-time pre-Grimoire recovery copy. */ }
     }
-    new PerformanceHistory(deadlockPath).record(files, {
+    const changeId = new PerformanceHistory(deadlockPath).record(files, {
         action, presetId: approval.preset.id, version: approval.preset.version, approvedDigest: performanceDigest(approval),
     }, approval);
-    return result;
+    return { ...result, changeId };
 }
 
 function assertCoupledSettings(plan: PerformancePlanPreview) {
@@ -1137,6 +1138,17 @@ export function previewPerformancePlan(deadlockPath: string | null, opts: ApplyO
     pendingPlans.set(plan.planId, { deadlockPath, opts: structuredClone(opts) });
     if (pendingPlans.size > 24) pendingPlans.delete(pendingPlans.keys().next().value!);
     return plan;
+}
+
+/** Keep the reviewed release (including a bundled-only update), layer edits
+ * and consent. Reject a changed source before deriving a fresh commit token. */
+export function previewExactPerformancePlan(deadlockPath: string | null, planId: string): PerformancePlanPreview {
+    const pending = pendingPlans.get(planId);
+    if (!deadlockPath || pending?.deadlockPath !== deadlockPath) throw new Error('PERFORMANCE_PLAN_STALE');
+    const reviewed = prepareApply(deadlockPath, pending.opts, true);
+    if (!('plan' in reviewed) || reviewed.plan.planId !== planId) throw new Error('PERFORMANCE_PLAN_STALE');
+    assertCoupledSettings(reviewed.plan);
+    return previewPerformancePlan(deadlockPath, exactChoice(pending.opts, reviewed.plan.heldBack));
 }
 
 /** The renderer sends only the plan id. Re-read all input files and resolve
@@ -1502,7 +1514,7 @@ function recoverLegacySource(deadlockPath: string, content: string, state: Appli
  *  the current generator output. Never claim an unrelated manual setting. */
 function managedRisks(
     deadlockPath: string, content: string, state: AppliedState | null, tracked = false,
-    targets: PerformanceFileChange[] = []
+    targets: Pick<PerformanceFileChange, 'path' | 'after'>[] = []
 ) {
     const operations = managedOperations(content);
     if (state?.video && isVideoPath(deadlockPath, state.video.path)) {
@@ -1607,23 +1619,28 @@ function reverseFiles(files: PerformanceFileChange[]): PerformanceFileChange[] {
     return files.map(({ path, before, after }) => ({ path, before: after, after: before }));
 }
 
-export function undoLastPerformanceChange(deadlockPath: string | null): PerformanceConfigStatus {
+/** Both engine history and combined module snapshots may predate a hard block. */
+export function assertPerformanceRestoreAllowed(deadlockPath: string, files: Pick<PerformanceFileChange, 'path' | 'after'>[]) {
+    const gameinfo = getGameinfoPath(deadlockPath);
+    const sidecar = files.find(f => f.path === statePath(gameinfo));
+    const state = sidecar ? parseAppliedState(sidecar.after) : readAppliedState(gameinfo);
+    const restored = files.find(f => f.path === gameinfo)?.after ?? '';
+    if (managedRisks(deadlockPath, restored, state, false, files).some(e => e.tier === 'blocked')) {
+        throw new Error('PERFORMANCE_INVALID_BACKUP');
+    }
+    return state;
+}
+
+export function undoLastPerformanceChange(deadlockPath: string | null, expectedId?: string): PerformanceConfigStatus {
     if (!deadlockPath) return status('error', 'PERFORMANCE_PATH_MISSING');
     try {
         const history = new PerformanceHistory(deadlockPath);
         history.recover();
+        if (expectedId && history.list()[0]?.id !== expectedId) return status('error', 'PERFORMANCE_PLAN_STALE');
         const target = history.undoTarget();
         if (!target) return status('error', 'PERFORMANCE_SOURCE_MISSING');
         const files = reverseFiles(target.files);
-        const gameinfo = getGameinfoPath(deadlockPath);
-        const sidecar = files.find((f) => f.path === statePath(gameinfo));
-        const state = sidecar ? parseAppliedState(sidecar.after) : readAppliedState(gameinfo);
-        const restored = files.find((f) => f.path === gameinfo)?.after ?? '';
-        // Old pre-Shield installs can be repaired, but a rollback must never
-        // reintroduce a now-blocked engine override.
-        if (managedRisks(deadlockPath, restored, state, false, files).some((e) => e.tier === 'blocked')) {
-            return status('error', 'PERFORMANCE_INVALID_BACKUP');
-        }
+        const state = assertPerformanceRestoreAllowed(deadlockPath, files);
         const active = state?.removed ? null : state;
         const oldModules = active ? approvedFor(deadlockPath, active, active.presetId)?.additionalSources ?? [] : [];
         const modules = (sources: PerformancePlanSource[]) => performanceDigest(sources.filter(s => s.kind === 'complock'));

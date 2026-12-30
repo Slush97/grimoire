@@ -18,6 +18,7 @@ import {
     getPerformanceHistory,
     getPerformanceUpstreamDiff,
     listPerformancePresets,
+    previewExactPerformancePlan,
     previewPerformancePlan,
     repairPerformanceWithShield,
     restoreLastWorkingPerformanceSetup,
@@ -58,12 +59,15 @@ ipcMain.handle('preview-performance-setup-import', async (_, code: unknown) =>
     previewPerformanceSetupImport(await complockRoot(false), z.string().max(24 * 1024).parse(code), catalogClient().cached()));
 ipcMain.handle('preview-performance-plan', async (_event, request: unknown = {}) =>
     previewPerformancePlan(await profiledPath(), performanceRequest.parse(request)));
+ipcMain.handle('preview-exact-performance-plan', async (_, id: unknown) =>
+    previewExactPerformancePlan(await profiledPath(), z.string().regex(/^[a-f0-9]{64}$/).parse(id)));
 ipcMain.handle('commit-performance-plan', async (_event, id: string) =>
     commitPerformancePlan(await profiledPath(), String(id)));
 ipcMain.handle('get-performance-upstream-diff', async (_event, id: string, bundledOnly?: boolean, draft?: unknown) =>
     getPerformanceUpstreamDiff(await profiledPath(), String(id), bundledOnly === true, performanceRequest.optional().parse(draft)));
 ipcMain.handle('get-performance-history', () => getPerformanceHistory(getActiveDeadlockPath()));
-ipcMain.handle('undo-last-performance-change', async () => undoLastPerformanceChange(await profiledPath()));
+ipcMain.handle('undo-last-performance-change', async (_, id?: unknown) =>
+    undoLastPerformanceChange(await profiledPath(), z.string().regex(/^[a-f0-9]{64}$/).optional().parse(id)));
 ipcMain.handle('restore-last-working-performance-setup', async () => restoreLastWorkingPerformanceSetup(await profiledPath()));
 ipcMain.handle('restore-performance-history-entry', async (_, id: unknown) =>
     restorePerformanceHistoryEntry(await profiledPath(), z.string().regex(/^[a-f0-9]{64}$/).parse(id)));

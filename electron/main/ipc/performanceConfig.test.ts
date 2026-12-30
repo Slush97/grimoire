@@ -74,10 +74,25 @@ describe('main-process performance contract', () => {
         expect(await invoke('get-performance-history')).toHaveLength(0);
     });
 
+    it('accepts only a matching local preview for exact mode and binds Undo to the written history entry', async () => {
+        const plan = await preview({ presetId: 'sqooky-default' });
+        await expect(invoke('preview-exact-performance-plan', plan)).rejects.toThrow();
+        const exact = await invoke('preview-exact-performance-plan', plan.planId) as PerformancePlanPreview;
+        expect(exact.warnings).toContain('shieldOff');
+        expect(read()).toBe(stock);
+        const result = await invoke('commit-performance-plan', exact.planId) as { changeId: string };
+        expect(result.changeId).toMatch(/^[0-9a-f]{64}$/);
+        await expect(invoke('undo-last-performance-change', 'wrong id')).rejects.toThrow();
+        expect(await invoke('undo-last-performance-change', '0'.repeat(64))).toMatchObject({ state: 'error', errorKey: 'stale' });
+        expect(await invoke('undo-last-performance-change', result.changeId)).toMatchObject({ state: 'not-applied' });
+        expect(read()).toBe(stock);
+    });
+
     it('cannot redirect a preview to a different installation or commit an unreviewed object', async () => {
         const plan = await preview({});
         expect(await invoke('commit-performance-plan', plan)).toMatchObject({ state: 'error', errorKey: 'stale' });
         h.active = join(h.root, 'other');
+        await expect(invoke('preview-exact-performance-plan', plan.planId)).rejects.toThrow('PERFORMANCE_PLAN_STALE');
         expect(await invoke('commit-performance-plan', plan.planId)).toMatchObject({ state: 'error', errorKey: 'stale' });
         expect(read()).toBe(stock);
     });

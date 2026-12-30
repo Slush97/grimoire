@@ -1,6 +1,6 @@
 import type { AppSettings } from '../../types/mod';
 import type {
-  CompLockInstalled, CompLockSelection, PerformanceConfigStatus, PerformanceConvarPins, PerformanceLayer,
+  CompLockInstalled, CompLockPreview, CompLockSafetyReview, CompLockSelection, PerformanceConfigStatus, PerformanceConvarPins, PerformanceLayer,
   PerformancePlanRequest, PerformancePresetSummary, PerformanceSetupImport,
 } from '../../types/electron';
 import { savedOptIns, savedVersion, savedVideoVariant } from '../../lib/performanceSelection';
@@ -9,6 +9,18 @@ export type EngineChoice = PerformancePlanRequest & { presetId: string; version:
 export type ModuleEdits = Record<string, CompLockSelection | null>;
 export type StartingPoint = 'guided' | 'community' | 'custom';
 
+export function requiresConsent(item: CompLockSafetyReview) {
+  return !item.trusted && item.report.verdict === 'requires-trust';
+}
+
+/** Manual review and direct apply must agree on what needs a decision. */
+export function approvedFiles(preview: CompLockPreview, approved: Set<string>) {
+  if (preview.blockers.length || preview.performance?.blockers?.length ||
+      preview.safety.some(({ report }) => report.verdict === 'blocked' || report.verdict === 'incomplete')) return null;
+  const required = new Set(preview.safety.filter(requiresConsent).map(item => item.report.fingerprint));
+  return [...required].every(id => approved.has(id)) ? [...required] : null;
+}
+
 export const goals = {
   smoother: { preset: 'grimoire-clean', off: ['shadows-fog', 'textures-memory', 'draw-distance', 'visibility-camera', 'experimental'], module: 'soundcap' },
   higher: { preset: 'grimoire-clean', off: ['experimental'], module: 'ragdolls' },
@@ -16,6 +28,15 @@ export const goals = {
   maximum: { preset: 'boot-max-fps', off: ['experimental'], module: 'particles' },
 } as const;
 export type Goal = keyof typeof goals;
+
+export function selectedGoal(choice: EngineChoice): Goal | undefined {
+  const disabled = Object.keys(choice.layers ?? {}).filter(key => choice.layers?.[key as PerformanceLayer] === false);
+  if (!disabled.length && choice.presetId === goals.higher.preset) return 'higher';
+  return (Object.keys(goals) as Goal[]).find(key => {
+    const { preset, off } = goals[key];
+    return choice.presetId === preset && disabled.length === off.length && off.every(layer => disabled.includes(layer));
+  });
+}
 
 export function choosePreset(preset: PerformancePresetSummary, settings: AppSettings | null,
   status: PerformanceConfigStatus | null, version?: string): EngineChoice {

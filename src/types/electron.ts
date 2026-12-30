@@ -261,6 +261,8 @@ export interface PerformancePresetSummary {
 /** State of the applied performance preset in gameinfo.gi.
  *  'wiped' means it was applied before but a game update reset the file. */
 export interface PerformanceConfigStatus {
+    /** Only returned for a write that created an undoable history entry. */
+    changeId?: string;
     policy?: import('./performance').PerformancePolicyOptions;
     needsSafetyReview?: boolean;
     heldBackActiveCount?: number;
@@ -1350,6 +1352,7 @@ export interface ElectronAPI {
     getComplockCatalog: (force?: boolean) => Promise<CompLockCatalog>;
     getComplockSetup: () => Promise<CompLockSetup>;
     previewComplockInstall: (request: CompLockInstallRequest) => Promise<CompLockPreview>;
+    previewPausedComplockModules: (componentIds: string[]) => Promise<CompLockPreview>;
     commitComplockPlan: (id: string, approvedFingerprints?: string[]) => Promise<CompLockSetup>;
     cancelComplockPlan: (id: string) => Promise<void>;
     chooseComplockHud: (id: string, ownership: HudOwnership) => Promise<CompLockPreview>;
@@ -1358,7 +1361,7 @@ export interface ElectronAPI {
     setComplockEnabled: (componentId: string, enabled: boolean) => Promise<CompLockSetup>;
     resolveHudOwnership: (ownership: HudOwnership, variantId?: string, approvedFingerprints?: string[]) => Promise<CompLockSetup>;
     pinComplockRevision: (componentId: string, pinned: boolean) => Promise<CompLockSetup>;
-    rollbackComplockUpdate: () => Promise<CompLockSetup>;
+    rollbackComplockUpdate: (expectedId?: string) => Promise<CompLockSetup>;
     checkComplockUpdates: (force?: boolean) => Promise<CompLockUpdate[]>;
     previewComplockUpdates: (componentIds?: string[], restore?: boolean) => Promise<CompLockPreview | null>;
     updateComplockComponents: (componentIds?: string[]) => Promise<CompLockSetup>;
@@ -1366,10 +1369,11 @@ export interface ElectronAPI {
     runPatchGuard: () => Promise<PatchGuardResult>;
     setPatchGuardPolicy: (policy: PatchPolicy) => Promise<PatchPolicy>;
     previewPerformancePlan: (request?: PerformancePlanRequest) => Promise<PerformancePlanPreview>;
+    previewExactPerformancePlan: (planId: string) => Promise<PerformancePlanPreview>;
     commitPerformancePlan: (planId: string) => Promise<PerformanceConfigStatus>;
     getPerformanceUpstreamDiff: (presetId: string, bundledOnly?: boolean, draft?: PerformancePlanRequest) => Promise<PerformanceUpstreamDiff>;
     getPerformanceHistory: () => Promise<PerformanceHistoryEntry[]>;
-    undoLastPerformanceChange: () => Promise<PerformanceConfigStatus>;
+    undoLastPerformanceChange: (expectedId?: string) => Promise<PerformanceConfigStatus>;
     restoreLastWorkingPerformanceSetup: () => Promise<PerformanceConfigStatus>;
     restorePerformanceHistoryEntry: (id: string) => Promise<PerformanceConfigStatus>;
     repairPerformanceWithShield: () => Promise<PerformanceConfigStatus>;

@@ -44,6 +44,32 @@ let api: ReturnType<typeof mockPerformance>;
 beforeEach(() => { api = mockPerformance(); });
 
 describe('GameinfoBanner patch recovery', () => {
+  it('launches without paused modules or enables the installed files directly without updating them', async () => {
+    useGameinfoStore.setState({ gameinfo });
+    await mountAt('/', <GameinfoBanner />);
+    await click('Play without HUD++');
+    expect(api.launchModded).toHaveBeenCalledOnce();
+    expect(api.previewPausedComplockModules).not.toHaveBeenCalled();
+    await click('Enable anyway');
+    expect(api.previewPausedComplockModules).toHaveBeenCalledExactlyOnceWith(['hud']);
+    expect(api.commitComplockPlan).toHaveBeenCalledExactlyOnceWith('reviewed-pack', []);
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(api.previewComplockUpdates).not.toHaveBeenCalled();
+    expect(api.setPatchGuardPolicy).not.toHaveBeenCalled();
+  });
+
+  it('asks for script consent when enabling a paused module with unapproved files', async () => {
+    useGameinfoStore.setState({ gameinfo });
+    api.previewPausedComplockModules.mockResolvedValue(batch({ safety: [safety] }));
+    await mountAt('/', <GameinfoBanner />);
+    await click('Enable anyway');
+    expect(api.commitComplockPlan).not.toHaveBeenCalled();
+    expect(button('Apply').disabled).toBe(true);
+    await click(within(screen.getByRole('dialog')).getByRole('checkbox'));
+    await click('Apply');
+    expect(api.commitComplockPlan).toHaveBeenCalledWith('reviewed-pack', [safety.report.fingerprint]);
+  });
+
   it('counts only paused modules, checks updates and opens the CompLock pane', async () => {
     useAppStore.setState({ mods: [skin, particles, paused] });
     useGameinfoStore.setState({ gameinfo });

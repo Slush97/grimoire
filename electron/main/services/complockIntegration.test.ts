@@ -9,7 +9,7 @@ import { byteDigest } from './complockCatalog';
 import {
     adoptComplockInstall, cancelComplockPlan, chooseComplockHud, commitComplockPlan, complockPlanComponents,
     importComplockPackZip, pinComplockRevision,
-    previewComplockInstall, resolveHudOwnership, rollbackComplockUpdate, setComplockEnabled,
+    previewComplockInstall, previewPausedComplockModules, resolveHudOwnership, rollbackComplockUpdate, setComplockEnabled,
 } from './complockInstall';
 import { getComplockSetup } from './complockLibrary';
 import { checkComplockUpdates, previewComplockUpdates, updateAndRestorePatchPausedModules, updateComplockComponents } from './complockUpdates';
@@ -119,6 +119,58 @@ afterEach(() => {
 });
 
 describe('CompLock mixed library transactions', () => {
+    it('undoes the first preset and module installation as one change, including the config history', async () => {
+        const before = read();
+        const preview = await previewComplockInstall(h.root, fixture.client, {
+            performance: { presetId: 'grimoire-clean' }, selections: select('cloth', 'soundcap'),
+        });
+        const result = await commit(preview);
+        expect(result.rollbackId).toBeTruthy();
+        expect(result.rollbackHistoryId).toBe(getPerformanceHistory(h.root)[0].id);
+        expect(read()).not.toBe(before);
+        expect((await mods()).filter(m => m.enabled)).toHaveLength(2);
+        const restored = await rollbackComplockUpdate(h.root, result.rollbackId);
+        expect(restored).toMatchObject({ installed: [], canRollback: false });
+        expect(await mods()).toHaveLength(0);
+        expect(getPerformanceHistory(h.root)).toEqual([]);
+        expect(read()).toBe(before);
+    });
+
+    it('refuses an old Undo token after a second module installation', async () => {
+        const first = await install('soundcap');
+        expect(first.rollbackHistoryId).toBeNull();
+        const next = await install('hud');
+        expect(first.rollbackId).not.toBe(next.rollbackId);
+        await expect(rollbackComplockUpdate(h.root, first.rollbackId)).rejects.toThrow('COMPLOCK_ROLLBACK_STALE');
+        expect((await setup()).installed).toHaveLength(2);
+        await rollbackComplockUpdate(h.root, next.rollbackId);
+        expect((await setup()).installed.map(c => c.componentId)).toEqual(['soundcap']);
+    });
+
+    it('never restores an old hard-blocked engine override with a combined Undo', async () => {
+        expect(applyPerformanceConfig(h.root, { presetId: 'grimoire-clean' }).state).toBe('applied');
+        const old = read().replace(/(MinStreamingPoolSizeMB\s+"\d+".*)/,
+            '$1\n        ExecuteQueuedCommandBuffers "0" // grimoire-perf added');
+        expect(old).toContain('ExecuteQueuedCommandBuffers "0"');
+        writeFileSync(gi, old);
+        const result = await commit(await previewComplockInstall(h.root, fixture.client, {
+            performance: { presetId: 'grimoire-clean' }, selections: select('soundcap'),
+        }));
+        const before = read();
+        expect(before).not.toContain('ExecuteQueuedCommandBuffers "0"');
+        await expect(rollbackComplockUpdate(h.root, result.rollbackId)).rejects.toThrow('PERFORMANCE_INVALID_BACKUP');
+        expect(read()).toBe(before);
+        expect((await component('soundcap')).enabled).toBe(true);
+    });
+
+    it('keeps the library accessible if the last Undo snapshot is damaged', async () => {
+        await install('soundcap');
+        writeFileSync(new CompLockTransaction(h.root).rollback, 'invalid');
+        expect(await setup()).toMatchObject({ canRollback: false, installed: [{ componentId: 'soundcap' }] });
+        await expect(rollbackComplockUpdate(h.root)).rejects.toThrow();
+        expect((await component('soundcap')).enabled).toBe(true);
+    });
+
     it('reviews a guided preset and modules as one transaction, including staged disables', async () => {
         await install('cloth');
         const before = read();
@@ -613,6 +665,52 @@ describe('CompLock updates and recovery', () => {
 });
 
 describe('Deadlock Patch Guard', () => {
+    it('enables the installed variant offline for this patch only without changing policy or engine settings', async () => {
+        await commit(await review([{ componentId: 'hud', variantId: 'hidden' }]));
+        const hud = await active('hud');
+        const originalBytes = readFileSync(hud.path);
+        await pinComplockRevision(h.root, 'hud', true);
+        const before = read();
+        patch('100001', '2223', 4, 'new');
+        await runPatchGuard(h.root);
+        deploy(2, 2);
+        fixture.state.requests.length = 0;
+        fixture.state.offline = true;
+        const preview = await previewPausedComplockModules(h.root, fixture.client, ['hud']);
+        expect(preview.changes).toEqual([{ componentId: 'hud', action: 'enable' }]);
+        expect(preview.safety).toHaveLength(1);
+        expect(preview.performance).toBeUndefined();
+        expect((await component('hud')).enabled).toBe(false);
+        const result = await commit(preview);
+        expect(result.policy).toBe('protective');
+        expect(await component('hud')).toMatchObject({ enabled: true, pauseState: 'active', variantId: 'hidden',
+            pinnedRevision: 1, validatedBuildId: '100001', validatedClientVersion: '2223' });
+        expect(readFileSync(hud.path)).toEqual(originalBytes);
+        expect(read()).toBe(before);
+        expect(fixture.state.requests).toEqual([]);
+        expect((await runPatchGuard(h.root)).findings).toEqual([]);
+        await expect(previewPausedComplockModules(h.root, fixture.client, ['hud'])).rejects.toThrow('COMPLOCK_NOT_PAUSED');
+        patch('100002', '2224', 4, 'next');
+        expect((await runPatchGuard(h.root)).findings).toEqual([
+            { componentId: 'hud', paused: true, paths: [layout], reason: 'resource-changed' },
+        ]);
+    });
+
+    it('still checks HUD ownership and rejects changed bytes when enabling a paused module', async () => {
+        await install('hud');
+        patch('100001', '2223', 4, 'new');
+        await runPatchGuard(h.root);
+        putMod('pak03_dir.vpk', vpk({ [layout]: 'another HUD' }), 'QOL Lock');
+        const preview = await previewPausedComplockModules(h.root, fixture.client, ['hud']);
+        expect(preview.blockers).toContain('COMPLOCK_HUD_CHOICE');
+        await expect(commitComplockPlan(h.root, preview.id, [])).rejects.toThrow();
+        expect((await component('hud')).enabled).toBe(false);
+        const paused = await active('hud');
+        writeFileSync(paused.path, vpk({ [layout]: 'edited' }));
+        await expect(previewPausedComplockModules(h.root, fixture.client, ['hud'])).rejects.toThrow('COMPLOCK_LOCALLY_MODIFIED');
+        expect((await component('hud')).enabled).toBe(false);
+    });
+
     it('refreshes after an unreadable directory is repaired even if Steam keeps the same build id', async () => {
         await install('hud');
         patch('100001');

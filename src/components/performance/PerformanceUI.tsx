@@ -1,8 +1,21 @@
 import { useId, useState, type ReactNode } from 'react';
+import { useTranslation } from 'react-i18next';
 import { ChevronDown } from 'lucide-react';
 import { Modal, ModalBody, ModalFooter, type ModalSize } from '../common/Modal';
-import { ModalHeader } from '../common/ui';
-import { quietFocus } from './performanceStyles';
+import { ModalHeader, Toggle } from '../common/ui';
+import { quietFocus, tuningSwitch } from './performanceStyles';
+
+export function ExactConfigToggle({ checked, disabled, onChange }: {
+  checked: boolean; disabled?: boolean; onChange: (value: boolean) => void;
+}) {
+  const { t } = useTranslation();
+  return (
+    <div data-performance-exact="">
+      <Toggle checked={checked} disabled={disabled} onChange={onChange} className={tuningSwitch}
+        label={t('performance.shield.label')} description={t('performance.shield.description')} />
+    </div>
+  );
+}
 
 export function PerformanceDialog({ title, children, footer, onClose, busy, size = 'lg', name }: {
   title: string;

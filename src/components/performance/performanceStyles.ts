@@ -1,12 +1,9 @@
 export const panel = 'rounded-sm border border-border bg-bg-secondary';
-export const link = 'cursor-pointer rounded-sm text-text-secondary underline underline-offset-4 hover:text-text-primary focus-visible:outline-2 focus-visible:outline-accent';
+const focus = 'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-bg-primary';
+export const link = `cursor-pointer rounded-sm text-text-secondary underline underline-offset-4 hover:text-text-primary ${focus}`;
 export const joined = 'max-w-full overflow-x-auto rounded-sm! [&>button]:rounded-sm! [&>[data-segment-indicator]]:rounded-sm!';
-export const checkbox = 'size-4 shrink-0 cursor-pointer accent-accent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:cursor-not-allowed';
-export const quietFocus = 'rounded-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent';
+export const checkbox = `size-4 shrink-0 cursor-pointer accent-accent disabled:cursor-not-allowed ${focus}`;
+export const quietFocus = `rounded-sm ${focus}`;
+export const tuningSwitch = '[&_input:checked+span]:bg-accent [&_input:checked+span>span]:bg-accent-foreground';
 
-// Keep the inactive preset treatment without dimming secondary text twice.
-export function stagedTone(active: boolean) {
-  return `transition-[opacity,filter] duration-150 ease-out motion-reduce:transition-none ${
-    active ? '' : 'opacity-60 light:opacity-75 grayscale [&_.text-text-secondary]:text-text-primary'
-  }`;
-}
+export const selectedCard = 'border-accent bg-accent/5';

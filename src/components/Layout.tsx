@@ -68,7 +68,7 @@ export default function Layout() {
 
   // Re-theme the app whenever the stored accent color changes. We pull
   // settings into the global store on mount so the value is available before
-  // any page renders — otherwise the first paint flashes the default orange
+  // any page renders. Otherwise the first paint flashes the default orange
   // even when the user has picked a different accent.
   const accentColor = useAppStore((s) => s.settings?.accentColor);
   const backgroundGradient = useAppStore((s) => s.settings?.backgroundGradient);
@@ -163,7 +163,7 @@ export default function Layout() {
 
   // Silent mod refresh when the window regains focus. Covers the case where
   // the user drops a VPK into addons/ from a file manager while Grimoire is
-  // in the background — alt-tabbing back triggers a re-scan so the new file
+  // in the background. Alt-tabbing back triggers a re-scan so the new file
   // shows up without forcing a navigation. Throttled so rapid focus/blur
   // (some WMs flicker on tooltip hover) doesn't spam the backend.
   useEffect(() => {
@@ -365,13 +365,14 @@ export default function Layout() {
             <Outlet />
           </div>
         </Suspense>
+        {/* Sync has its own slot below the viewport, clear of sticky page actions. */}
+        <SyncIndicator className="pointer-events-none shrink-0 self-start" />
       </main>
       </div>
-      {/* Status indicators stack in the bottom-right corner. */}
+      {/* Interactive download notices stack in the bottom-right corner. */}
       <div className="fixed bottom-4 right-4 z-50 flex flex-col items-end gap-2">
         <ModUpdateNotices />
         <DownloadQueueIndicator />
-        <SyncIndicator />
       </div>
       <ToastStack />
       <ModUpdateReplacementHost />
@@ -393,7 +394,7 @@ export default function Layout() {
                   components={{ name: <span className="font-semibold text-text-primary" /> }}
                 />
               </p>
-              <ul className="max-h-40 overflow-y-auto rounded-sm border border-border bg-bg-tertiary px-3 py-2 text-xs font-mono text-yellow-200">
+              <ul className="max-h-40 overflow-y-auto rounded-sm border border-border bg-bg-tertiary px-3 py-2 text-xs font-mono text-state-warning">
                 {suspiciousPrompt.files.slice(0, 30).map((f) => (
                   <li key={f}>{f}</li>
                 ))}

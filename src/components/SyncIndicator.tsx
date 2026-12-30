@@ -38,8 +38,8 @@ export default function SyncIndicator({ className = '' }: SyncIndicatorProps) {
         : 0;
 
     return (
-        <div className={`flex items-center gap-2 px-3 py-1.5 bg-bg-secondary/80 backdrop-blur-sm rounded-lg text-sm ${className}`}>
-            <RefreshCw className="w-4 h-4 animate-spin text-accent" />
+        <div data-sync-indicator="" className={`flex items-center gap-2 px-4 py-2 text-xs tabular-nums ${className}`}>
+            <RefreshCw aria-hidden className="size-4 animate-spin text-text-secondary motion-reduce:animate-none" />
             <span className="text-text-secondary">
                 {syncProgress.phase === 'error'
                     ? t('sync.error', { section: localizedSection(syncProgress.section, t) })

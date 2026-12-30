@@ -11,6 +11,7 @@ import { getActiveDeadlockPath } from './settings';
 import { assertVpkSafety } from './modSafety';
 import { findChunkSiblingNames } from './vpk';
 import { prepareModulePerformance } from './performanceConfig';
+import { PerformanceHistory } from './performanceHistory';
 import { performanceDigest } from './performancePlan';
 import { assertComplockIdle, CompLockTransaction, complockDirectory } from './complockTransaction';
 import { moduleStatePath, type CompLockLibrary, type HudBackup } from './complockLibrary';
@@ -222,7 +223,8 @@ export class CompLockBatch {
             if (getActiveDeadlockPath() !== root || performanceDigest(build) !== performanceDigest(readGameBuild(root))) {
                 throw new Error('COMPLOCK_STALE');
             }
-            await transaction.commit(keepPrevious, beforeWrite);
+            const historyId = keepPrevious ? record?.id ?? new PerformanceHistory(root).list()[0]?.id ?? null : undefined;
+            await transaction.commit(keepPrevious, beforeWrite, historyId);
             record?.finish();
         } finally { transaction.prune(); }
     }

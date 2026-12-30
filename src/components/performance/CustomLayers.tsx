@@ -8,11 +8,12 @@ import GameplayOptIns from './GameplayOptIns';
 import ConvarOverrides from './ConvarOverrides';
 import EditorPickerModal from './EditorPickerModal';
 import { editedPins, type EngineChoice } from './performanceDraft';
-import { panel, stagedTone } from './performanceStyles';
-import { usePlanPreview } from './usePlanPreview';
+import { panel, tuningSwitch } from './performanceStyles';
+import type { usePlanPreview } from './usePlanPreview';
 
 interface Props {
   choice: EngineChoice;
+  preview: ReturnType<typeof usePlanPreview>;
   status: PerformanceConfigStatus;
   release: PerformancePresetVersion;
   disabled: boolean;
@@ -20,16 +21,15 @@ interface Props {
   onLaunch: () => void;
 }
 
-export default function CustomLayers({ choice, status, release, disabled, onChange, onLaunch }: Props) {
+export default function CustomLayers({ choice, preview, status, release, disabled, onChange, onLaunch }: Props) {
   const { t } = useTranslation();
   const [picker, setPicker] = useState(false);
   const [openError, setOpenError] = useState(false);
   const settings = useAppStore(state => state.settings);
   const saveSettings = useAppStore(state => state.saveSettings);
-  const { plan, busy, error } = usePlanPreview(choice);
+  const { plan, busy, error } = preview;
   const active = status.state === 'applied' && status.appliedPresetId === choice.presetId;
   const applied = status.state === 'applied' && status.appliedPresetId !== 'complock-only';
-  const controls = `${panel} ${stagedTone(applied)}`;
   const editLayer = (layer: PerformanceLayer, on: boolean) => {
     const layers = { ...choice.layers };
     // Enabling normal texture settings does not opt in to every memory cut.
@@ -48,30 +48,35 @@ export default function CustomLayers({ choice, status, release, disabled, onChan
 
   return (
     <div className="space-y-4">
-      <div className={`${controls} px-4`} data-state={applied ? 'active' : 'inactive'} aria-busy={busy}>
+      <div className={`${panel} px-4`} data-state={applied ? 'active' : 'inactive'} aria-busy={busy}>
         {busy && !plan && <p className="py-3 text-sm text-text-secondary" role="status">{t('performance.plan.loading')}</p>}
         {error && <p role="alert" className="py-3 text-sm text-state-danger">{t(error)}</p>}
         <div className="divide-y divide-border">
           {plan?.layerSummaries.map(item => (
             <div key={item.layer} className="flex flex-wrap items-center justify-between gap-2 py-3" data-layer={item.layer}>
               <Toggle checked={choice.layers?.[item.layer] !== false} label={t(`performance.layers.${item.layer}`)}
+                className={tuningSwitch}
                 onChange={on => editLayer(item.layer, on)} disabled={disabled} />
               <span className="text-xs text-text-secondary tabular-nums">
-                {busy ? t('performance.plan.loading') : t('performance.layers.counts', { ...item })}
+                {busy ? t('performance.plan.loading') : [
+                  item.applied && t('performance.layers.applied', { count: item.applied }),
+                  item.heldBack && t('performance.layers.skipped', { count: item.heldBack }),
+                  item.skipped && t('performance.layers.omitted', { count: item.skipped }),
+                ].filter(Boolean).join(t('performance.hub.separator')) || t('performance.layers.unchanged')}
               </span>
             </div>
           ))}
         </div>
       </div>
       {release.optIn.length > 0 && (
-        <div className={`${controls} p-4`}>
+        <div className={`${panel} p-4`}>
           <GameplayOptIns controls={release.optIn} selected={choice.optIns} disabled={disabled}
             fileValues={active ? status.managedConvarValues : undefined}
             savedValues={active ? status.savedConvarValues : undefined}
             onChange={optIns => onChange({ ...choice, optIns })} />
         </div>
       )}
-      <div className={controls}>
+      <div className={panel}>
         <ConvarOverrides overrides={editedPins(status.pinnedConvars, choice)} disabled={disabled}
           fileValues={active ? status.managedConvarValues : undefined}
           policyWithheld={plan?.heldBack.map(item => item.id) ?? status.policyWithheld}
