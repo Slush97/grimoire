@@ -37,6 +37,10 @@ ipcMain.handle('get-complock-setup', async () => {
     setup.cachedUpdates = catalog ? setup.installed.flatMap(info => {
         if (info.detected || info.catalogRevision > catalog.revision ||
             (info.catalogRevision === catalog.revision && info.catalogDigest && info.catalogDigest !== catalog.digest)) return [];
+        if (!info.customVariant) {
+            const component = catalog.components.find(c => c.id === info.componentId);
+            info.variantTitle = component?.variants.find(v => v.id === info.variantId)?.title;
+        }
         return [classifyComplockUpdate(catalog, info, setup.build)];
     }) : [];
     return setup;

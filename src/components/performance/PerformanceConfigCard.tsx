@@ -15,7 +15,7 @@ import CommunityPresets from './CommunityPresets';
 import ComplockTab from './ComplockTab';
 import CustomLayers from './CustomLayers';
 import GuidedSetup from './GuidedSetup';
-import PatchGuardActions from './PatchGuardActions';
+import PatchGuardActions, { PatchGuardMessage } from './PatchGuardActions';
 import PerformanceHistory from './PerformanceHistory';
 import PerformancePlanReviewModal, { TuningFilterModal, UpstreamDiffModal } from './PerformancePlanReviewModal';
 import PerformanceShareModal from './PerformanceShareModal';
@@ -62,11 +62,17 @@ function PerformanceHub() {
   const [engine, setEngine] = useState<EngineChoice | null>(null);
   const [edits, setEdits] = useState<ModuleEdits>({});
   const applied = status?.state === 'applied' && status.appliedPresetId !== 'complock-only';
+  const startingPoint = start ?? (applied || settings?.performanceConfigPresetId ? 'community' : 'guided');
   const active = applied ? presets?.find(p => p.id === status.appliedPresetId) : undefined;
   const selected = active ?? presets?.find(p => p.id === settings?.performanceConfigPresetId)
     ?? presets?.find(p => p.isDefault) ?? presets?.[0];
   const current = useMemo(() => selected ? choosePreset(selected, settings, status ?? null) : null, [selected, settings, status]);
-  const choice = engine ?? current;
+  const guidedDefault = useMemo(() => {
+    if (applied || startingPoint !== 'guided') return null;
+    const item = presets?.find(p => p.id === goals.higher.preset);
+    return item && guidedChoice('higher', choosePreset(item, settings, status ?? null));
+  }, [applied, startingPoint, presets, settings, status]);
+  const choice = engine ?? guidedDefault ?? current;
   const preset = presets?.find(p => p.id === choice?.presetId);
   const upstream = usePresetUpdate(preset, status);
   const busy = data.busy || complock.busy || upstream.busy || engineReview.busy;
@@ -74,7 +80,6 @@ function PerformanceHub() {
   const pending = !!engine || editingModules;
   const canReviewUpdate = !editingModules && !status?.canRestoreBackup;
   const reviewUpdate = () => { if (canReviewUpdate) void upstream.open(engine ?? undefined); };
-  const startingPoint = start ?? (applied || settings?.performanceConfigPresetId ? 'community' : 'guided');
   const preview = usePlanPreview(engine || status?.policyWithheld?.length || preset?.tier !== 'clean' ||
     startingPoint === 'custom' || dialog === 'shield' ? choice : null);
   const selectTab = (value: Section, id?: string) => {
@@ -84,7 +89,8 @@ function PerformanceHub() {
     navigate({ pathname, search: query.toString() }, { replace: true });
   };
   const installed = setup?.installed ?? [];
-  const updateCount = installed.filter(m => !m.detected && !m.locallyModified && componentUpdate(m, updates)?.state === 'available').length;
+  const updateCount = installed.filter(m => m.pauseState !== 'paused-patch' && !m.detected && !m.locallyModified &&
+    componentUpdate(m, updates)?.state === 'available').length;
   const paused = setup ? installed.filter(m => m.pauseState === 'paused-patch').map(m => m.componentId)
     : guard?.findings.filter(item => item.paused).map(item => item.componentId) ?? [];
   const activeModules = installed.filter(m => m.enabled && !m.externallyManaged && !m.detected && m.pauseState === 'active').length;
@@ -152,9 +158,18 @@ function PerformanceHub() {
       discard();
     },
   });
-  const submit = (direct: boolean, enable = false) => {
+  const actionableSkipped = preview.current?.heldBack.filter(canAllow).length ?? 0;
+  const offerExact = !!engine && engine.safetyShield !== false && actionableSkipped > 0;
+  const submit = (action: 'review' | 'apply' | 'enable' | 'exact') => {
+    // The saved preset changes after a commit. Keep the view that initiated it.
+    setStart(startingPoint);
+    const direct = action !== 'review';
     if (setup?.externallyManaged) void complock.prepare({ load: adoptComplockInstall });
-    else if (editingModules) void complock.prepare(moduleJob(enable ? choice : engine), direct);
+    else if (action === 'exact') {
+      if (!engine || !preview.current || !offerExact) return;
+      if (editingModules) void complock.prepare(moduleJob(exactChoice(engine, preview.current.heldBack)), true);
+      else applyExact(preview.current, engine);
+    } else if (editingModules) void complock.prepare(moduleJob(action === 'enable' ? choice : engine), direct);
     else void engineReview.prepare(choice, direct ? commit : undefined);
   };
   const repair = () => {
@@ -169,7 +184,8 @@ function PerformanceHub() {
     setEngine(draft.engine);
     setEdits(draft.edits);
     setGoal(undefined);
-    setStart('custom');
+    const customized = Object.keys(draft.engine?.layers ?? {}).length || Object.keys(draft.engine?.pinnedUpdates ?? {}).length;
+    setStart(customized ? 'custom' : 'community');
     selectTab(draft.engine ? 'setup' : 'complock');
     close();
   };
@@ -192,18 +208,23 @@ function PerformanceHub() {
   const tabLabel = (text: string, count: number) => <>
     {text}{count > 0 && <span className="rounded-full bg-hl/10 px-1.5 text-2xs tabular-nums">{count}</span>}
   </>;
+  // Compare against this release's own defaults. Switching authors alone isn't a gameplay edit.
+  const gameplayChanged = engine && !goal &&
+    engine.optIns.join() !== choosePreset(preset, settings, status, engine.version).optIns.join();
   const summary = [
     goal && t(`performance.goals.${goal}.title`),
-    engine && t('performance.plan.release', { name: preset.name, version: engine.version }),
+    engine && (engine.version === preset.version ? preset.name
+      : t('performance.plan.release', { name: preset.name, version: engine.version })),
+    offerExact && t('performance.shield.pending', { count: actionableSkipped }),
     engine && engine.safetyShield === false && t('performance.shield.off'),
     engine?.allowDisplayOverrides && t('performance.hub.displayOverrides'),
-    engine && Object.values(engine.layers ?? {}).includes(false) && t('performance.hub.disabledLayers', {
+    engine && !goal && Object.values(engine.layers ?? {}).includes(false) && t('performance.hub.disabledLayers', {
       count: Object.values(engine.layers ?? {}).filter(value => !value).length,
     }),
     engine?.pinnedUpdates && !!Object.keys(engine.pinnedUpdates).length &&
       t('performance.hub.changedPins', { count: Object.keys(engine.pinnedUpdates).length }),
     engine?.safetyShield !== false && !!engine?.allowedKeys?.length && t('performance.hub.exceptions', { count: engine.allowedKeys.length }),
-    engine && engine.optIns.join() !== current.optIns.join() &&
+    gameplayChanged &&
       (engine.optIns.length ? t('performance.hub.gameplay', { count: engine.optIns.length }) : t('performance.hub.gameplayOff')),
     ...Object.keys(edits).map(id => t(edits[id] ? 'performance.hub.add' : 'performance.hub.disable',
       { name: componentName(t, id, catalog, setup) })),
@@ -213,11 +234,11 @@ function PerformanceHub() {
     <section aria-label={t('performance.hub.title')} data-performance-hub="" className="max-w-5xl space-y-4 text-sm text-text-primary">
       <PerformanceStatus hardware={hardware} status={status} label={active?.name ?? preset.name}
         applied={applied} activeModules={activeModules} busy={busy}
-        exact={choice.safetyShield === false} skipped={preview.current?.heldBack.filter(canAllow).length ?? 0}
-        onToggle={enabled => enabled ? submit(true, true) : void run(removePerformanceConfig)}
+        exact={choice.safetyShield === false} skipped={actionableSkipped}
+        onToggle={enabled => enabled ? submit('enable') : void run(removePerformanceConfig)}
         onOpen={setDialog} undo={canUndo ? undo : undefined} />
       <ConfigNotices status={status} disabled={busy || pending} onRun={action => void run(action)}
-        onRepair={repair} onReapply={() => submit(false)} />
+        onRepair={repair} onReapply={() => submit('review')} />
       {upstream.available && (
         <Attention name="upstream" actions={
           <Button variant="update" size="sm" disabled={busy || !canReviewUpdate} onClick={reviewUpdate}>
@@ -226,10 +247,8 @@ function PerformanceHub() {
         }>{t(editingModules ? 'performance.hub.finishModules' : 'performance.notice.update')}</Attention>
       )}
       {paused.length > 0 && (
-        <Attention warning name="patch" actions={<PatchGuardActions ids={paused} disabled={busy} review={complock}
-          onReview={() => selectTab('complock', paused[0])} />}>
-          {t('performance.patch.paused', { count: paused.length })}{' '}
-          {t('performance.hub.modules', { count: activeModules })}
+        <Attention warning name="patch" actions={<PatchGuardActions ids={paused} disabled={busy} review={complock} />}>
+          <PatchGuardMessage ids={paused} activeModules={activeModules} />
         </Attention>
       )}
       <SessionNotice latest={history[0]} status={status} disabled={busy || pending} undo={undo} />
@@ -237,15 +256,20 @@ function PerformanceHub() {
         label={t('performance.hub.sections')} value={tab} onChange={value => selectTab(value)}
         options={[
           { value: 'setup', label: t('performance.hub.setup') },
-          { value: 'complock', label: tabLabel(t('performance.hub.complock'), updateCount) },
-          { value: 'history', label: tabLabel(t('performance.hub.history'), paused.length) },
+          { value: 'complock', label: tabLabel(t('performance.hub.complock'), updateCount + paused.length) },
+          { value: 'history', label: t('performance.hub.history') },
         ]} />
       <div role="tabpanel" id="performance-section" aria-labelledby={`performance-section-tab-${tab}`}
         className={pending ? '[&_button]:scroll-mb-32 [&_input]:scroll-mb-32 [&_select]:scroll-mb-32 [&_a]:scroll-mb-32 [&_figure]:scroll-mb-32 [&_li]:scroll-mb-32' : undefined}>
         {tab === 'setup' && (
           <div className="space-y-4" data-performance-view="setup">
             <div className="flex flex-wrap items-center justify-between gap-3">
-              <h3 className="text-base font-medium">{t('performance.hub.start')}</h3>
+              <div>
+                <h3 className="text-base font-medium">{t(startingPoint === 'custom' ? 'performance.hub.customSettings' : 'performance.hub.start')}</h3>
+                {startingPoint === 'custom' && <p className="mt-1 text-xs text-text-secondary">
+                  {t('performance.hub.editing', { name: preset.name })}
+                </p>}
+              </div>
               <SegmentedControl<StartingPoint> variant="joined" size="sm" className={joined} panelId="performance-start"
                 label={t('performance.hub.start')} value={startingPoint} onChange={setStart}
                 options={(['guided', 'community', 'custom'] as const).map(value =>
@@ -254,8 +278,12 @@ function PerformanceHub() {
             <div role="tabpanel" id="performance-start" data-start={startingPoint}
               aria-labelledby={`performance-start-tab-${startingPoint}`}>
               {startingPoint === 'guided' && <GuidedSetup applied={applied && !engine} disabled={busy} selected={goal ?? selectedGoal(choice)}
+                onStart={!applied && !pending && !status.canRestoreBackup && status.state !== 'error' ? submit : undefined}
                 edits={edits} onGoal={selectGoal} onEdits={next => {
-                  if (!applied && !engine) setEngine(choice);
+                  if (!applied && !engine) {
+                    setGoal(selectedGoal(choice));
+                    setEngine(choice);
+                  }
                   setEdits(next);
                 }} />}
               {startingPoint === 'community' && <CommunityPresets presets={presets} preset={preset} choice={choice}
@@ -264,7 +292,7 @@ function PerformanceHub() {
                 tuningBusy={preview.busy}
                 onPick={selectPreset} onComplock={() => selectTab('complock', 'gameinfo')} />}
               {startingPoint === 'custom' && <CustomLayers choice={choice} preview={preview} release={release} status={status}
-                disabled={busy} onChange={stage} onLaunch={() => void data.launch()} />}
+                draft={!!engine} disabled={busy} onChange={stage} onLaunch={() => void data.launch()} />}
             </div>
           </div>
         )}
@@ -274,17 +302,21 @@ function PerformanceHub() {
           onRun={action => void run(action)} onLaunch={() => void data.launch()} label={label} onRefresh={() => void refresh()} />}
       </div>
       {pending && <div data-performance-pending=""
-        className={`${panel} sticky bottom-0 z-30 flex flex-wrap items-center justify-between gap-3 p-4`}>
-        <div className="min-w-0 flex-1 basis-52" aria-live="polite">
+        className={`${panel} sticky bottom-0 z-30 flex flex-wrap items-center justify-between gap-3 p-4 [anchor-name:--sticky-page-actions]`}>
+        <div className="min-w-0 flex-1 basis-64" aria-live="polite">
           <p className="font-medium">{t('performance.hub.pending')}</p>
-          <p className="mt-1 truncate text-xs text-text-secondary tabular-nums" title={summary}>{summary}</p>
+          <p className="mt-1 line-clamp-2 break-words text-xs text-text-secondary tabular-nums" title={summary}>{summary}</p>
         </div>
-        <div className="flex flex-wrap gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <Button variant="ghost" disabled={busy} onClick={discard}>{t('performance.hub.discard')}</Button>
           <Button data-performance-review="" variant="secondary" disabled={busy || !!status.canRestoreBackup}
-            onClick={() => submit(false)}>{t('performance.hub.review')}</Button>
-          <Button data-performance-apply="" disabled={busy || !!status.canRestoreBackup}
-            onClick={() => submit(true)}>{t('performance.plan.apply')}</Button>
+            onClick={() => submit('review')}>{t('performance.hub.review')}</Button>
+          <div className="flex flex-wrap gap-2">
+            {offerExact && <Button data-performance-apply-exact="" variant="secondary" disabled={busy || !!status.canRestoreBackup}
+              onClick={() => submit('exact')}>{t('performance.plan.applyExactShort')}</Button>}
+            <Button data-performance-apply="" disabled={busy || !!status.canRestoreBackup}
+              onClick={() => submit('apply')}>{t(offerExact ? 'performance.plan.applyTuned' : 'performance.plan.apply')}</Button>
+          </div>
         </div>
       </div>}
       {engineReview.review && <PerformancePlanReviewModal preview={engineReview.review} label={label(engineReview.review.request.presetId)}

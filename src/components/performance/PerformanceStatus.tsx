@@ -51,7 +51,7 @@ export function PerformanceStatus({ hardware, status, applied, label, activeModu
       <div className="min-w-0 flex-1 basis-64">
         <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
           <h2 className="text-base font-semibold text-text-primary" data-performance-status={applied ? 'active' : 'inactive'}>
-            {t(applied ? 'performance.hub.active' : 'performance.hub.off', { name: label })}
+            {applied ? t('performance.hub.active', { name: label }) : t('performance.hub.off')}
           </h2>
           <span className="text-xs text-text-secondary tabular-nums">{t('performance.hub.modules', { count: activeModules })}</span>
         </div>

@@ -75,6 +75,7 @@ describe('CompLock IPC boundary', () => {
         const before = h.feed!.state.requests.length;
         const setup = await invoke('get-complock-setup') as CompLockSetup;
         expect(setup.cachedUpdates).toMatchObject([{ componentId: 'soundcap', state: 'current' }]);
+        expect(setup.installed).toMatchObject([{ componentId: 'soundcap', variantTitle: 'Sound cap' }]);
         expect(h.feed!.state.requests.length).toBe(before);
         const disable = await invoke('preview-complock-install', { selections: [], disable: ['soundcap'] }) as CompLockPreview;
         expect(disable.changes).toEqual([{ componentId: 'soundcap', action: 'disable' }]);

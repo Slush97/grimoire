@@ -13,10 +13,14 @@ export function requiresConsent(item: CompLockSafetyReview) {
   return !item.trusted && item.report.verdict === 'requires-trust';
 }
 
+export function reviewBlocked(preview: CompLockPreview) {
+  return !!preview.blockers.length || !!preview.performance?.blockers?.length ||
+    preview.safety.some(({ report }) => report.verdict === 'blocked' || report.verdict === 'incomplete');
+}
+
 /** Manual review and direct apply must agree on what needs a decision. */
 export function approvedFiles(preview: CompLockPreview, approved: Set<string>) {
-  if (preview.blockers.length || preview.performance?.blockers?.length ||
-      preview.safety.some(({ report }) => report.verdict === 'blocked' || report.verdict === 'incomplete')) return null;
+  if (reviewBlocked(preview)) return null;
   const required = new Set(preview.safety.filter(requiresConsent).map(item => item.report.fingerprint));
   return [...required].every(id => approved.has(id)) ? [...required] : null;
 }

@@ -16,10 +16,10 @@ export function HeldBackList({ entries, exceptions, released = [] }: {
       {entries.map((item, index) => (
         <li key={item.id + index} className="flex flex-wrap items-center gap-3 py-2">
           <div className="min-w-0 flex-1 basis-60">
-            <code className="break-all font-mono text-text-primary">
+            <p className="text-sm font-semibold text-text-primary">{t(`performance.guardrail.${item.reason}`)}</p>
+            <code className="mt-1 block break-all font-mono text-xs text-text-secondary">
               {item.id} {item.remove ? t('performance.plan.remove') : t('performance.plan.value', { value: item.value })}
             </code>
-            <p className="mt-1">{t(`performance.guardrail.${item.reason}`)}</p>
           </div>
           {exceptions && canAllow(item) && (
             <label className="flex items-center gap-2 text-text-primary">
@@ -46,7 +46,9 @@ export function HeldBackList({ entries, exceptions, released = [] }: {
   );
 }
 
-export function TuningList({ entries, exceptions }: { entries: HeldBackEntry[]; exceptions: Exceptions }) {
+export function TuningList({ entries, exceptions, review = false }: {
+  entries: HeldBackEntry[]; exceptions?: Exceptions; review?: boolean;
+}) {
   const { t } = useTranslation();
   const actionable: HeldBackEntry[] = [];
   const otherPlatform: HeldBackEntry[] = [];
@@ -58,7 +60,8 @@ export function TuningList({ entries, exceptions }: { entries: HeldBackEntry[]; 
   }
   // A previous exception can become inapplicable after a GPU or renderer change.
   const skipped = new Set(entries.map(item => item.id.toLowerCase()));
-  const released = exceptions.allowed.filter(id => !skipped.has(id.toLowerCase()));
+  const released = exceptions?.allowed.filter(id => !skipped.has(id.toLowerCase())) ?? [];
+  const choices = <HeldBackList entries={actionable} exceptions={exceptions} released={released} />;
   const disclosure = (items: HeldBackEntry[], name: 'other' | 'unchanged') => items.length > 0 && (
     <details data-tuning-group={name} className="border-t border-border">
       <summary className={`${quietFocus} cursor-pointer py-3 text-xs text-text-secondary tabular-nums hover:text-text-primary`}>
@@ -68,14 +71,23 @@ export function TuningList({ entries, exceptions }: { entries: HeldBackEntry[]; 
     </details>
   );
   return (
-    <div>
-      {actionable.length > 0 && <h3 className="mb-2 font-medium text-text-primary tabular-nums">
-        {t('performance.shield.count', { count: actionable.length })}
-      </h3>}
-      <HeldBackList entries={actionable} exceptions={exceptions} released={released} />
+    <>
+      {(actionable.length > 0 || released.length > 0) && (review ? (
+        <Disclosure title={t(actionable.length ? 'performance.plan.held' : 'performance.shield.title')}
+          meta={actionable.length || undefined}>
+          {choices}
+        </Disclosure>
+      ) : (
+        <div>
+          {actionable.length > 0 && <h3 className="mb-2 font-medium text-text-primary tabular-nums">
+            {t('performance.shield.count', { count: actionable.length })}
+          </h3>}
+          {choices}
+        </div>
+      ))}
       {disclosure(unchanged, 'unchanged')}
       {disclosure(otherPlatform, 'other')}
-    </div>
+    </>
   );
 }
 
@@ -136,35 +148,30 @@ export default function PerformancePlanDetails({ plan, exceptions, showPreserved
 }) {
   const { t } = useTranslation();
   const { counts, conflicts, warnings, heldBack, skipped } = plan;
-  const applied = counts.sectionOps + counts.convars + counts.video;
+  const settings = counts.sectionOps + counts.convars;
+  const applied = settings + counts.video;
   return (
     <div className="space-y-3" data-plan-preview="">
       <div className="space-y-1">
         <p className="text-sm text-text-primary tabular-nums">{[
-          t('performance.plan.variables', { count: counts.convars }),
-          t('performance.plan.sections', { count: counts.sectionOps }),
-          t('performance.plan.video', { count: counts.video }),
-        ].join(t('performance.hub.separator'))}</p>
+          (settings > 0 || !counts.video) && t('performance.plan.settings', { count: settings }),
+          counts.video > 0 && t('performance.plan.video', { count: counts.video }),
+        ].filter(Boolean).join(t('performance.hub.separator'))}</p>
         {showPreserved && <p className="text-xs">{t(plan.allowDisplayOverrides
           ? 'performance.plan.displayAllowed' : 'performance.plan.preserved')}</p>}
-        {plan.layerSummaries.some(layer => layer.applied > 0) && (
-          <p className="text-xs">
-            {plan.layerSummaries.filter(layer => layer.applied > 0)
-              .map(layer => t(`performance.layers.${layer.layer}`)).join(t('performance.hub.separator'))}
-          </p>
-        )}
       </div>
       <div className="divide-y divide-border border-y border-border">
         {applied > 0 && (
           <Disclosure title={t('performance.plan.changes')} meta={applied}>
+            <p className="tabular-nums">{[
+              t('performance.plan.variables', { count: counts.convars }),
+              t('performance.plan.sections', { count: counts.sectionOps }),
+              t('performance.plan.video', { count: counts.video }),
+            ].join(t('performance.hub.separator'))}</p>
             <ChangeGroups plan={plan} />
           </Disclosure>
         )}
-        {(heldBack.length > 0 || !!exceptions?.allowed.length) && (
-          <Disclosure title={t(heldBack.length ? 'performance.plan.held' : 'performance.shield.title')} meta={heldBack.length || undefined}>
-            {exceptions ? <TuningList entries={heldBack} exceptions={exceptions} /> : <HeldBackList entries={heldBack} />}
-          </Disclosure>
-        )}
+        <TuningList entries={heldBack} exceptions={exceptions} review />
         {conflicts.length > 0 && (
           <Disclosure title={t('performance.plan.conflicts')} meta={conflicts.length}>
             <SourceConflicts plan={plan} />

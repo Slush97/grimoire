@@ -5,9 +5,10 @@ import type { CompLockComponent, CompLockInstalled, CompLockSelection, CompLockU
 import { useConflictsStore } from '../../stores/conflictsStore';
 import { useComplockStore } from '../../stores/complockStore';
 import { useAppStore } from '../../stores/appStore';
-import { Button, Tag } from '../common/ui';
+import { Button, CheckboxMark, Tag } from '../common/ui';
 import { Select } from '../common/forms';
 import ModuleInspector from './ModuleInspector';
+import { variantName } from './complockMessages';
 import { checkbox, quietFocus } from './performanceStyles';
 
 function impact(id: string) {
@@ -87,6 +88,7 @@ export default function ComplockModuleRow({ item, installed, edit, update, expan
     overlaps.some(f => f.componentId === item.id && !['none', 'identical'].includes(f.kind));
   const variantId = edit?.variantId ?? installed?.variantId ?? item.defaultVariant;
   const variant = item.variants.find(v => v.id === variantId) ?? item.variants[0];
+  const variantTitle = (id: string, name: string) => variantName(t, item.id, id, name);
   const fov = item.fov ? edit?.fov ?? installed?.fov ?? (installed ? item.fov.default : '0') : undefined;
   const selection = { componentId: item.id, variantId: variant.id, ...(fov != null && { fov }) };
   const paused = installed?.pauseState === 'paused-patch';
@@ -102,10 +104,11 @@ export default function ComplockModuleRow({ item, installed, edit, update, expan
   return (
     <li ref={row} data-complock-module={item.id} data-pending={edit !== undefined || undefined}>
       <div className="flex flex-wrap items-start gap-3 p-4">
-        <label className="flex h-7 w-6 shrink-0 cursor-pointer items-center justify-center">
-          <input type="checkbox" className={checkbox} checked={on} disabled={disabled}
+        <label className="flex h-7 w-6 shrink-0 cursor-pointer items-center justify-center has-disabled:cursor-not-allowed">
+          <input type="checkbox" className={disabled && on ? 'sr-only' : checkbox} checked={on} disabled={disabled}
             aria-label={t('performance.module.select', { name: title })}
             onChange={event => onEdit(event.target.checked ? selection : null)} />
+          {disabled && on && <CheckboxMark variant="menu" checked className="opacity-80 grayscale" />}
         </label>
         <button type="button" aria-expanded={expanded} aria-controls={regionId}
           aria-label={t('performance.module.inspect', { name: title })} onClick={onExpand}
@@ -113,13 +116,11 @@ export default function ComplockModuleRow({ item, installed, edit, update, expan
           <span className="flex min-h-7 flex-wrap items-center gap-x-2 gap-y-1">
             <ChevronDown className={`size-4 shrink-0 text-text-secondary group-hover:text-text-primary ${expanded ? '' : '-rotate-90'}`} aria-hidden />
             <span className="font-mod-title text-base text-text-primary">{title}</span>
-            {item.id === 'gameinfo' && <code className="rounded-sm bg-hl/5 px-1.5 font-mono text-2xs text-text-secondary">
-              {t('performance.module.configFile')}
-            </code>}
             {byline && <span className="text-xs text-text-secondary">{byline}</span>}
             {!!conflict && <Tag tone="warning">{t('performance.module.overlap')}</Tag>}
             {paused ? <Tag tone="warning">{t('performance.module.paused')}</Tag> : installed &&
-              <span className="text-xs text-text-secondary">{t(installed.enabled ? 'performance.module.installed' : 'performance.module.disabled')}</span>}
+              <span className="text-xs text-text-secondary">{t(installed.detected || installed.externallyManaged
+                ? 'performance.module.external' : installed.enabled ? 'performance.module.installed' : 'performance.module.disabled')}</span>}
             {installed?.customVariant && <span className="text-xs">{t('performance.module.customVariant')}</span>}
             {pinned && <span className="text-xs text-text-secondary">{t('performance.module.pinned')}</span>}
             {updateable && <Tag tone="update">{t('performance.module.update')}</Tag>}
@@ -128,18 +129,20 @@ export default function ComplockModuleRow({ item, installed, edit, update, expan
           <span className="mt-1 block text-sm text-text-primary">{description}</span>
           <span className="mt-1 flex flex-wrap gap-x-3 gap-y-1 text-xs text-text-secondary tabular-nums">
             <span>{t(`performance.impact.${impact(item.id)}`)}</span>
-            <span>{t(`performance.fragility.${item.patchFragility}`)}</span>
             <span><HardwareHint id={item.id} vram={vram} /></span>
+            {item.patchFragility === 'fragile' && <span className="rounded-sm bg-hl/5 px-1.5">
+              {t('performance.fragility.fragile')}
+            </span>}
           </span>
         </button>
         {(item.variants.length > 1 || item.fov || paused || updateable) && (
           <div className="w-full max-w-[15rem] space-y-2">
             {item.variants.length > 1 && <Select inputSize="sm"
-              className="min-w-[11rem] max-w-[15rem] truncate pr-8!" title={variant.title}
+              className="min-w-[11rem] max-w-[15rem] truncate pr-8!" title={variantTitle(variant.id, variant.title)}
               aria-label={t('performance.module.variant', { name: title })} value={variant.id}
               disabled={disabled || pinned || paused}
               onChange={event => onEdit({ ...selection, variantId: event.target.value })}>
-              {item.variants.map(v => <option key={v.id} value={v.id}>{v.title}</option>)}
+              {item.variants.map(v => <option key={v.id} value={v.id}>{variantTitle(v.id, v.title)}</option>)}
             </Select>}
             {item.fov && fov != null && <FovPicker fov={item.fov} value={fov} disabled={disabled || pinned || paused}
               onChange={value => onEdit({ ...selection, fov: value })} />}

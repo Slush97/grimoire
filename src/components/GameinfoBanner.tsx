@@ -3,9 +3,8 @@ import { useTranslation } from 'react-i18next';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { AlertTriangle, X } from 'lucide-react';
 import { Button, IconButton } from './common/ui';
-import PatchGuardActions from './performance/PatchGuardActions';
+import PatchGuardActions, { PatchGuardMessage } from './performance/PatchGuardActions';
 import { useComplockReview } from './performance/useComplockReview';
-import { useAppStore } from '../stores/appStore';
 import { showToast } from '../stores/toastStore';
 import { useGameinfoStore } from '../stores/gameinfoStore';
 
@@ -43,12 +42,10 @@ export default function GameinfoBanner() {
               : null;
   const { pathname } = useLocation();
   const review = useComplockReview();
-  const mods = useAppStore(state => state.mods);
   const canFix = !!reason && reason !== 'not-found' && reason !== 'error';
   const paused = gameinfo?.patchGuard?.findings.filter(item => item.paused).map(item => item.componentId) ?? [];
   const key = JSON.stringify([text, paused, gameinfo?.patchGuard?.build.buildId]);
   const showPatch = paused.length > 0 && pathname !== '/settings/performance';
-  const active = mods.filter(m => m.enabled && !(m.complock && paused.includes(m.complock.componentId))).length;
 
   if ((!text && !showPatch) || key === dismissed) return null;
 
@@ -68,8 +65,7 @@ export default function GameinfoBanner() {
             title={gameinfo?.configured ? undefined : gameinfo?.message}>
             {text}
             {showPatch && <span className="block">
-              {t(gameinfo?.configured && mods.length ? 'performance.patch.banner' : 'performance.patch.bannerPaused',
-                { count: paused.length, active })}
+              <PatchGuardMessage ids={paused} />
             </span>}
           </p>
           <div className="flex flex-wrap items-center gap-2">
@@ -78,8 +74,7 @@ export default function GameinfoBanner() {
                 {t('layout.fixNow')}
               </Button>
             )}
-            {showPatch ? <PatchGuardActions banner ids={paused} review={review} disabled={fixing}
-              onReview={() => navigate('/settings/performance?tab=complock')} /> : (
+            {showPatch ? <PatchGuardActions ids={paused} review={review} disabled={fixing} /> : (
               <Button variant="secondary" size="sm" onClick={() => navigate('/settings')}>
                 {t('layout.openSettings')}
               </Button>

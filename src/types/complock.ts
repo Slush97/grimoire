@@ -137,6 +137,8 @@ export interface CompLockModuleMeta {
 
 export interface CompLockInstalled extends CompLockModuleMeta {
     name: string;
+    /** Display only, resolved from the verified local catalog for Installed. */
+    variantTitle?: string;
     enabled: boolean;
     canonicalSha256?: string;
     modId?: string;

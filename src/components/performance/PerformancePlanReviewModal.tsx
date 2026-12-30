@@ -22,16 +22,17 @@ export default function PerformancePlanReviewModal({ preview, label, loading, bu
   const { plan, request } = preview;
   const disabled = busy || loading;
   const blocked = disabled || !plan || !!plan.blockers?.length;
+  const offerExact = request.safetyShield !== false && plan?.heldBack.some(canAllow);
   return (
     <PerformanceDialog title={t('performance.plan.title')} name="plan" busy={busy} onClose={onClose}
       footer={<>
         <Button variant="ghost" disabled={busy} onClick={onClose}>{t('common.actions.cancel')}</Button>
-        {request.safetyShield !== false && plan?.heldBack.some(canAllow) && (
+        {offerExact && plan && (
           <Button variant="secondary" data-apply-exact="" disabled={blocked}
             onClick={() => onExact(plan, request)}>{t('performance.plan.applyExact')}</Button>
         )}
         <Button isLoading={busy} disabled={blocked}
-          onClick={() => plan && onCommit(plan, request)}>{t('performance.plan.apply')}</Button>
+          onClick={() => plan && onCommit(plan, request)}>{t(offerExact ? 'performance.plan.applyTuned' : 'performance.plan.apply')}</Button>
       </>}>
       <p className="font-medium text-text-primary">{t('performance.plan.release', { name: label, version: request.version })}</p>
       {loading && <p role="status">{t('performance.plan.loading')}</p>}

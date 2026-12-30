@@ -3,11 +3,12 @@ import { useTranslation } from 'react-i18next';
 import { componentUpdate, useComplockStore } from '../../stores/complockStore';
 import type { Mod } from '../../types/mod';
 import { Button, Tag } from '../common/ui';
+import { selectedVariantName } from '../performance/complockMessages';
 import { useComplockReview } from '../performance/useComplockReview';
 
 export default function ComplockUpdates({ mods, disabled }: { mods: Mod[]; disabled: boolean }) {
   const { t } = useTranslation();
-  const { updates, checking, checkUpdates, refreshSetup } = useComplockStore();
+  const { updates, checking, checkUpdates, refreshSetup, catalog, setup } = useComplockStore();
   const [error, setError] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const review = useComplockReview(() => setAttempt(i => i + 1));
@@ -41,9 +42,12 @@ export default function ComplockUpdates({ mods, disabled }: { mods: Mod[]; disab
           const state = meta.customVariant ? 'custom' : meta.pinnedRevision ? 'pinned' : meta.externallyManaged ? 'external' : update?.state;
           const working = review.updating && (review.updating.length === 0 || review.updating.includes(componentId));
           const canReview = state === 'available' || (paused && state === 'current');
+          const revision = [t('performance.collection.revision', { value: meta.catalogRevision }),
+            update?.state === 'available' && t('performance.collection.newRevision', { value: update.revision }),
+          ].filter(Boolean).join(t('performance.hub.separator'));
           return (
             <li key={mod.id} data-complock-update={componentId} className="flex flex-wrap items-center justify-between gap-2 py-3">
-              <div className="min-w-0 flex-1 basis-52 space-y-1">
+              <div className="min-w-0 flex-1 basis-52 space-y-1" title={revision}>
                 <p className="flex flex-wrap items-center gap-2 text-text-primary">
                   <span className="font-mod-title">{mod.name}</span>
                   {paused && <Tag tone="warning">{t('performance.module.paused')}</Tag>}
@@ -52,10 +56,9 @@ export default function ComplockUpdates({ mods, disabled }: { mods: Mod[]; disab
                     {t(`performance.updateState.${state}`)}
                   </span>}
                 </p>
-                <p className="text-xs tabular-nums">
-                  {t('performance.collection.revision', { value: meta.catalogRevision, variant: variantId })}
-                  {update?.state === 'available' && ' ' + t('performance.collection.newRevision', { value: update.revision })}
-                </p>
+                {!meta.customVariant && variantId !== 'default' && <p className="text-xs">
+                  {selectedVariantName(t, componentId, variantId, catalog, setup)}
+                </p>}
                 {state === 'available' && update && <p className="text-xs">
                   {t(update.artifactChanged && update.configChanged ? 'performance.collection.both'
                     : update.artifactChanged ? 'performance.collection.file' : 'performance.collection.config')}

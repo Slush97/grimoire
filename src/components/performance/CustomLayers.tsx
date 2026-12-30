@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { openPerformanceConfigFile } from '../../lib/api';
+import { canAllow } from '../../lib/performanceSelection';
 import { useAppStore } from '../../stores/appStore';
 import type { PerformanceConfigStatus, PerformanceLayer, PerformancePresetVersion } from '../../types/electron';
 import { Button, Toggle } from '../common/ui';
@@ -17,11 +18,12 @@ interface Props {
   status: PerformanceConfigStatus;
   release: PerformancePresetVersion;
   disabled: boolean;
+  draft: boolean;
   onChange: (choice: EngineChoice) => void;
   onLaunch: () => void;
 }
 
-export default function CustomLayers({ choice, preview, status, release, disabled, onChange, onLaunch }: Props) {
+export default function CustomLayers({ choice, preview, status, release, draft, disabled, onChange, onLaunch }: Props) {
   const { t } = useTranslation();
   const [picker, setPicker] = useState(false);
   const [openError, setOpenError] = useState(false);
@@ -52,20 +54,23 @@ export default function CustomLayers({ choice, preview, status, release, disable
         {busy && !plan && <p className="py-3 text-sm text-text-secondary" role="status">{t('performance.plan.loading')}</p>}
         {error && <p role="alert" className="py-3 text-sm text-state-danger">{t(error)}</p>}
         <div className="divide-y divide-border">
-          {plan?.layerSummaries.map(item => (
-            <div key={item.layer} className="flex flex-wrap items-center justify-between gap-2 py-3" data-layer={item.layer}>
-              <Toggle checked={choice.layers?.[item.layer] !== false} label={t(`performance.layers.${item.layer}`)}
-                className={tuningSwitch}
-                onChange={on => editLayer(item.layer, on)} disabled={disabled} />
-              <span className="text-xs text-text-secondary tabular-nums">
-                {busy ? t('performance.plan.loading') : [
-                  item.applied && t('performance.layers.applied', { count: item.applied }),
-                  item.heldBack && t('performance.layers.skipped', { count: item.heldBack }),
-                  item.skipped && t('performance.layers.omitted', { count: item.skipped }),
-                ].filter(Boolean).join(t('performance.hub.separator')) || t('performance.layers.unchanged')}
-              </span>
-            </div>
-          ))}
+          {plan?.layerSummaries.map(item => {
+            const skipped = plan.heldBack.filter(entry => entry.layer === item.layer && canAllow(entry)).length;
+            return (
+              <div key={item.layer} className="flex flex-wrap items-center justify-between gap-2 py-3" data-layer={item.layer}>
+                <Toggle checked={choice.layers?.[item.layer] !== false} label={t(`performance.layers.${item.layer}`)}
+                  className={tuningSwitch}
+                  onChange={on => editLayer(item.layer, on)} disabled={disabled} />
+                <span className="text-xs text-text-secondary tabular-nums">
+                  {busy ? t('performance.plan.loading') : [
+                    item.applied && t(active && !draft ? 'performance.layers.applied' : 'performance.layers.settings', { count: item.applied }),
+                    skipped && t('performance.layers.skipped', { count: skipped }),
+                    item.skipped && t('performance.layers.omitted', { count: item.skipped }),
+                  ].filter(Boolean).join(t('performance.hub.separator')) || t('performance.layers.unchanged')}
+                </span>
+              </div>
+            );
+          })}
         </div>
       </div>
       {release.optIn.length > 0 && (

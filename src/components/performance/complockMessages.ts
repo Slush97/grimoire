@@ -58,3 +58,17 @@ export function componentName(t: TFunction, id: string, catalog?: CompLockCatalo
   return catalog?.components.find(c => c.id === id)?.title ?? setup?.installed.find(c => c.componentId === id)?.name ??
     (known.has(id) ? t(`performance.component.${id}`) : id);
 }
+
+export function variantName(t: TFunction, id: string, variantId: string, title?: string) {
+  if (id === 'particles' && variantId === 'stock') return t('performance.module.defaultTracers');
+  if (title) return title;
+  if (id === 'hud' && variantId === 'cumulative') return t('performance.module.cumulative');
+  return variantId.replace(/[-_]+/g, ' ').replace(/^./, letter => letter.toUpperCase());
+}
+
+export function selectedVariantName(t: TFunction, id: string, variantId: string,
+  catalog?: CompLockCatalog | null, setup?: CompLockSetup | null) {
+  const title = catalog?.components.find(c => c.id === id)?.variants.find(v => v.id === variantId)?.title ??
+    setup?.installed.find(m => m.componentId === id && m.variantId === variantId && !m.customVariant)?.variantTitle;
+  return variantName(t, id, variantId, title);
+}

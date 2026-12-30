@@ -1,19 +1,20 @@
 import { useTranslation } from 'react-i18next';
 import { useComplockStore } from '../../stores/complockStore';
-import { Badge } from '../common/ui';
+import { Badge, Button } from '../common/ui';
 import { componentName } from './complockMessages';
 import { goals, type Goal, type ModuleEdits } from './performanceDraft';
 import { checkbox, panel, quietFocus, selectedCard } from './performanceStyles';
 
 const order: Goal[] = ['smoother', 'higher', 'clearer', 'maximum'];
 
-export default function GuidedSetup({ selected, applied, disabled, edits, onGoal, onEdits }: {
+export default function GuidedSetup({ selected, applied, disabled, edits, onGoal, onEdits, onStart }: {
   selected?: Goal;
   applied: boolean;
   disabled: boolean;
   edits: ModuleEdits;
   onGoal: (goal: Goal) => void;
   onEdits: (edits: ModuleEdits) => void;
+  onStart?: (action: 'apply' | 'review') => void;
 }) {
   const { t } = useTranslation();
   const setup = useComplockStore(state => state.setup);
@@ -38,6 +39,16 @@ export default function GuidedSetup({ selected, applied, disabled, edits, onGoal
           </button>
         ))}
       </div>
+      {onStart && selected && (
+        <div className="sticky bottom-0 z-20 flex flex-wrap items-center gap-2 bg-bg-primary py-2 [anchor-name:--sticky-page-actions]">
+          <Button data-guided-apply="" disabled={disabled} onClick={() => onStart('apply')}>
+            {t('performance.goals.start', { goal: t(`performance.goals.${selected}.title`) })}
+          </Button>
+          <Button data-guided-review="" variant="ghost" disabled={disabled} onClick={() => onStart('review')}>
+            {t('performance.hub.review')}
+          </Button>
+        </div>
+      )}
       {suggestion && !installed && !setup?.externallyManaged && (
         <label className={`${panel} flex cursor-pointer items-start gap-3 p-4`}>
           <input type="checkbox" className={checkbox} checked={!!edits[suggestion]} disabled={disabled}

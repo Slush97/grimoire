@@ -61,16 +61,17 @@ export function Disclosure({ title, children, initial = false, meta }: {
   );
 }
 
-export function Attention({ children, actions, warning, name }: {
+export function Attention({ children, actions, warning, name, className = '' }: {
   children: ReactNode;
   actions?: ReactNode;
   warning?: boolean;
   name?: string;
+  className?: string;
 }) {
   return (
     <div data-attention={name} className={`flex flex-wrap items-center justify-between gap-x-4 gap-y-2 rounded-sm border px-4 py-3 text-sm text-text-primary ${
       warning ? 'border-state-warning/35 bg-state-warning/5' : 'border-border bg-bg-secondary'
-    }`}>
+    } ${className}`}>
       <div className="min-w-0 flex-1 basis-64">{children}</div>
       {actions && <div className="flex flex-wrap gap-2">{actions}</div>}
     </div>

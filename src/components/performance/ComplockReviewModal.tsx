@@ -8,7 +8,7 @@ import { Disclosure, PerformanceDialog } from './PerformanceUI';
 import { checkbox } from './performanceStyles';
 import { complockIssue } from './complockMessages';
 import { canAllow } from '../../lib/performanceSelection';
-import { approvedFiles, requiresConsent } from './performanceDraft';
+import { approvedFiles, requiresConsent, reviewBlocked } from './performanceDraft';
 
 function Findings({ items }: { items: ModSafetyFinding[] }) {
   const { t } = useTranslation();
@@ -30,15 +30,31 @@ function SafetyReview({ item, name, checked, onCheck, busy }: {
   item: CompLockSafetyReview; name: string; checked: boolean; onCheck: (value: boolean) => void; busy?: boolean;
 }) {
   const { t } = useTranslation();
-  const { report, unchangedProfile } = item;
+  const { report } = item;
   const needsConsent = requiresConsent(item);
   const blocked = report.verdict === 'blocked' || report.verdict === 'incomplete';
   return (
-    <div className="pb-2">
-      <Disclosure title={t('performance.safety.component', { name, revision: item.revision })}
-        meta={t(item.trusted ? 'modSafety.trusted' : `performance.safety.${report.verdict}`)}
-        initial={blocked || (needsConsent && !unchangedProfile)}>
+    <div data-script-review={item.componentId} className="pt-2">
+      {needsConsent ? (
+        <>
+          <p>{t(item.signed ? 'performance.safety.verified' : 'performance.safety.local', { name })}</p>
+          <label className="mt-2 flex cursor-pointer items-center gap-2 font-medium text-text-primary">
+            <input type="checkbox" data-script-approval={item.componentId} className={checkbox} checked={checked} disabled={busy}
+              onChange={event => onCheck(event.target.checked)} />
+            {t('performance.safety.approve', { name })}
+          </label>
+        </>
+      ) : (
+        <p className="flex flex-wrap items-baseline justify-between gap-2 text-xs">
+          <span className="text-text-primary">{name}</span>
+          {t(item.trusted ? 'modSafety.trusted' : `performance.safety.${report.verdict}`)}
+        </p>
+      )}
+      {blocked && <p role="alert" className="mt-1 text-xs text-state-danger">{t('performance.safety.cannotApprove')}</p>}
+      <Disclosure title={t('performance.safety.details')} initial={blocked}>
+        <p className="text-text-primary">{t('performance.safety.component', { name, revision: item.revision })}</p>
         <p>{t(item.signed ? 'performance.safety.published' : 'performance.safety.imprinted')}</p>
+        {item.unchangedProfile && <p>{t('performance.safety.unchanged')}</p>}
         <dl className="space-y-2">
           {[
             [t('performance.safety.publisher'), item.publishedArtifactSha256],
@@ -55,14 +71,6 @@ function SafetyReview({ item, name, checked, onCheck, busy }: {
           <div><p className="mb-1 text-text-primary">{t('performance.safety.removed')}</p><Findings items={item.removed} /></div>
         </div>
       </Disclosure>
-      {needsConsent && (
-        <label className="flex cursor-pointer items-start gap-2 text-sm text-text-primary">
-          <input type="checkbox" className={checkbox} checked={checked} disabled={busy}
-            onChange={event => onCheck(event.target.checked)} />
-          <span>{t(unchangedProfile ? 'performance.safety.reapprove' : 'performance.safety.approve', { name })}</span>
-        </label>
-      )}
-      {blocked && <p role="alert" className="text-xs text-state-danger">{t('performance.safety.cannotApprove')}</p>}
     </div>
   );
 }
@@ -80,19 +88,37 @@ export default function ComplockReviewModal({ preview, busy, onClose, onCommit, 
   const { t } = useTranslation();
   const [approved, setApproved] = useState<Set<string>>(new Set());
   const fingerprints = approvedFiles(preview, approved);
+  const approvals = preview.safety.filter(requiresConsent);
+  const reports = preview.safety.filter(item => !requiresConsent(item));
+  const clean = preview.compatibility.every(({ kind }) => kind === 'none' || kind === 'identical');
+  const offerExact = onExact && preview.performance?.heldBack.some(canAllow);
+  const renderReport = (item: CompLockSafetyReview) => {
+    const key = item.report.fingerprint;
+    return <SafetyReview key={item.componentId} item={item} name={nameFor(item.componentId)}
+      checked={approved.has(key)} busy={busy} onCheck={value => {
+        const next = new Set(approved);
+        if (value) next.add(key);
+        else next.delete(key);
+        setApproved(next);
+      }} />;
+  };
   return (
     <PerformanceDialog name="complock-review" title={t('performance.install.title')} onClose={onClose} busy={busy}
       footer={<>
+        {!fingerprints && !reviewBlocked(preview) && (
+          <p role="status" className="mr-auto min-w-0 flex-1 basis-40 text-xs text-text-secondary">{t('performance.safety.hint')}</p>
+        )}
         <Button variant="ghost" onClick={onClose} disabled={busy}>{t('common.actions.cancel')}</Button>
-        {onExact && preview.performance?.heldBack.some(canAllow) && (
+        {offerExact && (
           <Button variant="secondary" data-apply-exact="" disabled={busy || !fingerprints}
             onClick={() => fingerprints && onExact(fingerprints)}>{t('performance.plan.applyExact')}</Button>
         )}
         <Button isLoading={busy} disabled={!fingerprints} variant={update ? 'update' : 'primary'}
           onClick={() => fingerprints && onCommit(fingerprints)}>
-          {t(update ? 'performance.install.applyUpdate' : 'performance.install.apply')}
+          {t(update ? 'performance.install.applyUpdate' : offerExact ? 'performance.plan.applyTuned' : 'performance.install.apply')}
         </Button>
       </>}>
+      {approvals.length > 0 && <div className="divide-y divide-border">{approvals.map(renderReport)}</div>}
       {update && <p className="text-xs">{t('performance.install.preserved')}</p>}
       <ul className="divide-y divide-border rounded-sm bg-bg-sunken px-3">
         {preview.changes.map(({ componentId, action }) => {
@@ -120,7 +146,9 @@ export default function ComplockReviewModal({ preview, busy, onClose, onCommit, 
           })}
         </div>
       )}
-      {preview.compatibility.length > 0 && (
+      {preview.compatibility.length > 0 && (clean ? (
+        <p className="text-xs">{t('performance.install.clean')}</p>
+      ) : (
         <div className="space-y-2">
           <h3 className="font-medium text-text-primary">{t('performance.install.compatibility')}</h3>
           {preview.compatibility.map((finding, i) => (
@@ -138,28 +166,17 @@ export default function ComplockReviewModal({ preview, busy, onClose, onCommit, 
             </div>
           ))}
         </div>
-      )}
+      ))}
       {preview.performance && <>
         <h3 className="font-medium text-text-primary">{t('performance.install.engine')}</h3>
         <PerformancePlanDetails plan={preview.performance} showPreserved={false} />
         <p className="text-xs">{t(preview.performance.allowDisplayOverrides
           ? 'performance.plan.displayAllowed' : 'performance.install.display')}</p>
       </>}
-      {preview.safety.length > 0 && (
+      {reports.length > 0 && (
         <div>
           <h3 className="font-medium text-text-primary">{t('performance.safety.title')}</h3>
-          <div className="divide-y divide-border">
-            {preview.safety.map(item => {
-              const key = item.report.fingerprint;
-              return <SafetyReview key={item.componentId} item={item} name={nameFor(item.componentId)}
-                checked={approved.has(key)} busy={busy} onCheck={value => {
-                  const next = new Set(approved);
-                  if (value) next.add(key);
-                  else next.delete(key);
-                  setApproved(next);
-                }} />;
-            })}
-          </div>
+          <div className="divide-y divide-border">{reports.map(renderReport)}</div>
         </div>
       )}
     </PerformanceDialog>

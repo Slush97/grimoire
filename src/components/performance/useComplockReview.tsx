@@ -14,7 +14,7 @@ import { showToast } from '../../stores/toastStore';
 import type { CompLockPreview, CompLockSetup, HudOwnership } from '../../types/complock';
 import type { PerformancePlanPreview } from '../../types/performance';
 import { approvedFiles } from './performanceDraft';
-import { componentName, complockIssue } from './complockMessages';
+import { componentName, complockIssue, selectedVariantName } from './complockMessages';
 import HudOwnershipModal from './HudOwnershipModal';
 import ComplockReviewModal from './ComplockReviewModal';
 
@@ -23,6 +23,7 @@ export interface CompLockJob {
   load: Load;
   after?: () => void;
   kind?: 'update' | 'restore';
+  emptyMessage?: string;
   exact?: (plan: PerformancePlanPreview, hud?: HudOwnership) => CompLockJob;
 }
 
@@ -101,7 +102,7 @@ export function useComplockReview(onChanged?: () => void) {
       pendingId.current = preview?.id ?? null;
       if (!preview) {
         setReview(undefined);
-        if (job.kind) showToast(t(job.kind === 'restore' ? 'performance.patch.notReady' : 'performance.install.current'));
+        if (job.emptyMessage) showToast(job.emptyMessage);
         return;
       }
       if (direct && preview.blockers.some(reason => complockIssue(reason) === 'performance.issue.external')) {
@@ -173,17 +174,29 @@ export function useComplockReview(onChanged?: () => void) {
     }
   };
 
-  const check = async () => {
-    try {
-      const result = await useComplockStore.getState().checkUpdates(true);
-      const count = result.filter(item => item.state === 'available').length;
-      showToast(t(count ? 'performance.install.available' : 'performance.install.current', { count }));
-      await useComplockStore.getState().refreshSetup();
-    } catch (e) { showToast(t(complockIssue(e)), { tone: 'error' }); }
-  };
-
-  const updates = (ids?: string[], restore = false) => prepare({
-    load: () => previewComplockUpdates(ids, restore), kind: restore ? 'restore' : 'update',
+  const updates = (ids: string[], restore = false) => prepare({
+    kind: restore ? 'restore' : 'update',
+    emptyMessage: restore ? t('performance.patch.notReady', {
+      count: ids.length, name: componentName(t, ids[0], catalog, setup),
+    }) : t('performance.install.current'),
+    load: async () => {
+      if (restore) {
+        const seq = sequence.current;
+        const checked = await useComplockStore.getState().checkUpdates(true);
+        if (seq !== sequence.current || scope !== getInstallationScope(useAppStore.getState().settings)) return null;
+        // A publisher can validate the same files for a new game build.
+        // The main process checks the actual variant and build again in preview.
+        const selected = checked.filter(item => ids.includes(item.componentId));
+        if (!selected.some(item => item.state === 'available' || item.state === 'current')) {
+          if (selected.length && selected.every(item => item.state === 'pinned')) throw new Error('COMPLOCK_PINNED');
+          if (selected.length && selected.every(item => item.state === 'modified' || item.state === 'custom')) {
+            throw new Error('COMPLOCK_LOCALLY_MODIFIED');
+          }
+          return null;
+        }
+      }
+      return previewComplockUpdates(ids, restore);
+    },
   });
   const preview = review?.preview;
   const exact = review?.job.exact;
@@ -193,10 +206,10 @@ export function useComplockReview(onChanged?: () => void) {
       onClose={close} busy={running} />
   ) : (
     <ComplockReviewModal key={preview.id} preview={preview} update={!!review.job.kind} busy={busy}
-      variantFor={(id, variant) => catalog?.components.find(c => c.id === id)?.variants.find(v => v.id === variant)?.title ?? variant}
+      variantFor={(id, variant) => selectedVariantName(t, id, variant, catalog, setup)}
       nameFor={id => componentName(t, id, catalog, setup)} onClose={close} onCommit={ids => void apply(review, ids)}
       onExact={exact && performance
         ? ids => void prepare(exact(performance, review.hud), true, undefined, ids) : undefined} />
   ));
-  return { busy, updating, dialog, check, updates, prepare, rollback };
+  return { busy, updating, dialog, updates, prepare, rollback };
 }

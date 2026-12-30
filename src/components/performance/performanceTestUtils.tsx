@@ -9,7 +9,7 @@ import { useComplockStore } from '../../stores/complockStore';
 import { useModUpdatesStore } from '../../stores/modUpdatesStore';
 import type { AppSettings } from '../../types/mod';
 import type {
-  CompLockUpdate, PerformanceDiagnostic, PerformanceHistoryEntry, PerformancePlanRequest, PerformanceSetupImport,
+  CompLockPreview, CompLockUpdate, PerformanceDiagnostic, PerformanceHistoryEntry, PerformancePlanRequest, PerformanceSetupImport,
 } from '../../types/electron';
 import i18n from '../../i18n';
 import { applied, batch, catalog, hardware, NO_LATEST, NOT_APPLIED, plan, PRESETS, setup } from './performanceFixtures';
@@ -58,7 +58,7 @@ export function mockPerformance(settings: Partial<AppSettings> = {}) {
     checkComplockUpdates: vi.fn(async (): Promise<CompLockUpdate[]> => []),
     previewComplockInstall: vi.fn(async () => batch()),
     previewPausedComplockModules: vi.fn(async () => batch()),
-    previewComplockUpdates: vi.fn(async () => batch()),
+    previewComplockUpdates: vi.fn(async (): Promise<CompLockPreview | null> => batch()),
     commitComplockPlan: vi.fn(async () => setup()),
     cancelComplockPlan: vi.fn(async () => undefined),
     chooseComplockHud: vi.fn(async () => batch()),
@@ -101,7 +101,7 @@ export function button(name: string | RegExp): HTMLButtonElement {
   return screen.getByRole<HTMLButtonElement>('button', { name });
 }
 
-export const reviewApply = () => within(screen.getByRole('dialog')).getByRole<HTMLButtonElement>('button', { name: 'Apply' });
+export const reviewApply = () => within(screen.getByRole('dialog')).getByRole<HTMLButtonElement>('button', { name: /^Apply( auto-tuned)?$/ });
 
 export async function click(target: HTMLElement | string | RegExp) {
   const node = target instanceof HTMLElement ? target : button(target);

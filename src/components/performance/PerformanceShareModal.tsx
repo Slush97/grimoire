@@ -9,7 +9,7 @@ import { FormField, Textarea } from '../common/forms';
 import { Disclosure, PerformanceDialog } from './PerformanceUI';
 import { HeldBackList } from './PerformancePlanDetails';
 import { importedDraft } from './performanceDraft';
-import { componentName } from './complockMessages';
+import { componentName, selectedVariantName } from './complockMessages';
 
 function ImportSummary({ result, title }: { result: PerformanceSetupImport; title: string }) {
   const { t } = useTranslation();
@@ -29,10 +29,11 @@ function ImportSummary({ result, title }: { result: PerformanceSetupImport; titl
         {modules.map(module => {
           const choice = setup.modules.find(m => m.componentId === module.componentId);
           const name = componentName(t, module.componentId, catalog, installed);
-          const variant = catalog?.components.find(c => c.id === module.componentId)?.variants.find(v => v.id === choice?.variantId);
+          const variant = choice && choice.variantId !== 'default' &&
+            selectedVariantName(t, module.componentId, choice.variantId, catalog, installed);
           return (
             <li key={module.componentId} className="flex flex-wrap justify-between gap-x-3">
-              <span>{t('performance.share.variant', { name, variant: variant?.title ?? choice?.variantId })}</span>
+              <span>{variant ? t('performance.share.variant', { name, variant }) : name}</span>
               <span>{t(`performance.share.state.${module.state}`)}
                 {module.revisionChanged && t('performance.share.changed')}</span>
             </li>
@@ -95,7 +96,7 @@ export default function PerformanceShareModal({ onClose, onLoad, label, pending 
             {t('performance.share.preview')}
           </Button>
         ) : (
-          <Button disabled={!canLoad || !!busy} onClick={() => onLoad(result)}>{t('performance.share.load')}</Button>
+          <Button data-performance-load-setup="" disabled={!canLoad || !!busy} onClick={() => onLoad(result)}>{t('performance.share.load')}</Button>
         )}
       </>}>
       <div className="flex flex-wrap items-center gap-3">

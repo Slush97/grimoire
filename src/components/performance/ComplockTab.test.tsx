@@ -30,10 +30,19 @@ describe('CompLock catalog', () => {
       expect(scroll.mock.contexts[0]).toBe(element('[data-compare]'));
       await select('particles');
       expect(scroll).toHaveBeenCalledOnce();
-      expect(row('particles').getByRole('combobox').title).toBe('Stock');
+      expect(row('particles').getByRole('combobox').title).toBe('Default tracers and hit effects');
+      expect(row('particles').queryByText('Moderate patch sensitivity')).toBeTruthy();
+      expect(row('hud').getByText('May pause after game updates')).toBeTruthy();
+      expect(row('hud').getByText('Helps CPU FPS')).toBeTruthy();
+      expect(row('particles').getByText('Helps GPU FPS')).toBeTruthy();
       expect(row('gameinfo').getByText('CompLock engine config')).toBeTruthy();
+      expect(row('gameinfo').getByText('Auto-tuned for your PC')).toBeTruthy();
+      expect(row('gameinfo').queryByText('gameinfo.gi')).toBeNull();
+      expect(row('gameinfo').queryByText('Low patch sensitivity')).toBeNull();
+      await click('Inspect CompLock engine config');
       expect(row('gameinfo').getByText('gameinfo.gi').tagName).toBe('CODE');
-      expect(screen.getByText('CompLock by HoppCX, jcStani, and BreadRollius')).toBeTruthy();
+      expect(row('particles').queryByText('Moderate patch sensitivity')).toBeNull();
+      expect(screen.getByText('By HoppCX, jcStani, and BreadRollius')).toBeTruthy();
     } finally { HTMLElement.prototype.scrollIntoView = original; }
   });
 
@@ -48,15 +57,17 @@ describe('CompLock catalog', () => {
   it('loads offline provenance and refreshes on demand without changing installation state', async () => {
     await mountAt();
     await tab('CompLock');
-    expect(screen.getByText(/Offline · Cached revision 17/)).toBeTruthy();
-    expect(screen.getByText('CompLock by HoppCX and jcStani')).toBeTruthy();
+    expect(screen.getByText(/Offline · Last checked/).title).toBe('Revision 17');
+    expect(screen.getByRole('heading', { name: 'CompLock' })).toBeTruthy();
+    expect(screen.getByText('By HoppCX and jcStani')).toBeTruthy();
     expect(row('particles').getByText(/BreadRollius/)).toBeTruthy();
     expect(row('cloth').getByText(/Disables cloth movement/)).toBeTruthy();
     expect(screen.getByRole('link', { name: 'deadlockconfig.com' }).getAttribute('href')).toMatch(/^https:\/\/deadlockconfig.com/);
     api.getComplockCatalog.mockResolvedValue({ ...catalog, offline: false, revision: 18 });
-    await click('Refresh catalog');
+    await click('Refresh');
     expect(api.getComplockCatalog).toHaveBeenLastCalledWith(true);
-    expect(screen.getByText(/Revision 18 · Checked/)).toBeTruthy();
+    expect(screen.getByText(/^Checked /).title).toBe('Revision 18');
+    expect(screen.queryByText(/Revision 18/)).toBeNull();
     expect(api.previewComplockInstall).not.toHaveBeenCalled();
   });
 
@@ -93,6 +104,7 @@ describe('CompLock catalog', () => {
     await click(element('[data-preset="complock"]'));
     const fov = screen.getByRole<HTMLSelectElement>('combobox', { name: 'Field of view' });
     expect(fov.value).toBe('0');
+    expect(fov.selectedOptions[0].textContent).toBe('Default FOV');
     expect(button('Inspect CompLock engine config').getAttribute('aria-expanded')).toBe('true');
     fireEvent.change(fov, { target: { value: '2.35' } });
     expect(fov.value).toBe('2.35');
@@ -136,7 +148,7 @@ describe('CompLock catalog', () => {
     const variant = row('particles').getByRole<HTMLSelectElement>('combobox');
     expect(variant.value).toBe('reduced');
     expect(variant.disabled).toBe(true);
-    expect(row('particles').getByText('Pinned')).toBeTruthy();
+    expect(row('particles').getByText('Version locked')).toBeTruthy();
     expect(row('particles').queryByText('Update available')).toBeNull();
     expect(document.querySelector('[data-attention="module-updates"]')).toBeNull();
   });
@@ -292,7 +304,7 @@ describe('CompLock review and ownership', () => {
     expect(api.adoptComplockInstall).toHaveBeenCalledOnce();
     if (conflict === 'component blocker') expect(api.cancelComplockPlan).toHaveBeenCalledWith('external');
     expect(api.commitComplockPlan).not.toHaveBeenCalled();
-    expect(screen.getByText('Adopt')).toBeTruthy();
+    expect(screen.getByText('Manage in Grimoire')).toBeTruthy();
     await click('Cancel');
     expect(element('[data-performance-pending]')).toBeTruthy();
     expect(row('particles').getByRole<HTMLInputElement>('checkbox').checked).toBe(true);
@@ -329,7 +341,7 @@ describe('CompLock review and ownership', () => {
   });
 
   it('requires explicit consent to each untrusted fingerprint, shows AST differences and omits already trusted files', async () => {
-    const changed = { ...safety, componentId: 'particles', unchangedProfile: false,
+    const changed = { ...safety, signed: false, componentId: 'particles', unchangedProfile: false,
       report: { ...safety.report, fingerprint: 'd'.repeat(64) },
       added: [{ entry: 'added.js_c', reason: 'browser' as const }],
       removed: [{ entry: 'removed.js_c', reason: 'local-file' as const }],
@@ -344,21 +356,60 @@ describe('CompLock review and ownership', () => {
     const dialog = within(screen.getByRole('dialog'));
     expect(dialog.getByText('Compatibility')).toBeTruthy();
     expect(dialog.getByText('Engine changes')).toBeTruthy();
+    expect(dialog.getByText('HUD++ runs UI scripts inside Deadlock (verified CompLock release).')).toBeTruthy();
+    expect(dialog.getByText('Particle Pruning runs UI scripts inside Deadlock (local copy).')).toBeTruthy();
+    expect(dialog.getByText('Confirm script approval above to apply.')).toBeTruthy();
+    expect(dialog.queryByText(safety.publishedArtifactSha256)).toBeNull();
+    expect(dialog.queryByText('Panorama script details')).toBeNull();
+    const details = dialog.getAllByRole('button', { name: 'File hashes and script details' });
+    expect(details.every(button => button.getAttribute('aria-expanded') === 'false')).toBe(true);
+    expect(dialog.getAllByRole('checkbox')[1].compareDocumentPosition(details[1]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    await click(details[1]);
     expect(dialog.getByText(safety.publishedArtifactSha256)).toBeTruthy();
     expect(dialog.getByText(safety.installedByteSha256)).toBeTruthy();
+    expect(dialog.getByText(changed.report.fingerprint)).toBeTruthy();
     expect(dialog.getByText('Panorama script details')).toBeTruthy();
     expect(dialog.getByText('panorama/scripts/hud.js_c')).toBeTruthy();
     expect(dialog.getByText('added.js_c')).toBeTruthy();
     expect(dialog.getByText('removed.js_c')).toBeTruthy();
     expect(dialog.getAllByRole('checkbox')).toHaveLength(2);
     expect(reviewApply().disabled).toBe(true);
-    await click(dialog.getByRole('checkbox', { name: /script checks are unchanged/ }));
+    await click(dialog.getByRole('checkbox', { name: 'Allow HUD++ scripts to run' }));
     expect(reviewApply().disabled).toBe(true);
-    await click(dialog.getByRole('checkbox', { name: /allow its scripts to run/ }));
+    await click(dialog.getByRole('checkbox', { name: 'Allow Particle Pruning scripts to run' }));
+    expect(dialog.queryByText('Confirm script approval above to apply.')).toBeNull();
     await click(reviewApply());
     expect(api.commitComplockPlan).toHaveBeenCalledWith('reviewed-pack', [safety.report.fingerprint, changed.report.fingerprint]);
     expect(api.cancelComplockPlan).not.toHaveBeenCalled();
     expect(api.recheck).toHaveBeenCalledOnce();
+  });
+
+  it.each(['blocked', 'incomplete'] as const)('opens details for a %s script report without an approval shortcut', async verdict => {
+    api.importComplockPackZip.mockResolvedValue(batch({ safety: [{ ...safety, report: { ...safety.report, verdict } }] }));
+    await mountAt(route);
+    await importPack();
+    const dialog = within(screen.getByRole('dialog'));
+    expect(dialog.getByRole('button', { name: 'File hashes and script details' }).getAttribute('aria-expanded')).toBe('true');
+    expect(dialog.getByText(safety.report.fingerprint)).toBeTruthy();
+    expect(dialog.queryByRole('checkbox')).toBeNull();
+    expect(dialog.queryByText('Confirm script approval above to apply.')).toBeNull();
+    expect(reviewApply().disabled).toBe(true);
+  });
+
+  it('summarizes clean compatibility and keeps the full engine breakdown behind Changes', async () => {
+    api.importComplockPackZip.mockResolvedValue(batch({
+      compatibility: [{ componentId: 'particles', kind: 'none', paths: [] }, { componentId: 'hud', kind: 'identical', paths: [] }],
+      performance: plan({ counts: { ...plan().counts, sectionOps: 0 }, effectiveSectionOps: [] }),
+    }));
+    await mountAt(route);
+    await importPack();
+    const dialog = within(screen.getByRole('dialog'));
+    expect(dialog.getByText('No mod conflicts found.')).toBeTruthy();
+    expect(dialog.queryByText('Compatibility')).toBeNull();
+    expect(dialog.getByText('1 game setting')).toBeTruthy();
+    expect(dialog.queryByText(/0 video settings/)).toBeNull();
+    await click(/^Changes/);
+    expect(dialog.getByText('1 engine variable · 0 section edits · 0 video settings')).toBeTruthy();
   });
 
   it.each([
@@ -381,11 +432,13 @@ describe('CompLock review and ownership', () => {
     }));
     api.adoptComplockInstall.mockResolvedValue(batch({ changes: [{ componentId: 'particles', action: 'adopt' }] }));
     await mountAt(route);
-    expect(screen.getByText(external ? /The CompLock app manages/ : 'Found existing CompLock files in Deadlock.')).toBeTruthy();
+    expect(screen.getByText('Found CompLock files installed outside Grimoire. Manage them here to toggle or update them.')).toBeTruthy();
+    expect(row('particles').getByText('Installed outside Grimoire')).toBeTruthy();
+    expect(row('particles').queryByText('Already installed')).toBeNull();
     expect(row('particles').getByRole<HTMLInputElement>('checkbox').disabled).toBe(true);
-    await click('Adopt into Grimoire');
+    await click('Manage in Grimoire');
     expect(api.adoptComplockInstall).toHaveBeenCalledOnce();
-    expect(screen.getByText('Adopt')).toBeTruthy();
+    expect(within(screen.getByRole('dialog')).getByText('Manage in Grimoire')).toBeTruthy();
     expect(api.commitComplockPlan).not.toHaveBeenCalled();
     await click(reviewApply());
     expect(api.commitComplockPlan).toHaveBeenCalledWith('reviewed-pack', []);

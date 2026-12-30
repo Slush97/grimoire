@@ -1,7 +1,7 @@
 import { useEffect, useId, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router-dom';
-import { ChevronDown } from 'lucide-react';
+import { ChevronDown, RefreshCw } from 'lucide-react';
 import { pinComplockRevision, previewComplockInstall, setComplockEnabled } from '../../lib/api';
 import type { Mod } from '../../types/mod';
 import { getInstallationScope } from '../../lib/appSettings';
@@ -9,7 +9,7 @@ import { useAppStore } from '../../stores/appStore';
 import { componentUpdate, useComplockStore } from '../../stores/complockStore';
 import { showToast } from '../../stores/toastStore';
 import { Button, Tag, Toggle } from '../common/ui';
-import { complockIssue } from '../performance/complockMessages';
+import { complockIssue, selectedVariantName } from '../performance/complockMessages';
 import { refreshAfterComplock, useComplockReview } from '../performance/useComplockReview';
 import { panel, quietFocus } from '../performance/performanceStyles';
 
@@ -22,6 +22,8 @@ export default function ComplockCollection({ mods, onUpdates, searching }: {
   const [changing, setChanging] = useState(false);
   const regionId = useId();
   const updates = useComplockStore(s => s.updates);
+  const catalog = useComplockStore(s => s.catalog);
+  const setup = useComplockStore(s => s.setup);
   const scope = useAppStore(state => getInstallationScope(state.settings));
   const refreshSetup = useComplockStore(s => s.refreshSetup);
   useEffect(() => { void refreshSetup(); }, [scope, refreshSetup]);
@@ -66,7 +68,9 @@ export default function ComplockCollection({ mods, onUpdates, searching }: {
           {paused > 0 && <Tag tone="warning">{t('performance.collection.paused', { count: paused })}</Tag>}
           {updateCount > 0 && <Tag tone="update">{t('performance.install.available', { count: updateCount })}</Tag>}
         </button>
-        <Button size="sm" variant="ghost" disabled={busy} onClick={onUpdates}>{t('performance.collection.updates')}</Button>
+        <Button size="sm" data-complock-check-updates="" variant="secondary" icon={RefreshCw} disabled={busy} onClick={onUpdates}>
+          {t('performance.patch.check')}
+        </Button>
         <Button size="sm" variant="secondary" onClick={() => navigate('/settings/performance?tab=complock')}>
           {t('performance.collection.manage')}
         </Button>
@@ -76,20 +80,18 @@ export default function ComplockCollection({ mods, onUpdates, searching }: {
           const meta = mod.complock!;
           const stopped = meta.pauseState === 'paused-patch';
           const available = componentUpdate(meta, updates)?.state === 'available';
+          const variant = meta.customVariant ? t('performance.module.customVariant') : meta.variantId !== 'default' &&
+            selectedVariantName(t, meta.componentId, meta.variantId, catalog, setup);
           return (
             <li key={mod.id} data-installed-component={meta.componentId} className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
-              <div className="min-w-0 flex-1 basis-48 space-y-1">
+              <div className="min-w-0 flex-1 basis-48 space-y-1" title={t('performance.collection.revision', { value: meta.catalogRevision })}>
                 <p className="flex flex-wrap items-center gap-2">
                   <span className="font-mod-title">{mod.name}</span>
                   {available && <Tag tone="update">{t('performance.module.update')}</Tag>}
                   {stopped && <Tag tone="warning">{t('performance.module.paused')}</Tag>}
                   {meta.pinnedRevision && <span className="text-xs text-text-secondary">{t('performance.module.pinned')}</span>}
                 </p>
-                <p className="text-xs text-text-secondary tabular-nums">
-                  {t('performance.collection.revision', {
-                    value: meta.catalogRevision, variant: meta.customVariant ? t('performance.module.customVariant') : meta.variantId,
-                  })}
-                </p>
+                {variant && <p className="text-xs text-text-secondary">{variant}</p>}
               </div>
               {stopped && <Button variant="ghost" size="sm" disabled={busy || !!meta.pinnedRevision}
                 onClick={() => void review.updates([meta.componentId], true)}>{t('performance.patch.restore')}</Button>}

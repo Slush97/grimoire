@@ -9,9 +9,10 @@ import { useAppStore } from '../../stores/appStore';
 import { useComplockStore } from '../../stores/complockStore';
 import { useGameinfoStore } from '../../stores/gameinfoStore';
 import { useModUpdatesStore } from '../../stores/modUpdatesStore';
+import { useToastStore } from '../../stores/toastStore';
 import GameinfoBanner from '../GameinfoBanner';
 import { batch, installed, safety, setup, update } from '../performance/performanceFixtures';
-import { button, click, element, mockPerformance, mountAt } from '../performance/performanceTestUtils';
+import { button, click, deferred, element, mockPerformance, mountAt } from '../performance/performanceTestUtils';
 import ComplockCollection from './ComplockCollection';
 import { collectComplockEntries } from './complockEntries';
 import ModUpdatesModal from './ModUpdatesModal';
@@ -70,20 +71,87 @@ describe('GameinfoBanner patch recovery', () => {
     expect(api.commitComplockPlan).toHaveBeenCalledWith('reviewed-pack', [safety.report.fingerprint]);
   });
 
-  it('counts only paused modules, checks updates and opens the CompLock pane', async () => {
+  it('names the paused module, checks for a compatible release and gives a clear fallback without a second action', async () => {
     useAppStore.setState({ mods: [skin, particles, paused] });
     useGameinfoStore.setState({ gameinfo });
     await mountAt('/', <><GameinfoBanner /><Location /></>);
-    expect(screen.getByText(/1 CompLock module is paused. Other active mods: 2/)).toBeTruthy();
-    await click('Check CompLock updates');
-    expect(api.checkComplockUpdates).toHaveBeenCalledWith(true);
+    expect(screen.getByText('Deadlock updated, so Grimoire paused HUD++ to avoid crashes. 2 other mods are still active.')).toBeTruthy();
+    const actions = within(element('[data-patch-actions]'));
+    expect(actions.getAllByRole('button').map(b => b.textContent)).toEqual(['Update & restore', 'Play without HUD++', 'Enable anyway']);
+    expect(screen.queryByText('Review in Performance')).toBeNull();
+    expect(api.checkComplockUpdates).not.toHaveBeenCalled();
+    api.checkComplockUpdates.mockResolvedValue([update, { ...update, componentId: 'hud', variantId: 'stock', state: 'incompatible' }]);
+    await click('Update & restore');
+    expect(api.checkComplockUpdates).toHaveBeenCalledExactlyOnceWith(true);
+    expect(api.previewComplockUpdates).not.toHaveBeenCalled();
     expect(api.commitComplockPlan).not.toHaveBeenCalled();
-    await click('Review in Performance');
-    expect(screen.getByText('/settings/performance?tab=complock')).toBeTruthy();
-    expect(document.querySelector('[data-post-patch]')).toBeNull();
+    expect(useToastStore.getState().toasts.map(t => t.message)).toEqual([
+      'No updated HUD++ release yet. Play without it or try again later.',
+    ]);
+  });
+
+  it('names a group, omits the zero-active count and handles a now-unavailable preview', async () => {
+    useGameinfoStore.setState({ gameinfo: { ...gameinfo, patchGuard: {
+      ...gameinfo.patchGuard!, findings: gameinfo.patchGuard!.findings.map(m => ({ ...m, paused: true })),
+    } } });
+    api.checkComplockUpdates.mockResolvedValue([update]);
+    api.previewComplockUpdates.mockResolvedValue(null);
+    await mountAt('/', <GameinfoBanner />);
+    expect(screen.getByText('Deadlock updated, so Grimoire paused 2 CompLock modules to avoid crashes.')).toBeTruthy();
+    expect(button('Play without paused modules')).toBeTruthy();
+    await click('Update & restore');
+    expect(api.previewComplockUpdates).toHaveBeenCalledExactlyOnceWith(['hud', 'particles'], true);
+    expect(useToastStore.getState().toasts.at(-1)?.message).toMatch(/Play without them or try again later/);
+    expect(api.commitComplockPlan).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['pinned', 'Unlock the version before changing this module.'],
+    ['modified', 'A local or custom file would be overwritten. Keep it or remove it first.'],
+  ] as const)('explains why a %s file cannot be restored', async (state, message) => {
+    useGameinfoStore.setState({ gameinfo });
+    api.checkComplockUpdates.mockResolvedValue([{ ...update, componentId: 'hud', variantId: 'stock', state }]);
+    await mountAt('/', <GameinfoBanner />);
+    await click('Update & restore');
+    expect(useToastStore.getState().toasts.at(-1)?.message).toBe(message);
+    expect(api.previewComplockUpdates).not.toHaveBeenCalled();
+    expect(api.commitComplockPlan).not.toHaveBeenCalled();
+  });
+
+  it('reviews a revalidated release even if the published files have not changed', async () => {
+    useGameinfoStore.setState({ gameinfo });
+    api.checkComplockUpdates.mockResolvedValue([{
+      ...update, componentId: 'hud', variantId: 'stock', state: 'current', artifactChanged: false,
+    }]);
+    api.previewComplockUpdates.mockResolvedValue(batch({ safety: [safety] }));
+    await mountAt('/', <GameinfoBanner />);
+    await click('Update & restore');
+    expect(api.previewComplockUpdates).toHaveBeenCalledExactlyOnceWith(['hud'], true);
+    expect(button('Apply reviewed update').disabled).toBe(true);
+    expect(api.commitComplockPlan).not.toHaveBeenCalled();
+    await click(screen.getByLabelText('Allow HUD++ scripts to run'));
+    await click('Apply reviewed update');
+    expect(api.commitComplockPlan).toHaveBeenCalledExactlyOnceWith('reviewed-pack', [safety.report.fingerprint]);
+  });
+
+  it('does not preview or restore for a different installation after a slow release check', async () => {
+    const result = deferred<(typeof update)[]>();
+    api.checkComplockUpdates.mockReturnValueOnce(result.promise);
+    useGameinfoStore.setState({ gameinfo });
+    await mountAt('/', <GameinfoBanner />);
+    await click('Update & restore');
+    expect(button('Enable anyway').disabled).toBe(true);
+    await act(async () => useAppStore.setState(s => ({
+      settings: { ...s.settings!, devMode: true, devDeadlockPath: '/fixture/new' },
+    })));
+    await act(async () => result.resolve([{ ...update, componentId: 'hud', variantId: 'stock' }]));
+    expect(api.previewComplockUpdates).not.toHaveBeenCalled();
+    expect(api.commitComplockPlan).not.toHaveBeenCalled();
+    expect(useToastStore.getState().toasts).toHaveLength(0);
   });
 
   it('combines gameinfo and performance recovery with a separately reviewed update and restore', async () => {
+    api.checkComplockUpdates.mockResolvedValue([{ ...update, componentId: 'hud', variantId: 'stock' }]);
     const fix = vi.fn(async () => ({ perfRestored: true, perfError: null }));
     useGameinfoStore.setState({ fix, perfWiped: true, gameinfo: { ...gameinfo, configured: false, reason: 'mods-not-loaded' } });
     await mountAt('/', <GameinfoBanner />);
@@ -93,6 +161,7 @@ describe('GameinfoBanner patch recovery', () => {
     expect(fix).toHaveBeenCalledOnce();
     expect(api.recheck).toHaveBeenCalledOnce();
     await click('Update & restore');
+    expect(api.checkComplockUpdates).toHaveBeenCalledExactlyOnceWith(true);
     expect(api.previewComplockUpdates).toHaveBeenCalledWith(['hud'], true);
     expect(api.commitComplockPlan).not.toHaveBeenCalled();
     await click('Apply reviewed update');
@@ -135,25 +204,39 @@ describe('Installed CompLock collection', () => {
     await click(element('[data-complock-collection] [aria-expanded]'));
     expect(element('[data-installed-component="particles"]').textContent).toContain('Particle Pruning');
     expect(screen.getByText('Paused after game patch')).toBeTruthy();
-    expect(screen.getByText('Pinned')).toBeTruthy();
+    expect(screen.getByText('Version locked')).toBeTruthy();
     expect(screen.getByText('Update available')).toBeTruthy();
     await click(within(element('[data-installed-component="particles"]')).getByRole('switch'));
     expect(api.setComplockEnabled).toHaveBeenCalledWith('particles', false);
-    await click('Pin revision for Particle Pruning');
+    await click('Lock version for Particle Pruning');
     expect(api.pinComplockRevision).toHaveBeenCalledWith('particles', true);
-    await click('Unpin revision for No Cloth');
+    await click('Unlock version for No Cloth');
     expect(api.pinComplockRevision).toHaveBeenCalledWith('cloth', false);
-    await click('CompLock updates');
+    await click('Check updates');
     expect(onUpdates).toHaveBeenCalledOnce();
     await click('Open Performance');
     expect(screen.getByText('/settings/performance?tab=complock')).toBeTruthy();
+  });
+
+  it('uses cached variant titles and moves revisions into tooltips without fetching the catalog', async () => {
+    const hud = installed({ componentId: 'hud', variantId: 'cumulative', variantTitle: 'Cumulative damage' });
+    const usual = installed({ componentId: 'soundcap', variantId: 'default' });
+    api.getComplockSetup.mockResolvedValue(setup({ installed: [hud, usual] }));
+    await mountAt('/', <ComplockCollection searching onUpdates={vi.fn()} mods={[
+      mod('hud', 'HUD++', { complock: hud }), mod('soundcap', 'Sound cap', { complock: usual }),
+    ]} />);
+    expect(screen.getByText('Cumulative damage')).toBeTruthy();
+    expect(screen.queryByText('default')).toBeNull();
+    expect(screen.queryByText(/Revision 16/)).toBeNull();
+    expect(screen.getAllByTitle('Revision 16')).toHaveLength(2);
+    expect(api.getComplockCatalog).not.toHaveBeenCalled();
   });
 
   it('uses the exact mod ID for a custom variant and keeps it out of revision pinning', async () => {
     const toggleMod = vi.fn();
     useAppStore.setState({ toggleMod });
     await mountAt('/', <ComplockCollection mods={[custom]} searching onUpdates={vi.fn()} />);
-    expect(screen.queryByText('Pin revision')).toBeNull();
+    expect(screen.queryByText('Lock version')).toBeNull();
     await click(screen.getByRole('switch'));
     expect(toggleMod).toHaveBeenCalledWith('custom');
     expect(api.setComplockEnabled).not.toHaveBeenCalled();
@@ -172,9 +255,10 @@ describe('ModUpdatesModal with CompLock', () => {
     api.checkComplockUpdates.mockResolvedValue([update]);
     api.previewComplockUpdates.mockResolvedValue(batch({ safety: [safety] }));
     const props = await openUpdates([skin, particles, pinned, custom]);
-    expect(screen.getByText('Pinned')).toBeTruthy();
+    expect(screen.getByText('Version locked')).toBeTruthy();
     expect(screen.getByText('Custom file')).toBeTruthy();
-    expect(element('[data-complock-update="particles"]').textContent).toContain('reduced · Revision 16');
+    expect(element('[data-complock-update="particles"]').textContent).not.toContain('Revision 16');
+    expect(screen.getByTitle('Revision 16 · New revision 17')).toBeTruthy();
     await click('Update GameBanana mods');
     expect(props.onUpdate).toHaveBeenCalledWith(['skin']);
     await click('Review update for Particle Pruning');

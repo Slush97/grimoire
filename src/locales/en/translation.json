@@ -3985,17 +3985,17 @@
       "spectator": "Disabling delta frames can increase spectator processing costs.",
       "physics": "This change can break animation or physics.",
       "lighting": "Keeps the map lighting visible on this game version.",
-      "threading": "The engine chooses how to divide work across your CPU.",
-      "simulation": "This limit can slow the simulation or increase collision work.",
-      "timing": "This change affects frame or input timing.",
-      "unreviewed": "This upstream change needs review before Grimoire can apply it.",
-      "slowCpu": "This setting is intended for slower processors.",
-      "textureBudget": "This reduces texture detail or the memory available for textures.",
-      "unknownMemory": "Grimoire could not verify the graphics memory available to Deadlock.",
-      "vendor": "This setting is for a different graphics vendor.",
-      "platform": "This setting is for a different operating system.",
-      "renderer": "This setting is for a different graphics API.",
-      "vulkanBlur": "Disabling this blur can break the pause menu on NVIDIA with Vulkan.",
+      "threading": "Changes CPU thread scheduling",
+      "simulation": "Can slow down physics or make collisions harder to process",
+      "timing": "Changes frame or input timing",
+      "unreviewed": "Grimoire needs to review this setting first",
+      "slowCpu": "Designed for slower CPUs",
+      "textureBudget": "Reduces texture detail or memory for textures",
+      "unknownMemory": "Grimoire couldn’t check how much video memory is available",
+      "vendor": "Made for a different graphics card brand",
+      "platform": "Made for a different operating system",
+      "renderer": "Made for a different graphics API",
+      "vulkanBlur": "Can break the pause menu on NVIDIA graphics cards with Vulkan",
       "display": "Your monitor, display mode, frame cap and latency settings stay under your control."
     },
     "video": {
@@ -4062,13 +4062,13 @@
       "sections": "Performance sections",
       "setup": "Setup",
       "complock": "CompLock",
-      "history": "History",
+      "history": "Recovery",
       "start": "Starting point",
       "guided": "Guided",
       "community": "Community",
       "custom": "Custom",
       "active": "{{name}} · Active",
-      "off": "Off (staged: {{name}})",
+      "off": "Performance off",
       "modules_one": "{{count}} CompLock module active",
       "modules_other": "{{count}} CompLock modules active",
       "vram": "{{value}} GB",
@@ -4111,7 +4111,9 @@
       "complockCredit": "HoppCX · CompLock",
       "complockBlurb": "Choose your engine settings and field of view.",
       "openComplock": "Open in CompLock",
-      "undone": "Undid the last change."
+      "undone": "Undid the last change.",
+      "customSettings": "Custom settings",
+      "editing": "Editing: {{name}}"
     },
     "goals": {
       "smoother": {
@@ -4136,7 +4138,8 @@
       "particles": "Reduce glows, smoke and sparks. Keep the original bullet tracers.",
       "ragdolls": "Remove death animations driven by ragdoll physics.",
       "selected": "Selected",
-      "active": "Active"
+      "active": "Active",
+      "start": "Turn on {{goal}}"
     },
     "layers": {
       "cpu-engine": "CPU & engine",
@@ -4151,7 +4154,9 @@
       "applied": "{{count}} applied",
       "skipped": "{{count}} skipped for your PC",
       "omitted": "{{count}} omitted",
-      "unchanged": "No changes"
+      "unchanged": "No changes",
+      "settings_one": "{{count}} setting",
+      "settings_other": "{{count}} settings"
     },
     "shield": {
       "title": "PC tuning filter",
@@ -4166,7 +4171,8 @@
       "other_other": "{{count}} settings for other OS/API ignored",
       "unchanged_one": "{{count}} other setting left unchanged",
       "unchanged_other": "{{count}} other settings left unchanged",
-      "scope": "Display settings stay as they are unless you choose to change them."
+      "scope": "Display settings stay as they are unless you choose to change them.",
+      "pending": "Auto-tuned ({{count}} skipped for your PC)"
     },
     "plan": {
       "title": "Review performance changes",
@@ -4194,7 +4200,11 @@
       "winner": "{{source}} wins with {{value}}.",
       "overridden": "Overrides {{source}} ({{value}}).",
       "risky": "New or changed settings skipped for your PC",
-      "applyExact": "Apply exact config"
+      "applyExact": "Apply exact config",
+      "applyExactShort": "Apply exact",
+      "applyTuned": "Apply auto-tuned",
+      "settings_one": "{{count}} game setting",
+      "settings_other": "{{count}} game settings"
     },
     "warning": {
       "resetOverrides": "This will discard the hand edits saved for this preset.",
@@ -4219,7 +4229,6 @@
       "checking": "Checking your setup…",
       "clear": "No problems found in the settings Grimoire checked.",
       "component": "CompLock module: {{id}}",
-      "warning": "Check",
       "mods": "Installed mods",
       "launchOptions": "Steam launch options",
       "review-frame-cap": "Review frame limits",
@@ -4233,7 +4242,9 @@
       "lightFix": "Sinner's Light Fix",
       "review-setting": "Review setting",
       "review-companion": "Find the light fix",
-      "inspect-overlap": "Inspect overlap"
+      "inspect-overlap": "Inspect overlap",
+      "video": "In-game video settings",
+      "gameinfo": "Game settings"
     },
     "share": {
       "title": "Share setup or import a code",
@@ -4241,7 +4252,7 @@
       "input": "Paste a setup code",
       "placeholder": "GRIM-PERF-1:",
       "preview": "Preview import",
-      "load": "Load into draft",
+      "load": "Load setup",
       "copy": "Copy setup code",
       "copied": "Copied",
       "copyFailed": "Could not copy the code. Check clipboard access and try again.",
@@ -4261,7 +4272,7 @@
       "pins": "Your local pins take precedence.",
       "huds": "Existing HUD: {{names}}",
       "hardware": "Settings that differ on this hardware",
-      "localReview": "Only available choices go into your draft. Apply when you’re ready.",
+      "localReview": "Load the available choices, then apply when you’re ready.",
       "nothing": "Nothing available to add. Refresh the CompLock catalog if a module is missing.",
       "state": {
         "already-installed": "Already installed",
@@ -4274,27 +4285,27 @@
         "external": "Externally managed",
         "modified": "Keep local changes",
         "paused": "Paused",
-        "pinned": "Keep pinned revision"
+        "pinned": "Keep locked version"
       }
     },
     "catalog": {
       "site": "deadlockconfig.com",
-      "credits": "CompLock by {{names}}",
+      "credits": "By {{names}}",
       "search": "Performance mods, HUD++, Particle Pruning, HP bars, hitsounds, pack import and conflicts.",
-      "offline": "Offline · Cached revision {{revision}} · Last checked {{date}}",
-      "checked": "Revision {{revision}} · Checked {{date}}",
-      "refresh": "Refresh catalog",
-      "import": "Import pack (.zip / mods.txt)",
-      "adopt": "Adopt into Grimoire",
-      "external": "The CompLock app manages these files. Adopt them to manage them in Grimoire.",
+      "offline": "Offline · Last checked {{date}}",
+      "checked": "Checked {{date}}",
+      "refresh": "Refresh",
+      "import": "Import pack",
+      "adopt": "Manage in Grimoire",
       "modified": "Some local files differ from the publisher’s version. Grimoire will leave them alone.",
       "loading": "Loading the signed catalog…",
       "failed": "Could not refresh the signed catalog. Check your connection and try again.",
       "setupFailed": "Could not read the installed modules. Check your Deadlock folder.",
-      "help": "Select a module to inspect it. Use the checkbox to stage a change.",
+      "help": "Click a module to preview it. Check boxes to pick modules, then click Apply.",
       "builder": "Open saved pack",
       "modules": "CompLock modules",
-      "files": "Found existing CompLock files in Deadlock."
+      "files": "Found CompLock files installed outside Grimoire. Manage them here to toggle or update them.",
+      "formats": "Import a .zip file or mods.txt"
     },
     "component": {
       "hud": "HUD++",
@@ -4317,13 +4328,13 @@
       "installed": "Already installed",
       "disabled": "Disabled",
       "active": "Active",
-      "pinned": "Pinned",
+      "pinned": "Version locked",
       "paused": "Paused after game patch",
       "customVariant": "Custom variant",
       "update": "Update available",
       "variant": "{{name}} variant",
       "fov": "Field of view",
-      "stock": "Stock field of view",
+      "stock": "Default FOV",
       "fovValue": "FOV · {{value}}",
       "overlap": "Overlap",
       "inspectOverlap": "Review installed overlaps",
@@ -4338,11 +4349,14 @@
       "custom": "Builder installs need confirmation and start disabled. Automatic updates leave custom variants alone.",
       "customStatus": "{{name}} · {{status}}",
       "highMemory": "Limited memory benefit with {{count}} GB VRAM",
-      "cpu": "Targets CPU load",
-      "gpu": "Targets graphics load",
-      "adaptive": "Checked against your hardware",
+      "cpu": "Helps CPU FPS",
+      "gpu": "Helps GPU FPS",
+      "adaptive": "Auto-tuned for your PC",
       "preference": "Personal preference",
-      "configFile": "gameinfo.gi"
+      "configFile": "gameinfo.gi",
+      "external": "Installed outside Grimoire",
+      "defaultTracers": "Default tracers and hit effects",
+      "cumulative": "Cumulative damage"
     },
     "effect": {
       "hud": "Replaces the in-game HUD and changes how damage numbers appear.",
@@ -4372,7 +4386,7 @@
     "fragility": {
       "resilient": "Low patch sensitivity",
       "moderate": "Moderate patch sensitivity",
-      "fragile": "High patch sensitivity"
+      "fragile": "May pause after game updates"
     },
     "benchmark": {
       "title": "CompLock benchmark · {{name}}",
@@ -4423,19 +4437,23 @@
       "added": "New findings",
       "removed": "Resolved findings",
       "none": "None",
-      "approve": "I trust this version of {{name}} and allow its scripts to run.",
-      "reapprove": "The script checks are unchanged. I trust this new version of {{name}}.",
+      "approve": "Allow {{name}} scripts to run",
       "cannotApprove": "Grimoire couldn’t verify this version. It can’t be installed.",
       "no-findings": "No findings",
       "requires-trust": "Approval needed",
       "blocked": "Blocked",
-      "incomplete": "Check incomplete"
+      "incomplete": "Check incomplete",
+      "verified": "{{name}} runs UI scripts inside Deadlock (verified CompLock release).",
+      "local": "{{name}} runs UI scripts inside Deadlock (local copy).",
+      "hint": "Confirm script approval above to apply.",
+      "details": "File hashes and script details",
+      "unchanged": "The script checks match the version you previously approved."
     },
     "install": {
       "title": "Review CompLock changes",
       "apply": "Apply",
       "applyUpdate": "Apply reviewed update",
-      "preserved": "Updates keep your variants and enabled states. Pinned revisions and custom files are skipped.",
+      "preserved": "Updates keep your variants and enabled states. Locked versions and custom files stay as they are.",
       "action": {
         "install": "Install",
         "enable": "Enable",
@@ -4443,7 +4461,7 @@
         "update": "Update",
         "already-installed": "Already installed",
         "keep-existing": "Keep existing HUD",
-        "adopt": "Adopt"
+        "adopt": "Manage in Grimoire"
       },
       "blockers": "Resolve before applying",
       "compatibility": "Compatibility",
@@ -4458,7 +4476,8 @@
       "available_one": "{{count}} CompLock update available",
       "available_other": "{{count}} CompLock updates available",
       "review": "Review update",
-      "updating": "Updating…"
+      "updating": "Updating…",
+      "clean": "No mod conflicts found."
     },
     "compatibility": {
       "none": "No competing files found.",
@@ -4477,7 +4496,7 @@
       "modified": "A local or custom file would be overwritten. Keep it or remove it first.",
       "notPaused": "The module is no longer paused.",
       "restore": "Choose Update & restore or Enable anyway for this paused module.",
-      "pinned": "Unpin the revision before changing this module.",
+      "pinned": "Unlock the version before changing this module.",
       "build": "The publisher hasn't validated this module for your game build.",
       "choose": "Choose which HUD to keep.",
       "locked": "Another tool or the Locker controls this HUD.",
@@ -4511,7 +4530,7 @@
         "warn-only": "Tell me what changed and keep modules enabled.",
         "strict": "Pause all affected modules and pause HUD++ on every new game build."
       },
-      "limits": "Patch Guard checks Grimoire launches. It can't intercept a direct Steam launch while Grimoire is closed.",
+      "limits": "Runs when launching via Grimoire. Direct Steam launches skip this check.",
       "run": "Run Patch Guard check",
       "result": "{{count}} findings · {{paused}} paused",
       "resource-changed": "Deadlock changed a resource this module uses.",
@@ -4520,22 +4539,18 @@
       "game-running": "Close Deadlock to run this check.",
       "steam-updating": "Wait for Steam to finish updating.",
       "vanilla-session": "Wait for the unmodded session to finish.",
-      "paused_one": "Patch Guard paused {{count}} module.",
-      "paused_other": "Patch Guard paused {{count}} modules.",
-      "banner_one": "After the patch, {{count}} CompLock module is paused. Other active mods: {{active}}.",
-      "banner_other": "After the patch, {{count}} CompLock modules are paused. Other active mods: {{active}}.",
-      "bannerPaused_one": "Patch Guard paused {{count}} CompLock module after a game update.",
-      "bannerPaused_other": "Patch Guard paused {{count}} CompLock modules after a game update.",
+      "paused_one": "Deadlock updated, so Grimoire paused {{name}} to avoid crashes.",
+      "paused_other": "Deadlock updated, so Grimoire paused {{count}} CompLock modules to avoid crashes.",
       "check": "Check updates",
-      "checkCatalog": "Check CompLock updates",
       "restore": "Update & restore",
-      "review": "View modules",
-      "performance": "Review in Performance",
-      "notReady": "No paused module is ready to restore. Check for a validated release or review pins.",
       "enable": "Enable anyway",
       "play_one": "Play without {{name}}",
       "play_other": "Play without paused modules",
-      "launchFailed": "Could not start Deadlock. Check Steam and try again."
+      "launchFailed": "Could not start Deadlock. Check Steam and try again.",
+      "active_one": "{{count}} other mod is still active.",
+      "active_other": "{{count}} other mods are still active.",
+      "notReady_one": "No updated {{name}} release yet. Play without it or try again later.",
+      "notReady_other": "No updated releases for the paused modules yet. Play without them or try again later."
     },
     "history": {
       "recovery": "Recovery",
@@ -4543,7 +4558,7 @@
       "working": "Restore last working setup",
       "rollback": "Roll back last CompLock change",
       "rolledBack": "Restored the previous CompLock files.",
-      "useRollback": "This change includes CompLock files. Use the CompLock rollback in History.",
+      "useRollback": "This change includes CompLock files. Use the CompLock rollback in Recovery.",
       "scope": "Restoring a preset keeps current mod files. A temporary launch keeps mods and their required settings.",
       "title": "Setup history",
       "empty": "Your approved changes will appear here.",
@@ -4565,12 +4580,12 @@
       "paused": "{{count}} paused",
       "updates": "CompLock updates",
       "manage": "Open Performance",
-      "revision": "{{variant}} · Revision {{value}}",
+      "revision": "Revision {{value}}",
       "newRevision": "New revision {{value}}",
-      "pin": "Pin revision",
-      "unpin": "Unpin",
-      "pinName": "Pin revision for {{name}}",
-      "unpinName": "Unpin revision for {{name}}",
+      "pin": "Lock version",
+      "unpin": "Unlock version",
+      "pinName": "Lock version for {{name}}",
+      "unpinName": "Unlock version for {{name}}",
       "restoreIntent": "Restore when compatible",
       "reviewName": "Review update for {{name}}",
       "reviewAll": "Review {{count}} updates",
@@ -4581,7 +4596,7 @@
     },
     "updateState": {
       "current": "Current",
-      "pinned": "Pinned",
+      "pinned": "Version locked",
       "custom": "Custom file",
       "modified": "Locally modified",
       "external": "Externally managed",

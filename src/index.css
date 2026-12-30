@@ -24,9 +24,9 @@
 /* Z-index scale. New surfaces pick from this ladder instead of inventing
    values (no more z-[9999]):
      z-30  page-level overlays inside the content area (Locker hero/global panels)
-     z-40  sticky chrome (sidebar) and movable popups
+     z-40  sticky chrome (sidebar), movable popups and toasts
      z-50  modals (Modal component) and full-screen dialogs
-     z-60  surfaces that stack above a modal: toasts, ModDetailsModal
+     z-60  surfaces that stack above a modal, including ModDetailsModal
      z-80  context menus and popovers (always top) */
 
 /* Grimoire wordmark. Bundled (SIL OFL) so the window never asks Google Fonts. */

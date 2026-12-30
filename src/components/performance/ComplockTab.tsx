@@ -64,33 +64,35 @@ export default function ComplockTab({ review, edits, setEdits, disabled, vram, f
     <div className="space-y-4" data-performance-view="complock">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="min-w-0 flex-1 basis-64">
-          <h3 className="font-medium text-text-primary">
+          <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+            <h3 className="text-base font-medium text-text-primary">{t('performance.hub.complock')}</h3>
+            {catalog && <span className="text-xs text-text-secondary tabular-nums"
+              title={t('performance.collection.revision', { value: catalog.revision })}>
+              {t(catalog.offline ? 'performance.catalog.offline' : 'performance.catalog.checked', {
+                date: new Date(catalog.checkedAt).toLocaleString(i18n.resolvedLanguage, { dateStyle: 'medium', timeStyle: 'short' }),
+              })}
+            </span>}
+          </div>
+          <p className="mt-1 flex flex-wrap items-baseline gap-x-3 gap-y-1 text-xs text-text-secondary">
+            {t('performance.catalog.credits', { names: new Intl.ListFormat(i18n.resolvedLanguage).format(authors) })}
             <a href="https://deadlockconfig.com/" target="_blank" rel="noreferrer noopener" className={link}>
               {t('performance.catalog.site')}
             </a>
-          </h3>
-          <p className="mt-1 text-xs text-text-secondary">{t('performance.catalog.credits', {
-            names: new Intl.ListFormat(i18n.resolvedLanguage).format(authors),
-          })}</p>
-          {catalog && <p className="mt-1 text-xs text-text-secondary tabular-nums">
-            {t(catalog.offline ? 'performance.catalog.offline' : 'performance.catalog.checked', {
-              date: new Date(catalog.checkedAt).toLocaleString(i18n.resolvedLanguage), revision: catalog.revision,
-            })}
-          </p>}
+          </p>
         </div>
         <div className="flex flex-wrap gap-2">
           <Button variant="ghost" size="sm" icon={RefreshCw} disabled={busy || loading} isLoading={loading}
             onClick={() => void loadCatalog(true)}>{t('performance.catalog.refresh')}</Button>
-          <Button variant="secondary" size="sm" disabled={busy || !!setup?.externallyManaged}
+          <Button variant="secondary" size="sm" title={t('performance.catalog.formats')} disabled={busy || !!setup?.externallyManaged}
             onClick={() => void review.prepare({ load: () => importComplockPackZip() })}>
             {t('performance.catalog.import')}
           </Button>
         </div>
       </div>
-      {canAdopt && <Attention name="adopt" actions={
+      {canAdopt && <Attention name="adopt" className="light:border-hl/20 light:bg-bg-tertiary" actions={
         <Button variant="secondary" size="sm" disabled={busy}
           onClick={() => void review.prepare({ load: adoptComplockInstall })}>{t('performance.catalog.adopt')}</Button>
-      }>{t(setup?.externallyManaged ? 'performance.catalog.external' : 'performance.catalog.files')}</Attention>}
+      }>{t('performance.catalog.files')}</Attention>}
       {unknown && <Attention name="modified" warning>{t('performance.catalog.modified')}</Attention>}
       {setup?.canRestoreHud && <Attention name="hud-backup" actions={
         <Button variant="secondary" size="sm" disabled={busy} onClick={() => void switchBack()}>{t('performance.hud.switchBack')}</Button>

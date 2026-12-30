@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { Play } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import {
   restoreLastWorkingPerformanceSetup, restorePerformanceHistoryEntry, rollbackComplockUpdate,
@@ -72,7 +73,7 @@ export default function PerformanceHistory({ entries, disabled, undo, onRun, onL
             onClick={() => onRun(restoreLastWorkingPerformanceSetup)}>{t('performance.history.working')}</Button>
           {setup?.canRollback && <Button variant="secondary" size="sm" disabled={locked}
             onClick={() => void rollback()}>{t('performance.history.rollback')}</Button>}
-          <Button variant="ghost" size="sm" onClick={onLaunch} disabled={locked}>{t('performance.hub.launch')}</Button>
+          <Button variant="secondary" size="sm" icon={Play} onClick={onLaunch} disabled={locked}>{t('performance.hub.launch')}</Button>
         </div>
         <p className="text-xs text-text-secondary">{t('performance.history.scope')}</p>
       </section>
@@ -118,10 +119,7 @@ export default function PerformanceHistory({ entries, disabled, undo, onRun, onL
                     {entry.version && <span className="text-xs text-text-secondary">{entry.version}</span>}
                     {entry.working && <span className="text-xs text-text-secondary">{t('performance.history.confirmed')}</span>}
                   </p>
-                  <p className="flex flex-wrap gap-3 text-xs text-text-secondary tabular-nums">
-                    <time dateTime={entry.createdAt}>{date}</time>
-                    {entry.revision && <code className="font-mono" title={entry.revision}>{entry.revision.slice(0, 12)}</code>}
-                  </p>
+                  <time className="block text-xs text-text-secondary tabular-nums" dateTime={entry.createdAt} title={entry.revision}>{date}</time>
                 </div>
                 {entry.approvedDigest && index > 0 && <Button size="sm" variant="ghost" disabled={locked}
                   aria-label={t('performance.history.restoreEntry', { name, date })}

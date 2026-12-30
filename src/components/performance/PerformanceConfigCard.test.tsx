@@ -6,7 +6,7 @@ import { useGameinfoStore } from '../../stores/gameinfoStore';
 import { useAppStore } from '../../stores/appStore';
 import { useToastStore } from '../../stores/toastStore';
 import type { GameinfoStatus, PerformancePlanPreview } from '../../types/electron';
-import { applied, entry, hardware, installed, NO_LATEST, NOT_APPLIED, plan, PRESETS, setup } from './performanceFixtures';
+import { applied, batch, entry, hardware, installed, NO_LATEST, NOT_APPLIED, plan, PRESETS, safety, setup, update } from './performanceFixtures';
 import { button, click, deferred, element, mockPerformance, mountAt, reviewApply, tab } from './performanceTestUtils';
 
 let api: ReturnType<typeof mockPerformance>;
@@ -26,7 +26,10 @@ describe('Performance Hub', () => {
       installed({ componentId: 'hud', detected: 'published' }),
     ] }));
     await mountAt();
-    expect(screen.getByText('Off (staged: Clean FPS)')).toBeTruthy();
+    expect(screen.getByText('Performance off')).toBeTruthy();
+    expect(button('Turn on Higher FPS')).toBeTruthy();
+    expect(button('Review')).toBeTruthy();
+    expect(screen.queryByText('Pending changes')).toBeNull();
     expect(screen.getByText('1 CompLock module active')).toBeTruthy();
     expect(element('[data-performance-hardware]').textContent)
       .toBe('Ryzen 7 7800X3D · RX 9070 XT · 16 GB · 360 Hz · DX11');
@@ -41,6 +44,49 @@ describe('Performance Hub', () => {
     expect(api.getPerformanceLatestInfo).not.toHaveBeenCalled();
     expect(api.getComplockCatalog).not.toHaveBeenCalled();
     expect(api.previewPerformancePlan).not.toHaveBeenCalled();
+  });
+
+  it('turns on the actual Higher FPS goal in one click and stays on Guided after the refresh', async () => {
+    await mountAt();
+    api.getPerformanceConfigStatus.mockResolvedValue(applied('grimoire-clean', '2.9', {
+      policy: { layers: { experimental: false } }, appliedOptIns: [],
+    }));
+    await click('Turn on Higher FPS');
+    expect(api.previewPerformancePlan).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      presetId: 'grimoire-clean', layers: { experimental: false }, optIns: [], safetyShield: true, allowDisplayOverrides: false,
+    }));
+    expect(api.commitPerformancePlan).toHaveBeenCalledExactlyOnceWith('reviewed-engine');
+    expect(element('[data-start]').dataset.start).toBe('guided');
+    expect(element('[data-goal="higher"]').textContent).toContain('Active');
+    expect(screen.queryByText('Selected')).toBeNull();
+    expect(screen.queryByText('Turn on Higher FPS')).toBeNull();
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('can review the first goal without staging or committing and still handles a blocked quick apply', async () => {
+    await mountAt();
+    await click(element('[data-guided-review]'));
+    expect(api.previewPerformancePlan).toHaveBeenCalledOnce();
+    expect(api.commitPerformancePlan).not.toHaveBeenCalled();
+    await click('Cancel');
+    expect(screen.queryByText('Pending changes')).toBeNull();
+    api.previewPerformancePlan.mockResolvedValueOnce(plan({ blockers: ['clothConflict'] }));
+    await click(element('[data-guided-apply]'));
+    expect(reviewApply().disabled).toBe(true);
+    expect(api.commitPerformancePlan).not.toHaveBeenCalled();
+  });
+
+  it('names the paused module and counts each affected module once on CompLock, leaving Recovery unbadged', async () => {
+    api.getComplockSetup.mockResolvedValue(setup({
+      installed: [installed(), installed({ componentId: 'hud', name: 'HUD++', pauseState: 'paused-patch', enabled: false })],
+      cachedUpdates: [update, { ...update, componentId: 'hud' }],
+    }));
+    await mountAt();
+    const message = element('[data-attention="patch"]');
+    expect(message.textContent).toContain('Deadlock updated, so Grimoire paused HUD++ to avoid crashes. 1 other mod is still active.');
+    expect(within(message).getAllByRole('button').map(b => b.textContent)).toEqual(['Update & restore', 'Play without HUD++', 'Enable anyway']);
+    expect(element('#performance-section-tab-complock').textContent).toBe('CompLock2');
+    expect(element('#performance-section-tab-history').textContent).toBe('Recovery');
   });
 
   it.each([
@@ -101,6 +147,8 @@ describe('Performance Hub', () => {
   it('applies the draft using a fresh preview and offers one Undo for that write', async () => {
     await mountAt();
     await click(element('[data-goal="higher"]'));
+    expect(element('[data-performance-pending]').textContent).not.toContain('layer off');
+    expect(screen.queryByText('Turn on Higher FPS')).toBeNull();
     expect(element('[data-performance-review]').textContent).toBe('Review');
     api.previewPerformancePlan.mockResolvedValueOnce(plan({ planId: 'fresh-apply' }));
     api.getPerformanceHistory.mockResolvedValue([entry({ id: 'apply-change' })]);
@@ -108,6 +156,7 @@ describe('Performance Hub', () => {
     expect(api.commitPerformancePlan).toHaveBeenCalledExactlyOnceWith('fresh-apply');
     expect(screen.queryByRole('dialog')).toBeNull();
     expect(screen.queryByText('Pending changes')).toBeNull();
+    expect(element('[data-start]').dataset.start).toBe('guided');
     expect(element('[data-performance-undo]').textContent).toBe('Undo');
     const toast = useToastStore.getState().toasts.at(-1);
     expect(toast).toMatchObject({ tone: 'success', actionLabel: 'Undo' });
@@ -165,6 +214,20 @@ describe('Performance Hub', () => {
     await click(master());
     expect(api.removePerformanceConfig).toHaveBeenCalledOnce();
     expect(api.recheck).toHaveBeenCalledOnce();
+  });
+
+  it('keeps the default goal in the summary when adding its optional module first', async () => {
+    await mountAt();
+    await click(screen.getByRole('checkbox'));
+    const pending = element('[data-performance-pending]');
+    expect(pending.textContent).toContain('Higher FPS · Clean FPS');
+    expect(pending.textContent).not.toContain('layer off');
+    expect(screen.queryByText('Turn on Higher FPS')).toBeNull();
+    await click('Review');
+    expect(api.previewComplockInstall).toHaveBeenCalledWith({
+      performance: expect.objectContaining({ presetId: 'grimoire-clean', optIns: [], layers: { experimental: false } }),
+      selections: [{ componentId: 'ragdolls' }],
+    });
   });
 
   it('keeps visual and display layers intact for smoother fights, with a separately selected CompLock recommendation', async () => {
@@ -260,6 +323,91 @@ describe('Performance Hub', () => {
 });
 
 describe('Community versions and Custom layers', () => {
+  it('applies the exact author config from the pending bar with a fresh verified plan in two clicks', async () => {
+    api = mockPerformance({ performanceConfigPresetId: 'grimoire-clean' });
+    api.getPerformanceConfigStatus.mockResolvedValue(applied('grimoire-clean', '2.9', { appliedOptIns: [] }));
+    api.previewPerformancePlan.mockResolvedValue(plan({ planId: 'sqooky-preview', presetId: 'sqooky-default' }));
+    api.previewExactPerformancePlan.mockResolvedValue(plan({ planId: 'sqooky-exact', presetId: 'sqooky-default', heldBack: [] }));
+    await mountAt();
+    await preset('sqooky-default');
+    const bar = within(element('[data-performance-pending]'));
+    expect(bar.getByText("Sqooky's Default · Auto-tuned (1 skipped for your PC)")).toBeTruthy();
+    expect(bar.getByRole('button', { name: 'Apply auto-tuned' })).toBeTruthy();
+    await click(bar.getByRole('button', { name: 'Apply exact' }));
+    expect(api.previewExactPerformancePlan).toHaveBeenCalledExactlyOnceWith('sqooky-preview');
+    expect(api.commitPerformancePlan).toHaveBeenCalledExactlyOnceWith('sqooky-exact');
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(element('[data-start]').dataset.start).toBe('community');
+    expect(api.saveSettings).toHaveBeenCalledWith(expect.objectContaining({ performanceConfigPresetId: 'sqooky-default' }));
+  });
+
+  it('keeps the draft and blocks the write when an exact preview expires', async () => {
+    await mountAt();
+    await tab('Community');
+    await preset('sqooky-default');
+    api.previewExactPerformancePlan.mockRejectedValueOnce(new Error('PERFORMANCE_STALE'));
+    await click(element('[data-performance-apply-exact]'));
+    expect(screen.getByRole('alert').textContent).toMatch(/selected version changed/);
+    expect(reviewApply().disabled).toBe(true);
+    expect(api.commitPerformancePlan).not.toHaveBeenCalled();
+    await click('Cancel');
+    expect(element('[data-performance-pending]').textContent).toContain("Sqooky's Default");
+    await click('Review');
+    expect(reviewApply().textContent).toBe('Apply auto-tuned');
+    expect(reviewApply().disabled).toBe(false);
+  });
+
+  it('checks scripts and commits only the combined token when applying exact with module changes', async () => {
+    api.previewComplockInstall.mockResolvedValue(batch({ safety: [safety], performance: plan({ heldBack: [] }) }));
+    await mountAt();
+    await tab('Community');
+    await preset('sqooky-default');
+    await tab('CompLock');
+    await click(screen.getByLabelText('Select HUD++'));
+    await click(element('[data-performance-apply-exact]'));
+    expect(api.previewComplockInstall).toHaveBeenCalledExactlyOnceWith({
+      selections: [{ componentId: 'hud', variantId: 'stock' }],
+      performance: expect.objectContaining({ presetId: 'sqooky-default', safetyShield: false, allowDisplayOverrides: false }),
+    });
+    expect(reviewApply().disabled).toBe(true);
+    expect(api.commitComplockPlan).not.toHaveBeenCalled();
+    await click(screen.getByLabelText('Allow HUD++ scripts to run'));
+    await click(reviewApply());
+    expect(api.commitComplockPlan).toHaveBeenCalledExactlyOnceWith('reviewed-pack', [safety.report.fingerprint]);
+    expect(api.commitPerformancePlan).not.toHaveBeenCalled();
+  });
+
+  it('keeps seven adjustable skips distinct from seven OS/API exclusions in all three views', async () => {
+    const base = plan().heldBack[0];
+    const actionable = Array.from({ length: 7 }, (_, i) => ({ ...base, id: 'ConVars/threads' + i, reason: 'threading' as const }));
+    const other = Array.from({ length: 7 }, (_, i) => ({
+      ...base, id: 'RenderSystem/Linux' + i, tier: 'hardware' as const, reason: 'platform' as const,
+    }));
+    api.previewPerformancePlan.mockResolvedValue(plan({ heldBack: [...other, ...actionable] }));
+    await mountAt();
+    await tab('Community');
+    await preset('sqooky-default');
+    expect(element('[data-performance-pending]').textContent).toContain("Sqooky's Default · Auto-tuned (7 skipped for your PC)");
+    await click('Auto-tuned · 7 skipped');
+    const filter = within(screen.getByRole('dialog'));
+    expect(filter.getByText('7 settings skipped for your PC')).toBeTruthy();
+    expect(filter.getAllByRole('checkbox')).toHaveLength(7);
+    expect(filter.getAllByText('Changes CPU thread scheduling')[0].nextElementSibling?.textContent).toBe('ConVars/threads0 = 0');
+    await click('Done');
+    await click('Review');
+    expect(reviewApply().textContent).toBe('Apply auto-tuned');
+    expect(button('Apply exact config')).toBeTruthy();
+    const disclosure = button(/^Skipped for your PC 7$/);
+    expect(disclosure.getAttribute('aria-expanded')).toBe('false');
+    const platform = element('[data-tuning-group="other"]') as HTMLDetailsElement;
+    expect(platform.open).toBe(false);
+    expect(platform.querySelector('summary')?.textContent).toBe('7 settings for other OS/API ignored');
+    expect(platform.querySelector('input')).toBeNull();
+    await click(disclosure);
+    expect(within(screen.getByRole('dialog')).getAllByRole('checkbox')).toHaveLength(7);
+    expect(screen.queryByText(/14 skipped/)).toBeNull();
+  });
+
   it('counts the staged, adjustable settings first and keeps other platforms out of exact config', async () => {
     const [engine, display] = plan().heldBack;
     const texture = { ...engine, id: 'ConVars/r_texture_stream_mip_bias', tier: 'hardware' as const, reason: 'textureBudget' as const };
@@ -313,9 +461,11 @@ describe('Community versions and Custom layers', () => {
     api.previewPerformancePlan.mockReturnValueOnce(slow.promise).mockResolvedValueOnce(plan({ heldBack: [] }));
     await preset('sqooky-default');
     expect(screen.getByRole<HTMLInputElement>('switch', { name: /Use exact author config/ }).disabled).toBe(true);
+    expect(document.querySelector('[data-performance-apply-exact]')).toBeNull();
     await preset('optilock-fps');
     await act(async () => slow.resolve(plan()));
     expect(element('#settings-performance-shield').textContent).toBe('Auto-tuned');
+    expect(document.querySelector('[data-performance-apply-exact]')).toBeNull();
   });
 
   it('keeps previous exceptions for another renderer in the closed platform group', async () => {
@@ -361,12 +511,16 @@ describe('Community versions and Custom layers', () => {
     } }));
     await mountAt();
     await tab('Custom');
+    expect(screen.getByRole('heading', { name: 'Custom settings' })).toBeTruthy();
+    expect(screen.getByText("Editing: Sqooky's Default")).toBeTruthy();
     expect(document.querySelectorAll('[data-layer]')).toHaveLength(8);
     const engine = within(element('[data-layer="cpu-engine"]'));
     expect(engine.getByText('1 applied · 1 skipped for your PC')).toBeTruthy();
     expect(within(element('[data-layer="audio"]')).getByText('No changes')).toBeTruthy();
     await click(engine.getByRole('switch'));
+    expect(engine.getByText('1 setting · 1 skipped for your PC')).toBeTruthy();
     await click(screen.getByLabelText('citadel_trooper_glow_disabled'));
+    expect(element('[data-performance-pending]').textContent).toContain('2 gameplay settings on');
     fireEvent.change(screen.getByPlaceholderText('r_shadows'), { target: { value: 'r_shadows' } });
     fireEvent.change(screen.getByPlaceholderText('0'), { target: { value: '0' } });
     await click('Pin value');
@@ -498,7 +652,8 @@ describe('Recovery and history', () => {
     api.getComplockSetup.mockResolvedValue(setup({ canRollback: true }));
     await mountAt('/settings/performance?tab=history');
     expect(document.querySelectorAll('[data-history-entry]')).toHaveLength(2);
-    expect(element('[data-history-entry="older"] code').textContent).toBe('abc123');
+    expect(element('[data-history-entry="older"] time').title).toBe('abc123');
+    expect(element('[data-history-entry="older"]').textContent).not.toContain('abc123');
     await click(/Restore Clean FPS from/);
     expect(api.restorePerformanceHistoryEntry).toHaveBeenCalledWith('older');
     await click('Restore last working setup');
@@ -510,7 +665,8 @@ describe('Recovery and history', () => {
   it('runs Patch Guard manually, including a deferred check, and changes only the selected policy', async () => {
     api.runPatchGuard.mockResolvedValue({ policy: 'strict', deferred: 'game-running', build: setup().build, findings: [] });
     await mountAt();
-    await tab('History');
+    await tab('Recovery');
+    expect(element('#performance-section-tab-history').getAttribute('aria-selected')).toBe('true');
     await tab('Pause all');
     expect(api.setPatchGuardPolicy).toHaveBeenCalledWith('strict');
     expect(api.runPatchGuard).not.toHaveBeenCalled();
@@ -547,6 +703,7 @@ describe('Recovery and history', () => {
     api.getPerformanceConfigStatus.mockResolvedValue({ ...NOT_APPLIED, state: 'error', canRestoreBackup: true });
     await mountAt();
     expect(master().disabled).toBe(true);
+    expect(screen.queryByText('Turn on Higher FPS')).toBeNull();
     await click('Restore backup');
     expect(api.restorePerformanceConfigBackup).toHaveBeenCalledOnce();
   });

@@ -125,6 +125,14 @@ export default function ModuleInspector({ component, variant, installed }: {
   return (
     <div className="space-y-3 border-t border-border bg-bg-primary/40 p-4 text-xs leading-relaxed text-text-secondary">
       <Visuals component={component} variant={variant} />
+      {(component.id === 'gameinfo' || component.patchFragility !== 'fragile') && (
+        <p className="flex flex-wrap items-center gap-2">
+          {component.id === 'gameinfo' && <code className="rounded-sm bg-hl/5 px-1.5 font-mono text-2xs">
+            {t('performance.module.configFile')}
+          </code>}
+          {component.patchFragility !== 'fragile' && t(`performance.fragility.${component.patchFragility}`)}
+        </p>
+      )}
       {variant.description && <p className="text-text-primary">{variant.description}</p>}
       {component.details && <p>{component.details}</p>}
       {component.warning && <p className="text-state-warning">{component.warning}</p>}

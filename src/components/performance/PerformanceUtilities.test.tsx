@@ -14,23 +14,41 @@ describe('Check my setup', () => {
   it('shows localized evidence and source-specific guidance without touching the files', async () => {
     api.diagnosePerformanceSetup.mockResolvedValue([{
       reasonKey: 'performance.diagnostics.frameCaps', severity: 'warning', action: 'review-frame-cap',
-      evidence: [{ source: 'autoexec.cfg', key: 'fps_max', value: '144' },
+      evidence: [{ source: 'video.txt', key: 'setting.fps_max', value: '240' },
+        { source: 'autoexec.cfg', key: 'fps_max', value: '144' },
         { source: 'launchOptions', key: 'fps_max', value: '360' }],
     }]);
     await mountAt();
     await click('Check my setup');
     const dialog = within(screen.getByRole('dialog'));
     expect(dialog.getByText(/Your frame limits disagree/)).toBeTruthy();
+    expect(dialog.queryByText('Check')).toBeNull();
+    expect(dialog.getByText('In-game video settings')).toBeTruthy();
     expect(dialog.getByText('autoexec.cfg')).toBeTruthy();
     expect(dialog.getByText('Steam launch options')).toBeTruthy();
     expect(dialog.getByText('144')).toBeTruthy();
     expect(dialog.getByText('360')).toBeTruthy();
-    await click('Review frame limits');
+    expect(button('Review frame limits').getAttribute('aria-expanded')).toBe('true');
     expect(dialog.getByText(/In Steam, open Deadlock/)).toBeTruthy();
     expect(dialog.getByText(/Check the fps_max line/)).toBeTruthy();
+    await click('Done');
+    expect(screen.queryByRole('dialog')).toBeNull();
     expect(api.previewPerformancePlan).not.toHaveBeenCalled();
     expect(api.commitPerformancePlan).not.toHaveBeenCalled();
     expect(api.saveSettings).not.toHaveBeenCalled();
+  });
+
+  it.each([2, 3])('opens fix details automatically only for short reports (%i findings)', async count => {
+    api.diagnosePerformanceSetup.mockResolvedValue([
+      { reasonKey: 'performance.diagnostics.frameCaps', severity: 'warning', action: 'review-frame-cap',
+        evidence: [{ source: 'launchOptions', key: 'fps_max' }] },
+      ...Array.from({ length: count - 1 }, () => ({
+        reasonKey: 'performance.diagnostics.unreadable' as const, severity: 'info' as const, evidence: [],
+      })),
+    ]);
+    await mountAt();
+    await click('Check my setup');
+    expect(button('Review frame limits').getAttribute('aria-expanded')).toBe(String(count <= 2));
   });
 
   it('opens the affected module for inspection and leaves it unselected', async () => {
@@ -114,8 +132,8 @@ describe('Setup sharing', () => {
     expect(screen.getByText(/QOL Lock/)).toBeTruthy();
     expect(screen.getByText('r_queue')).toBeTruthy();
     expect(screen.getByText(/ConVars\/r_queue/)).toBeTruthy();
-    expect(screen.getByText(/Keep pinned revision/)).toBeTruthy();
-    await click('Load into draft');
+    expect(screen.getByText(/Keep locked version/)).toBeTruthy();
+    await click('Load setup');
     expect(element('[data-start]').dataset.start).toBe('custom');
     expect(api.commitPerformancePlan).not.toHaveBeenCalled();
     expect(api.previewComplockInstall).not.toHaveBeenCalled();
@@ -129,6 +147,26 @@ describe('Setup sharing', () => {
     });
   });
 
+  it.each([
+    [{}, {}, 'community'],
+    [{ audio: false }, {}, 'custom'],
+    [{}, { r_shadows: { value: '1', enabled: true } }, 'custom'],
+    [{ 'textures-memory': true }, { r_queue: { value: '0', enabled: true } }, 'community'],
+  ] as const)('routes a loaded setup by the edits it actually carries (%#)', async (layers, pins, start) => {
+    api.previewPerformanceSetupImport.mockResolvedValue({
+      ...shared, setup: { ...shared.setup, presetId: 'sqooky-default', layers, pins, modules: [] }, modules: [],
+    });
+    await mountAt();
+    await click('Share / Import');
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'GRIM-PERF-1:ABC123' } });
+    await click('Preview import');
+    await click('Load setup');
+    expect(element('[data-start]').dataset.start).toBe(start);
+    expect(element('[data-performance-pending]').textContent).toContain("Sqooky's Default");
+    expect(api.commitPerformancePlan).not.toHaveBeenCalled();
+    expect(api.commitComplockPlan).not.toHaveBeenCalled();
+  });
+
   it('imports modules without enabling a preset or transferring the shared engine choices', async () => {
     api.previewPerformanceSetupImport.mockResolvedValue({
       ...shared, setup: { ...shared.setup, presetId: 'complock-only' },
@@ -140,7 +178,7 @@ describe('Setup sharing', () => {
     await click('Preview import');
     expect(screen.getByText(/adds modules only/)).toBeTruthy();
     expect(screen.getByText(/replaces your pending changes/)).toBeTruthy();
-    await click('Load into draft');
+    await click('Load setup');
     expect(element('[data-performance-view]').dataset.performanceView).toBe('complock');
     await click('Review');
     expect(api.previewComplockInstall).toHaveBeenCalledWith({
@@ -156,9 +194,9 @@ describe('Setup sharing', () => {
     const input = screen.getByRole('textbox');
     fireEvent.change(input, { target: { value: 'GRIM-PERF-1:ABC123' } });
     await click('Preview import');
-    expect(button('Load into draft')).toBeTruthy();
+    expect(button('Load setup')).toBeTruthy();
     fireEvent.change(input, { target: { value: 'bad' } });
-    expect(screen.queryByText('Load into draft')).toBeNull();
+    expect(screen.queryByText('Load setup')).toBeNull();
     await click('Preview import');
     expect(screen.getByRole('alert').textContent).toMatch(/invalid or incomplete/);
     expect(screen.queryByText('Pending changes')).toBeNull();
